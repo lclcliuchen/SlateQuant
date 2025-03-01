@@ -5,13 +5,23 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "quik"
 version = "2.0.0"
-description = "Packed INT4 and INT8 mixed-precision projections for CPU inference"
+description = "Packed INT4 and INT8 mixed-precision projections for CPU and NVIDIA CUDA"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = ["numpy>=1.24", "torch>=2.0"]
+
+[project.optional-dependencies]
+cuda12 = ["cupy-cuda12x>=13.4,<15"]
+cuda13 = ["cupy-cuda13x>=14,<15"]
 
 [project.scripts]
 quik = "quik.cli:main"
 
 [tool.setuptools]
 packages = ["quik"]
+
+[tool.setuptools.package-data]
+quik = ["*.cu"]
+
+[tool.pytest.ini_options]
+markers = ["cuda: executes the native packed projection on an NVIDIA CUDA device"]

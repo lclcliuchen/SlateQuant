@@ -1,14 +1,41 @@
 # QUIK 2
 
 QUIK 2 packs linear projection weights into INT4 or INT8 groups and runs
-mixed-precision matrix multiplication on a CPU. It accepts PyTorch tensors
-and provides a command-line interface for NumPy arrays.
+mixed-precision matrix multiplication on a CPU or an NVIDIA CUDA device.
+It accepts PyTorch tensors and provides a command-line interface for NumPy
+arrays.
 
 ## Install
 
 ```sh
 python -m pip install .
 ```
+
+### CUDA inference
+
+Use a CUDA-enabled PyTorch build and a GPU supported by that build with
+compute capability 6.1 or newer. Install the extra matching your CUDA
+Toolkit, including NVRTC, and use a compatible NVIDIA driver.
+
+```sh
+python -m pip install '.[cuda12]'  # For CUDA 12.x
+quik run layer.quik activations.npy output.npy --device cuda:0
+```
+
+For CUDA 13.x, install `.[cuda13]` in its own environment. Use only one
+CuPy CUDA distribution per environment.
+[CuPy installation](https://docs.cupy.dev/en/stable/install.html)
+
+In Python, load the usual bundle, move the projection to the selected device
+with `.to("cuda:0")`, and pass activations on that device. The projection
+retains its integer codes and float32 scale buffers after the device move.
+Pack weights and save bundles on a CPU.
+
+The CUDA kernel uses signed integer group products on packed weights and
+launches on the active PyTorch stream. CuPy compiles the kernel with NVRTC
+and caches the result. The CLI defaults to CPU and writes the same NumPy
+output format on either device.
+[CUDA integer intrinsics](https://docs.nvidia.com/cuda/cuda-math-api/cuda_math_api/group__CUDA__MATH__INTRINSIC__INT.html)
 
 ## Pack and run a projection
 
@@ -83,7 +110,8 @@ plan.apply()
 Targets must be plain, unhooked FP32 `torch.nn.Linear` layers in a CPU
 model. Packed shapes and bias presence must match. Applying the plan sets
 the registered children in place, leaving untouched children as they are.
-Use the model for inference after applying the plan.
+Use the model on the CPU or move the entire bound model and inputs to the
+same CUDA device for inference.
 
 A shared module takes one bundle entry and gets one replacement at all of
 its registered paths. The binder rejects a layer whose `Parameter` object
@@ -102,8 +130,10 @@ quik evaluate layer.quik weights.npy heldout.npy --workload held-out \
   --atol 0.05 --rtol 0.02 --require-within-tolerance
 ```
 
-The JSON report compares the packed CPU outputs with a dense float64 projection
-of the same float32 inputs. It includes mean and maximum absolute error, mean
+The JSON report compares the packed outputs with a dense CPU float64 projection
+of the same float32 inputs. Pass `--device cuda:0` to measure the CUDA path with
+the same CPU reference. The report records the execution device and includes
+mean and maximum absolute error, mean
 squared error, relative L2 error, and counts by multiple of the element's
 tolerance. An element passes when its absolute error is at most
 `atol + rtol * abs(reference)`. Both tolerances default to zero. The reference
@@ -124,8 +154,9 @@ The Python API returns the same measurements via
 Every weight row has an independent scale for each input group. INT4 stores
 two signed codes per byte, with the first code in the low nibble. INT8
 stores one signed code per byte. Runtime activations use dynamic INT8
-scales per input row and group. Group dot products use int32, and the CPU
-reference rescales and accumulates them before returning float32 output.
+scales per input row and group. Group dot products use int32. The CPU and
+CUDA paths rescale and accumulate in float64 before returning float32
+output. Residual features and bias are added outside the integer products.
 
 A bundle is a ZIP file with a JSON manifest and little-endian numeric
 payloads. The reader validates dimensions, lengths, scales, reserved
@@ -136,11 +167,18 @@ replaces a bundle only after writing the complete new archive.
 
 The pre-v2 Git archive preserves the CUDA kernels, Transformers scripts, and
 Python entry points from the [original QUIK project](https://github.com/IST-DASLab/QUIK).
-QUIK 2 uses a new API and bundle format for CPU inference. CUDA execution and
-v1 checkpoints require the original implementation.
+QUIK 2 uses a new API and bundle format. Use the original implementation to
+load v1 checkpoints or reproduce results from the original CUDA kernels.
 
 ## Tests
 
 ```sh
 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python -m pytest -q tests
+```
+
+Run the CUDA tests on a configured NVIDIA machine with the matching extra
+installed. This command treats an unavailable CUDA runtime as a test failure.
+
+```sh
+QUIK_REQUIRE_CUDA=1 python -m pytest -q -m cuda
 ```

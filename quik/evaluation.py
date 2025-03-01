@@ -1,4 +1,4 @@
-"""Numerical and payload measurements for a named CPU inference workload."""
+"""Numerical and payload measurements for a named inference workload."""
 
 from dataclasses import asdict
 from math import sqrt
@@ -14,9 +14,11 @@ _TOLERANCE_MULTIPLIERS = (0.25, 0.5, 1.0, 2.0)
 
 
 def _projection_output_batches(projection, rows, weight, bias, batch_rows):
+    device = projection.codes.device
     for start in range(0, len(rows), batch_rows):
         batch = rows[start:start + batch_rows]
-        yield projection(batch).double(), F.linear(batch.double(), weight, bias)
+        actual = projection(batch.to(device)).to(device=weight.device, dtype=torch.float64)
+        yield actual, F.linear(batch.double(), weight, bias)
 
 
 def _tolerance(value, name):
@@ -50,7 +52,7 @@ def _storage_report(projection, weight, bias):
 @torch.no_grad()
 def evaluate_projection(projection, weight, inputs, *, workload, bias=None,
                         atol=0.0, rtol=0.0, batch_rows=256):
-    """Compare the packed CPU output with a dense float64 projection.
+    """Compare packed CPU or CUDA output with a dense CPU float64 projection.
 
     Both paths use float32 input values. When bias is omitted, the reference
     uses the bias stored in the projection. Errors are measured over every
@@ -69,7 +71,8 @@ def evaluate_projection(projection, weight, inputs, *, workload, bias=None,
         raise ValueError("Evaluation batch size must be positive")
     atol = _tolerance(atol, "Absolute tolerance")
     rtol = _tolerance(rtol, "Relative tolerance")
-    bias = projection.bias if bias is None else bias
+    if bias is None and projection.bias is not None:
+        bias = projection.bias.detach().cpu()
     if bias is not None:
         bias = _finite_float(bias, "Reference bias")
         if bias.shape != (projection.shape.outputs,):
@@ -96,6 +99,7 @@ def evaluate_projection(projection, weight, inputs, *, workload, bias=None,
     violations = count - cumulative[2]
     return {
         "workload": workload,
+        "device": str(projection.codes.device),
         "projection": asdict(projection.shape),
         "input_rows": len(rows),
         "output_values": count,

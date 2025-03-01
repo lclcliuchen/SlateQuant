@@ -8,6 +8,7 @@ from zipfile import BadZipFile
 import numpy as np
 import torch
 
+from ._cuda import require_cuda_device
 from .archive import atomic_output, load_bundle, save_bundle
 from .calibration import calibrate_projection
 from .evaluation import evaluate_projection
@@ -49,10 +50,24 @@ def _load_projection(path, name):
     return bundle[name]
 
 
+def _execution_device(value):
+    try:
+        device = torch.device(value)
+    except RuntimeError as error:
+        raise ValueError("Execution device must be cpu, cuda, or cuda:<index>") from error
+    if device.type == "cpu":
+        return torch.device("cpu")
+    if device.type != "cuda":
+        raise ValueError("Execution device must be cpu, cuda, or cuda:<index>")
+    return torch.device("cuda", require_cuda_device(device))
+
+
 def _run(args):
-    output = _load_projection(args.bundle, args.name)(_array(args.inputs))
+    device = _execution_device(args.device)
+    projection = _load_projection(args.bundle, args.name).to(device)
+    output = projection(_array(args.inputs).to(device))
     with atomic_output(args.output) as stream:
-        np.save(stream, output.numpy(), allow_pickle=False)
+        np.save(stream, output.cpu().numpy(), allow_pickle=False)
 
 
 def _inspect(args):
@@ -72,7 +87,7 @@ def _inspect(args):
 
 
 def _evaluate(args):
-    projection = _load_projection(args.bundle, args.name)
+    projection = _load_projection(args.bundle, args.name).to(_execution_device(args.device))
     report = evaluate_projection(
         projection, _array(args.weight), _array(args.inputs), workload=args.workload,
         bias=_array(args.bias) if args.bias is not None else None,
@@ -84,7 +99,7 @@ def _evaluate(args):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="quik", description="Run packed mixed-precision projections on CPU.")
+    parser = argparse.ArgumentParser(prog="quik", description="Run packed projections on CPU or NVIDIA CUDA.")
     commands = parser.add_subparsers(dest="command", required=True)
 
     pack = commands.add_parser("pack", help="Calibrate and pack a floating-point NumPy weight matrix.")
@@ -104,6 +119,7 @@ def main(argv=None):
     run.add_argument("inputs", type=Path)
     run.add_argument("output", type=Path)
     run.add_argument("--name", default="projection")
+    run.add_argument("--device", default="cpu", help="Execution device (cpu, cuda, or cuda:<index>).")
     run.set_defaults(handler=_run)
 
     inspect = commands.add_parser("inspect", help="Display the projection shapes and packing settings in a bundle.")
@@ -116,6 +132,7 @@ def main(argv=None):
     evaluate.add_argument("inputs", type=Path)
     evaluate.add_argument("--workload", required=True, help="Name for the evaluation input set.")
     evaluate.add_argument("--name", default="projection")
+    evaluate.add_argument("--device", default="cpu", help="Execution device (cpu, cuda, or cuda:<index>).")
     evaluate.add_argument("--bias", type=Path, help="Use this bias for the dense reference.")
     evaluate.add_argument("--atol", type=float, default=0.0, help="Absolute error tolerance (default: 0).")
     evaluate.add_argument("--rtol", type=float, default=0.0, help="Relative error tolerance (default: 0).")
@@ -127,5 +144,5 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         return args.handler(args) or 0
-    except (ValueError, TypeError, OSError, BadZipFile) as error:
+    except (ValueError, TypeError, RuntimeError, OSError, BadZipFile) as error:
         parser.error(str(error))

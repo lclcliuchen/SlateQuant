@@ -1,4 +1,4 @@
-"""CPU mixed-precision inference with physically packed weight tensors."""
+"""CPU and CUDA mixed-precision inference with physically packed weights."""
 
 from .archive import load_bundle, save_bundle
 from .calibration import CalibrationResult, calibrate_projection

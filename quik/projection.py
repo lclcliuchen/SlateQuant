@@ -1,4 +1,4 @@
-"""Symmetric group quantization and a CPU mixed-precision projection."""
+"""Symmetric group quantization and packed CPU and CUDA projections."""
 
 from dataclasses import dataclass
 from numbers import Integral, Real
@@ -6,6 +6,10 @@ from numbers import Integral, Real
 import torch
 from torch import nn
 from torch.nn import functional as F
+
+from ._cuda import grouped_projection as _cuda_grouped_projection
+
+_CPU = torch.device("cpu")
 
 
 def _integer(value, name):
@@ -53,15 +57,16 @@ class ProjectionShape:
         return slice(start, min(start + self.group_size, self.inputs))
 
 
-def _dense_cpu(tensor, name):
+def _dense_tensor(tensor, name, device):
     if (not torch.is_tensor(tensor) or torch.nn.parameter.is_lazy(tensor)
-            or tensor.device.type != "cpu" or tensor.layout != torch.strided or tensor.is_nested):
-        raise ValueError(f"{name} must be a materialized dense CPU tensor")
+            or tensor.device != device or tensor.layout != torch.strided or tensor.is_nested):
+        label = "CPU" if device.type == "cpu" else str(device)
+        raise ValueError(f"{name} must be a materialized dense {label} tensor")
     return tensor
 
 
-def _finite_float(tensor, name):
-    tensor = _dense_cpu(tensor, name)
+def _finite_float(tensor, name, *, device=_CPU):
+    tensor = _dense_tensor(tensor, name, device)
     if not tensor.is_floating_point():
         raise ValueError(f"{name} must be a real floating-point tensor")
     tensor = tensor.detach().to(torch.float32)
@@ -93,6 +98,15 @@ def _row_quantize(values, limit, clip=1.0):
     scales = torch.where(peak == 0, 1.0, (threshold / limit).clamp_min(minimum))
     codes = torch.round(values / scales).clamp(-limit, limit).to(torch.int8)
     return codes, scales
+
+
+def _grouped_activation_codes(rows, geometry):
+    width = geometry.stored_width
+    padding = geometry.groups * width - geometry.inputs
+    grouped = F.pad(rows, (0, padding)) if padding else rows
+    grouped = grouped.reshape(rows.shape[0], geometry.groups, width)
+    codes, scales = _row_quantize(grouped, 127)
+    return codes.contiguous(), scales.squeeze(-1).contiguous()
 
 
 def _matching_input_rows(weight, inputs, label):
@@ -133,7 +147,7 @@ class PackedProjection(nn.Module):
         self.register_buffer("residual_weight", residual_weight.detach().contiguous())
         self.register_buffer("bias", bias.detach().contiguous() if bias is not None else None)
 
-    def _validate(self, codes, scales, residual_columns, residual_weight, bias):
+    def _validate_layout(self, codes, scales, residual_columns, residual_weight, bias, *, device):
         geometry = self.shape
         for name, tensor, dtype, expected in (
             ("Codes", codes, torch.uint8, geometry.code_shape),
@@ -141,26 +155,36 @@ class PackedProjection(nn.Module):
             ("Residual columns", residual_columns, torch.int64, None),
             ("Residual weight", residual_weight, torch.float32, None),
         ):
-            _dense_cpu(tensor, name)
+            _dense_tensor(tensor, name, device)
             if tensor.dtype != dtype or (expected is not None and tensor.shape != expected):
                 raise ValueError(f"{name} has an invalid dtype or shape")
 
-        if not torch.isfinite(scales).all() or (scales <= 0).any():
-            raise ValueError("Weight scales must be finite and positive")
         if residual_columns.ndim != 1:
             raise ValueError("Residual columns must be a one-dimensional index list")
-        if residual_columns.numel() and (
-            residual_columns[0] < 0 or residual_columns[-1] >= geometry.inputs
-            or (residual_columns[1:] <= residual_columns[:-1]).any()
-        ):
-            raise ValueError("Residual columns must be sorted unique input indices")
-        if (residual_weight.shape != (geometry.outputs, residual_columns.numel())
-                or not torch.isfinite(residual_weight).all()):
+        if residual_weight.shape != (geometry.outputs, residual_columns.numel()):
             raise ValueError("Residual weight must have one finite column per residual input")
         if bias is not None:
-            _dense_cpu(bias, "Bias")
-            if bias.dtype != torch.float32 or bias.shape != (geometry.outputs,) or not torch.isfinite(bias).all():
+            _dense_tensor(bias, "Bias", device)
+            if bias.dtype != torch.float32 or bias.shape != (geometry.outputs,):
                 raise ValueError("Bias must contain one finite float32 value per output")
+
+    def _validate_residual_columns(self, columns):
+        if columns.numel() and (
+            (columns[0] < 0) | (columns[-1] >= self.shape.inputs)
+            | (columns[1:] <= columns[:-1]).any()
+        ):
+            raise ValueError("Residual columns must be sorted unique input indices")
+
+    def _validate(self, codes, scales, residual_columns, residual_weight, bias):
+        geometry = self.shape
+        self._validate_layout(codes, scales, residual_columns, residual_weight, bias, device=_CPU)
+        if not torch.isfinite(scales).all() or (scales <= 0).any():
+            raise ValueError("Weight scales must be finite and positive")
+        self._validate_residual_columns(residual_columns)
+        if not torch.isfinite(residual_weight).all():
+            raise ValueError("Residual weight must have one finite column per residual input")
+        if bias is not None and not torch.isfinite(bias).all():
+            raise ValueError("Bias must contain one finite float32 value per output")
 
         reserved_code = -(1 << (geometry.bits - 1))
         for group in range(geometry.groups):
@@ -226,9 +250,10 @@ class PackedProjection(nn.Module):
 
     @torch.no_grad()
     def dequantized_weight(self):
-        """Reconstruct the stored weights as a float32 tensor for inspection."""
+        """Reconstruct the weight as float32 on the packed tensors' device."""
         geometry = self.shape
-        weight = torch.empty((geometry.outputs, geometry.inputs), dtype=torch.float32)
+        weight = torch.empty((geometry.outputs, geometry.inputs), dtype=torch.float32,
+                             device=self.codes.device)
         for group in range(geometry.groups):
             span = geometry.span(group)
             weight[:, span] = self._integer_weights(group, span.stop - span.start) * self.scales[:, group, None]
@@ -236,21 +261,9 @@ class PackedProjection(nn.Module):
             weight[:, self.residual_columns] = self.residual_weight
         return weight
 
-    @torch.no_grad()
-    def forward(self, activations):
+    def _cpu_group_products(self, rows):
         geometry = self.shape
-        if self.codes.device.type != "cpu":
-            raise ValueError("PackedProjection buffers must remain on the CPU")
-        activations = _finite_float(activations, "Activations")
-        if activations.ndim == 0 or activations.shape[-1] != geometry.inputs:
-            raise ValueError(f"Activations must have a trailing width of {geometry.inputs}")
-        rows = activations.reshape(-1, geometry.inputs)
-        residual_input = None
-        if self.residual_columns.numel():
-            residual_input = rows.index_select(1, self.residual_columns)
-            rows = rows.clone()
-            rows.index_fill_(1, self.residual_columns, 0.0)
-        output = torch.zeros((rows.shape[0], geometry.outputs), dtype=torch.float64)
+        output = torch.zeros((rows.shape[0], geometry.outputs), dtype=torch.float64, device=rows.device)
         for group in range(geometry.groups):
             group_input = rows[:, geometry.span(group)]
             activation_codes, activation_scales = _row_quantize(group_input, 127)
@@ -259,6 +272,33 @@ class PackedProjection(nn.Module):
             # Widen before rescaling to avoid invalid intermediate products
             # when one operand is large and the other is small.
             output.add_(dot.to(torch.float64) * activation_scales * self.scales[:, group])
+        return output
+
+    @torch.no_grad()
+    def forward(self, activations):
+        geometry = self.shape
+        device = self.codes.device
+        if device.type not in {"cpu", "cuda"}:
+            raise ValueError("PackedProjection supports CPU and NVIDIA CUDA devices")
+        if device.type == "cuda":
+            self._validate_layout(self.codes, self.scales, self.residual_columns,
+                                  self.residual_weight, self.bias, device=device)
+            self._validate_residual_columns(self.residual_columns)
+        activations = _finite_float(activations, "Activations", device=device)
+        if activations.ndim == 0 or activations.shape[-1] != geometry.inputs:
+            raise ValueError(f"Activations must have a trailing width of {geometry.inputs}")
+        rows = activations.reshape(-1, geometry.inputs)
+        residual_input = None
+        if self.residual_columns.numel():
+            residual_input = rows.index_select(1, self.residual_columns)
+            rows = rows.clone()
+            rows.index_fill_(1, self.residual_columns, 0.0)
+        if device.type == "cuda":
+            codes, scales = _grouped_activation_codes(rows, geometry)
+            output = _cuda_grouped_projection(codes, scales, self.codes.contiguous(),
+                                              self.scales.contiguous(), geometry.bits)
+        else:
+            output = self._cpu_group_products(rows)
         if residual_input is not None:
             output.add_(F.linear(residual_input.double(), self.residual_weight.double()))
         if self.bias is not None:
