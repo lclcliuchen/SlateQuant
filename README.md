@@ -65,6 +65,33 @@ access the fitted `projection`, its selected `weight_clip`, and the mean
 squared errors with and without clipping. The fitted projection uses the
 same bundle format and inference API.
 
+## Bind a bundle to a model
+
+Use dotted PyTorch child paths as the bundle keys. After loading the bundle,
+validate its targets before changing the model.
+
+```python
+from quik import load_bundle, plan_projection_bindings
+
+model.eval()
+plan = plan_projection_bindings(model, load_bundle("model.quik"))
+for binding in plan.bindings:
+    print(binding.name, binding.paths)
+plan.apply()
+```
+
+Targets must be plain, unhooked FP32 `torch.nn.Linear` layers in a CPU
+model. Packed shapes and bias presence must match. Applying the plan sets
+the registered children in place, leaving untouched children as they are.
+Use the model for inference after applying the plan.
+
+A shared module takes one bundle entry and gets one replacement at all of
+its registered paths. The binder rejects a layer whose `Parameter` object
+is also registered by a distinct module.
+The plan copies the packed tensors and checks that the targets and aliases
+still match before replacing anything. Configure the model before starting
+concurrent inference.
+
 ## Evaluate on held-out inputs
 
 Compare a saved projection with the original dense weights on a named input set.

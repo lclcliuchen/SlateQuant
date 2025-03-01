@@ -3,16 +3,20 @@
 from .archive import load_bundle, save_bundle
 from .calibration import CalibrationResult, calibrate_projection
 from .evaluation import evaluate_projection
+from .model import LinearBinding, ProjectionBindingPlan, plan_projection_bindings
 from .projection import PackedProjection, ProjectionShape, rank_residual_columns
 
 __version__ = "2.0.0"
 __all__ = [
     "CalibrationResult",
+    "LinearBinding",
     "PackedProjection",
+    "ProjectionBindingPlan",
     "ProjectionShape",
     "calibrate_projection",
     "evaluate_projection",
     "load_bundle",
+    "plan_projection_bindings",
     "rank_residual_columns",
     "save_bundle",
 ]
