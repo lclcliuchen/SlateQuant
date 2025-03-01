@@ -119,10 +119,13 @@ def evaluate_projection(
             cumulative[index] += (error <= threshold * multiplier).sum().item()
 
     violations = count - cumulative[2]
+    geometry = asdict(projection.shape)
+    if geometry["activation_dtype"] is None:
+        del geometry["activation_dtype"]
     return {
         "workload": workload,
         "device": str(projection.codes.device),
-        "projection": asdict(projection.shape),
+        "projection": geometry,
         "input_rows": len(rows),
         "output_values": count,
         "error": {

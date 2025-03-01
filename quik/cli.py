@@ -8,6 +8,7 @@ from zipfile import BadZipFile
 import numpy as np
 import torch
 
+from ._activations import MIN_OFFSET_DTYPES
 from ._cuda import require_cuda_device
 from .archive import atomic_output, load_bundle, save_bundle
 from .calibration import calibrate_projection
@@ -49,6 +50,7 @@ def _pack(args):
         sparsity=args.sparsity,
         sparsity_selection=args.sparsity_selection,
         activation_mode=args.activation_mode,
+        activation_dtype=args.activation_dtype,
     )
     if args.fit_scales:
         layer = calibrate_projection(weight, samples, **options).projection
@@ -102,6 +104,8 @@ def _inspect(args):
             "residual_columns": layer.residual_columns.tolist(),
             "has_bias": layer.bias is not None,
         }
+        if layer.shape.activation_dtype is not None:
+            properties[name]["activation_dtype"] = layer.shape.activation_dtype
     print(json.dumps(properties, indent=2))
 
 
@@ -153,9 +157,14 @@ def main(argv=None):
     )
     pack.add_argument(
         "--activation-mode",
-        choices=("symmetric", "affine"),
+        choices=("symmetric", "affine", "min-offset"),
         default="symmetric",
-        help="Use symmetric or zero-anchored affine dynamic INT8 activations.",
+        help="Choose symmetric INT8, zero-anchored affine INT8, or minimum-offset activations.",
+    )
+    pack.add_argument(
+        "--activation-dtype",
+        choices=tuple(MIN_OFFSET_DTYPES),
+        help="Arithmetic precision for minimum-offset activations (default: float16).",
     )
     pack.add_argument("--bias", type=Path)
     pack.add_argument("--calibration", type=Path)

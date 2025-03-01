@@ -196,7 +196,7 @@ def test_affine_archive_rejects_invalid_activation_mode(tmp_path):
 def test_affine_mode_is_validated_and_survives_model_binding():
     model = nn.Sequential(nn.Linear(4, 2)).eval()
     with pytest.raises(ValueError, match="Activation mode must be"):
-        PackedProjection.from_linear(model[0], activation_mode="min-offset")
+        PackedProjection.from_linear(model[0], activation_mode="invalid")
     layer = PackedProjection.from_linear(model[0], activation_mode="affine")
     data = torch.tensor([[1.1, 1.9, 3.2, 4.7]])
     expected = layer(data)

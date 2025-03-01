@@ -1,5 +1,5 @@
-// INT8 activations by packed INT4 or INT8 weights. Each warp computes one
-// output at a time.
+// Signed activation codes by packed INT4 or INT8 weights. Each warp computes
+// one output at a time.
 
 namespace {
 
@@ -97,13 +97,13 @@ group_product(const unsigned char* activations, const unsigned char* weights,
   return sums;
 }
 
-template <bool sparse, bool affine>
+template <bool sparse, bool affine, bool min_offset = false>
 __device__ __forceinline__ void project(
     const unsigned char* activations, const float* activation_scales,
     const unsigned char* weights, const float* weight_scales, double* result,
-    const unsigned char* masks, const int* zero_points, long long rows,
-    long long outputs, long long groups, int width, int packed_width,
-    int bits) {
+    const unsigned char* masks, const int* zero_points, const float* minimums,
+    long long rows, long long outputs, long long groups, int width,
+    int packed_width, int bits) {
   const int warps_per_block = blockDim.x / warpSize;
   const int lane = threadIdx.x % warpSize;
   const long long start = static_cast<long long>(blockIdx.x) * warps_per_block +
@@ -131,9 +131,14 @@ __device__ __forceinline__ void project(
                          static_cast<long long>(zero_points[activation_tile]) *
                              sums.weight_sum
                    : sums.dot;
-        output += static_cast<double>(dot) *
-                  activation_scales[activation_tile] *
-                  weight_scales[weight_tile];
+        double product = static_cast<double>(dot) *
+                         activation_scales[activation_tile] *
+                         weight_scales[weight_tile];
+        if (min_offset) {
+          product += static_cast<double>(minimums[activation_tile]) *
+                     sums.weight_sum * weight_scales[weight_tile];
+        }
+        output += product;
       }
     }
     if (lane == 0) {
@@ -150,8 +155,8 @@ extern "C" __global__ void quik_grouped_projection(
     long long rows, long long outputs, long long groups, int width,
     int packed_width, int bits) {
   project<false, false>(activations, activation_scales, weights, weight_scales,
-                        result, nullptr, nullptr, rows, outputs, groups, width,
-                        packed_width, bits);
+                        result, nullptr, nullptr, nullptr, rows, outputs,
+                        groups, width, packed_width, bits);
 }
 
 extern "C" __global__ void quik_sparse_24_projection(
@@ -160,8 +165,8 @@ extern "C" __global__ void quik_sparse_24_projection(
     const unsigned char* masks, long long rows, long long outputs,
     long long groups, int width, int packed_width, int bits) {
   project<true, false>(activations, activation_scales, weights, weight_scales,
-                       result, masks, nullptr, rows, outputs, groups, width,
-                       packed_width, bits);
+                       result, masks, nullptr, nullptr, rows, outputs, groups,
+                       width, packed_width, bits);
 }
 
 extern "C" __global__ void quik_affine_grouped_projection(
@@ -170,8 +175,8 @@ extern "C" __global__ void quik_affine_grouped_projection(
     const int* zero_points, long long rows, long long outputs, long long groups,
     int width, int packed_width, int bits) {
   project<false, true>(activations, activation_scales, weights, weight_scales,
-                       result, nullptr, zero_points, rows, outputs, groups,
-                       width, packed_width, bits);
+                       result, nullptr, zero_points, nullptr, rows, outputs,
+                       groups, width, packed_width, bits);
 }
 
 extern "C" __global__ void quik_affine_sparse_24_projection(
@@ -181,6 +186,28 @@ extern "C" __global__ void quik_affine_sparse_24_projection(
     long long outputs, long long groups, int width, int packed_width,
     int bits) {
   project<true, true>(activations, activation_scales, weights, weight_scales,
-                      result, masks, zero_points, rows, outputs, groups, width,
-                      packed_width, bits);
+                      result, masks, zero_points, nullptr, rows, outputs,
+                      groups, width, packed_width, bits);
+}
+
+extern "C" __global__ void quik_min_offset_grouped_projection(
+    const unsigned char* activations, const float* activation_scales,
+    const unsigned char* weights, const float* weight_scales, double* result,
+    const int* zero_points, const float* minimums, long long rows,
+    long long outputs, long long groups, int width, int packed_width,
+    int bits) {
+  project<false, true, true>(
+      activations, activation_scales, weights, weight_scales, result, nullptr,
+      zero_points, minimums, rows, outputs, groups, width, packed_width, bits);
+}
+
+extern "C" __global__ void quik_min_offset_sparse_24_projection(
+    const unsigned char* activations, const float* activation_scales,
+    const unsigned char* weights, const float* weight_scales, double* result,
+    const unsigned char* masks, const int* zero_points, const float* minimums,
+    long long rows, long long outputs, long long groups, int width,
+    int packed_width, int bits) {
+  project<true, true, true>(activations, activation_scales, weights,
+                            weight_scales, result, masks, zero_points, minimums,
+                            rows, outputs, groups, width, packed_width, bits);
 }

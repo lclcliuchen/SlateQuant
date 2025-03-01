@@ -48,6 +48,7 @@ def calibrate_projection(
     sparsity="dense",
     sparsity_selection="magnitude",
     activation_mode="symmetric",
+    activation_dtype=None,
 ):
     """Select a clipping fraction by minimizing representative output MSE.
 
@@ -62,7 +63,13 @@ def calibrate_projection(
     if batch_rows < 1:
         raise ValueError("Calibration batch size must be positive")
     shape = ProjectionShape(
-        source.shape[1], source.shape[0], bits, group_size, sparsity, activation_mode
+        source.shape[1],
+        source.shape[0],
+        bits,
+        group_size,
+        sparsity,
+        activation_mode,
+        activation_dtype,
     )
     gram = _sparsity_gram(shape, sparsity_selection, rows)
     options = {"residual_columns": tuple(residual_columns), "bias": bias, "gram": gram}

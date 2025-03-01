@@ -4,16 +4,28 @@ from .archive import load_bundle, save_bundle
 from .calibration import CalibrationResult, calibrate_projection
 from .evaluation import evaluate_projection
 from .model import LinearBinding, ProjectionBindingPlan, plan_projection_bindings
+from .model_calibration import (
+    LayerCalibrationOptions,
+    LayerCalibrationReport,
+    ModelCalibrationResult,
+    calibrate_model,
+    evaluate_calibrated_model,
+)
 from .projection import PackedProjection, ProjectionShape, rank_residual_columns
 
 __version__ = "2.0.0"
 __all__ = [
     "CalibrationResult",
+    "LayerCalibrationOptions",
+    "LayerCalibrationReport",
     "LinearBinding",
+    "ModelCalibrationResult",
     "PackedProjection",
     "ProjectionBindingPlan",
     "ProjectionShape",
+    "calibrate_model",
     "calibrate_projection",
+    "evaluate_calibrated_model",
     "evaluate_projection",
     "load_bundle",
     "plan_projection_bindings",

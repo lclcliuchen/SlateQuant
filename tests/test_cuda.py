@@ -26,9 +26,9 @@ def test_grouped_activation_codes_match_per_group_cpu_definition(inputs, group_s
         :, ::2
     ]
     values[1].zero_()
-    codes, scales, zeros = _grouped_activation_codes(values, geometry)
+    codes, scales, zeros, minimums = _grouped_activation_codes(values, geometry)
 
-    assert zeros is None
+    assert zeros is None and minimums is None
     assert codes.shape == (4, geometry.groups, geometry.stored_width)
     assert scales.shape == (4, geometry.groups)
     assert codes.is_contiguous()
@@ -218,6 +218,50 @@ def test_cuda_affine_correction_matches_cpu_with_shifts_and_padding(
         sparsity=sparsity,
         activation_mode="affine",
         residual_columns=(0, 12),
+    )
+    expected = projection(values)
+    actual = projection.to(cuda_device)(values.to(cuda_device))
+    torch.testing.assert_close(actual.cpu(), expected, atol=2e-5, rtol=2e-5)
+
+
+@pytest.mark.cuda
+@pytest.mark.parametrize("bits", [4, 8])
+@pytest.mark.parametrize("sparsity", ["dense", "2:4"])
+@pytest.mark.parametrize("precision", ["float16", "bfloat16"])
+def test_cuda_minimum_offset_matches_cpu_with_half_ties_and_partial_groups(
+    cuda_device, bits, sparsity, precision
+):
+    generator = torch.Generator().manual_seed(190)
+    weight = torch.randn(3, 13, generator=generator)
+    limit = (1 << bits) - 1
+    values = torch.tensor(
+        [
+            [
+                10.0,
+                10.5,
+                11.5,
+                10 + limit,
+                12.0,
+                13.0,
+                14.0,
+                15.0,
+                31.0,
+                30.0,
+                33.0,
+                30.5,
+                70000.0,
+            ]
+        ]
+    )
+    values = torch.cat((values, -values, torch.zeros_like(values)))
+    projection = PackedProjection.from_weight(
+        weight,
+        bits=bits,
+        group_size=8,
+        sparsity=sparsity,
+        activation_mode="min-offset",
+        activation_dtype=precision,
+        residual_columns=(7, 12),
     )
     expected = projection(values)
     actual = projection.to(cuda_device)(values.to(cuda_device))

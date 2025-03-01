@@ -92,6 +92,41 @@ and outputs on the same inputs.
 [Upstream fake quantization](https://github.com/IST-DASLab/QUIK/blob/9558d7121c698174fc93940e0b52c38c746c97ea/experiments/fake_quant/quant.py#L151-L193)
 [Original CUDA quantization](https://github.com/IST-DASLab/QUIK/blob/9558d7121c698174fc93940e0b52c38c746c97ea/src/asymmetric/asymmetric.cu#L340-L488)
 
+## Minimum-offset activations
+
+Set `--activation-mode min-offset` to quantize only the integer lanes of
+each row and group with a real minimum offset. The activation code width
+follows `--bits`, so INT4 weights use four-bit activation codes and INT8
+weights use eight-bit activation codes. The default arithmetic for this
+mode is `float16`. Choose `--activation-dtype bfloat16` for BF16.
+
+```sh
+quik pack weights.npy offset.quik --bits 8 --group-size 128 \
+  --activation-mode min-offset --activation-dtype bfloat16
+quik run offset.quik activations.npy output.npy
+```
+
+The three Python packing entry points accept `activation_mode="min-offset"`
+and `activation_dtype="bfloat16"`. The same settings apply when fitting
+scales with `--calibration ... --fit-scales`. Dense and 2:4 weights are
+supported.
+
+The step is `(maximum - minimum) / (2^bits - 1)` in float32, floored at
+`1e-6` and rounded to the chosen dtype. Subtraction and division round in
+that dtype before integer ties-to-even rounding and clipping. The integer
+dot removes the signed storage shift in int64. The floating correction
+multiplies the real minimum by the packed weight-code sum and the weight
+scale. Padding and residual lanes stay out of the minima and maxima.
+Nonfinite intermediate values in the integer branch raise an error.
+
+Use one group covering the input width to apply the original rowwise
+indexing rule across the entire projection. The CPU tests compare codes,
+metadata, and projection outputs against a separate emulator of the
+pinned quantizer on the same packed weights. QUIK 2 uses float64 products,
+correction, and accumulation with one float32 output conversion, including
+the separate residual and bias contributions.
+[Original indexed quantizer](https://github.com/IST-DASLab/QUIK/blob/9558d7121c698174fc93940e0b52c38c746c97ea/src/asymmetric/asymmetric.cu#L340-L488)
+
 ## Structured 2:4 projections
 
 Set `--sparsity 2:4` to retain the two largest-magnitude weights in each
@@ -220,6 +255,33 @@ The plan copies the packed tensors and checks that the targets and aliases
 still match before replacing anything. Configure the model before starting
 concurrent inference.
 
+## Calibrate a model in one pass
+
+`calibrate_model` observes the inputs to selected CPU linear layers as a model
+runs representative batches. Specify one dotted path per shared layer. Calls
+through its other paths also enter the same bounded sample. The result contains
+packed projections ready to save or bind and a calibration report for each layer.
+
+```python
+import torch
+from quik import LayerCalibrationOptions, calibrate_model, evaluate_calibrated_model, save_bundle
+
+model = torch.nn.Sequential(torch.nn.Linear(8, 16), torch.nn.ReLU(), torch.nn.Linear(16, 4))
+rng = torch.Generator().manual_seed(17)
+calibration = [torch.randn(32, 8, generator=rng)]
+held_out = [torch.randn(16, 8, generator=rng)]
+options = LayerCalibrationOptions(bits=4, group_size=8)
+result = calibrate_model(model, {"0": options, "2": options}, calibration, max_rows=32)
+save_bundle("model.quik", result.projections)
+report = evaluate_calibrated_model(model, result.projections, held_out, workload="held-out")
+print(report["error"]["mean_squared_error"])
+```
+
+The held-out check compares the dense model with a packed copy on independent
+copies of the same batches. The helpers restore training flags when they finish.
+For models with multiple inputs, pass `forward(model, batch)`. Use `output(result)`
+to select the output tensor from a structured model response.
+
 ## Evaluate on held-out inputs
 
 Compare a saved projection with the original dense weights on a named input set.
@@ -254,10 +316,12 @@ The Python API returns the same measurements via
 
 Every weight row has an independent scale for each input group. INT4 stores
 two signed codes per byte, with the first code in the low nibble. INT8
-stores one signed code per byte. Runtime activations use dynamic INT8
-scales per input row and group. Group dot products use int32. The CPU and
-CUDA paths rescale and accumulate in float64 before returning float32
-output. Residual features and bias are added outside the integer products.
+stores one signed code per byte. Runtime activations are quantized
+dynamically per input row and group. Symmetric and affine modes use INT8
+activation codes. Minimum-offset codes follow the weight width. Group dot
+products use int32. The CPU and CUDA paths rescale and accumulate in
+float64 before returning float32 output. Residual features and bias are
+added outside the integer products.
 
 A bundle is a ZIP file with a JSON manifest and little-endian numeric
 payloads. The reader validates dimensions, lengths, scales, reserved
@@ -268,7 +332,9 @@ Symmetric dense-only bundles are written as `quik-packed/2`. A symmetric
 bundle with sparse layers uses `quik-packed/3`, with each projection
 declaring either `"dense"` or `"2:4"` in its shape. Bundles containing any
 affine layer use `quik-packed/4`, where each shape records an activation
-mode. Versions 2 and 3 load with symmetric activations.
+mode. Bundles containing a minimum-offset layer use `quik-packed/5`, which
+adds the explicit activation arithmetic dtype. Versions 2 and 3 load with
+symmetric activations.
 
 A sparse projection has a
 `projections/<index>/masks.bin` entry. Its four-bit masks contain two set

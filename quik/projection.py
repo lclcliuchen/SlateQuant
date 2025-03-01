@@ -1,4 +1,4 @@
-"""Symmetric group quantization and packed CPU and CUDA projections."""
+"""Group quantization and packed CPU and CUDA projections."""
 
 from dataclasses import dataclass
 from numbers import Integral, Real
@@ -7,6 +7,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from ._activations import MIN_OFFSET_DTYPES, min_offset_codes
 from ._cuda import grouped_projection as _cuda_grouped_projection
 from ._packing import (
     activation_gram,
@@ -34,6 +35,7 @@ class ProjectionShape:
     group_size: int
     sparsity: str = "dense"
     activation_mode: str = "symmetric"
+    activation_dtype: str | None = None
 
     def __post_init__(self):
         for field in ("inputs", "outputs", "bits", "group_size"):
@@ -49,8 +51,22 @@ class ProjectionShape:
             raise ValueError("Sparsity must be 'dense' or '2:4'")
         if self.sparsity == "2:4" and self.group_size % 4:
             raise ValueError("2:4 group size must be a multiple of four")
-        if self.activation_mode not in ("symmetric", "affine"):
-            raise ValueError("Activation mode must be 'symmetric' or 'affine'")
+        if self.activation_mode not in ("symmetric", "affine", "min-offset"):
+            raise ValueError(
+                "Activation mode must be 'symmetric', 'affine', or 'min-offset'"
+            )
+        if self.activation_mode == "min-offset":
+            if self.activation_dtype is None:
+                object.__setattr__(self, "activation_dtype", "float16")
+            if (
+                not isinstance(self.activation_dtype, str)
+                or self.activation_dtype not in MIN_OFFSET_DTYPES
+            ):
+                raise ValueError(
+                    "Min-offset activation dtype must be 'float16' or 'bfloat16'"
+                )
+        elif self.activation_dtype is not None:
+            raise ValueError("Activation dtype requires min-offset activations")
 
     @property
     def groups(self):
@@ -141,23 +157,40 @@ def _quantize_activations(values, mode):
     return (codes - 128).to(torch.int8), scales, (unsigned_zero - 128).to(torch.int32)
 
 
-def _rescale_products(dot, activation_scales, weight_scales, zero_points, weight_sums):
+def _activation_parameters(values, geometry, included):
+    if geometry.activation_mode == "min-offset":
+        return min_offset_codes(
+            values, included, geometry.bits, geometry.activation_dtype
+        )
+    codes, scales, zeros = _quantize_activations(values, geometry.activation_mode)
+    return codes, scales, zeros, None
+
+
+def _rescale_products(
+    dot, activation_scales, weight_scales, zero_points, weight_sums, minimums=None
+):
     if zero_points is not None:
         dot = dot.to(torch.int64) - zero_points.to(torch.int64) * weight_sums
     # Rescale in float64, including when two operand scales are very different.
-    return dot.double() * activation_scales * weight_scales
+    scaled = dot.double() * activation_scales * weight_scales
+    if minimums is not None:
+        scaled.add_(minimums.double() * weight_sums * weight_scales)
+    return scaled
 
 
-def _grouped_activation_codes(rows, geometry):
+def _grouped_activation_codes(rows, geometry, included=None):
     width = geometry.stored_width
     padding = geometry.groups * width - geometry.inputs
     grouped = F.pad(rows, (0, padding)) if padding else rows
     grouped = grouped.reshape(rows.shape[0], geometry.groups, width)
-    codes, scales, zero_points = _quantize_activations(
-        grouped, geometry.activation_mode
+    if included is not None:
+        included = F.pad(included, (0, padding)).reshape(geometry.groups, width)
+    codes, scales, zero_points, minimums = _activation_parameters(
+        grouped, geometry, included
     )
     zeros = zero_points.squeeze(-1).contiguous() if zero_points is not None else None
-    return codes.contiguous(), scales.squeeze(-1).contiguous(), zeros
+    offsets = minimums.squeeze(-1).contiguous() if minimums is not None else None
+    return codes.contiguous(), scales.squeeze(-1).contiguous(), zeros, offsets
 
 
 def _matching_input_rows(weight, inputs, label):
@@ -206,7 +239,7 @@ def rank_residual_columns(weight, calibration, count):
 
 
 class PackedProjection(nn.Module):
-    """Inference-only operator with packed weights and dynamic INT8 activations."""
+    """Inference-only operator with packed weights and dynamic activation codes."""
 
     def __init__(
         self,
@@ -352,6 +385,7 @@ class PackedProjection(nn.Module):
         sparsity_selection="magnitude",
         calibration=None,
         activation_mode="symmetric",
+        activation_dtype=None,
     ):
         """Fit one symmetric weight scale per output and group.
 
@@ -367,6 +401,7 @@ class PackedProjection(nn.Module):
             group_size,
             sparsity,
             activation_mode,
+            activation_dtype,
         )
         rows = None
         if sparsity_selection == "activation" and calibration is not None:
@@ -480,7 +515,7 @@ class PackedProjection(nn.Module):
             weight[:, self.residual_columns] = self.residual_weight
         return weight
 
-    def _cpu_group_products(self, rows):
+    def _cpu_group_products(self, rows, included):
         geometry = self.shape
         output = torch.zeros(
             (rows.shape[0], geometry.outputs), dtype=torch.float64, device=rows.device
@@ -488,18 +523,29 @@ class PackedProjection(nn.Module):
         if not rows.shape[0]:
             return output
         for group in range(geometry.groups):
-            group_input = rows[:, geometry.span(group)]
+            span = geometry.span(group)
+            group_input = rows[:, span]
+            group_included = included[span] if included is not None else None
             if self.masks is not None:
-                group_input = F.pad(
-                    group_input, (0, 4 * geometry.blocks - group_input.shape[1])
+                padding = (0, 4 * geometry.blocks - group_input.shape[1])
+                group_input = F.pad(group_input, padding)
+                if group_included is not None:
+                    group_included = F.pad(group_included, padding)
+            activation_codes, activation_scales, zero_points, minimums = (
+                _activation_parameters(
+                    group_input,
+                    geometry,
+                    group_included,
                 )
-            activation_codes, activation_scales, zero_points = _quantize_activations(
-                group_input,
-                geometry.activation_mode,
             )
             if self.masks is not None:
                 self._accumulate_sparse_group(
-                    output, activation_codes, activation_scales, zero_points, group
+                    output,
+                    activation_codes,
+                    activation_scales,
+                    zero_points,
+                    minimums,
+                    group,
                 )
                 continue
             weights = self._integer_weights(group, group_input.shape[1]).to(torch.int32)
@@ -511,13 +557,18 @@ class PackedProjection(nn.Module):
             )
             output.add_(
                 _rescale_products(
-                    dot, activation_scales, self.scales[:, group], zero_points, sums
+                    dot,
+                    activation_scales,
+                    self.scales[:, group],
+                    zero_points,
+                    sums,
+                    minimums,
                 )
             )
         return output
 
     def _accumulate_sparse_group(
-        self, output, activations, activation_scales, zero_points, group
+        self, output, activations, activation_scales, zero_points, minimums, group
     ):
         geometry = self.shape
         codes_per_group = geometry.codes_per_group
@@ -544,6 +595,7 @@ class PackedProjection(nn.Module):
                 )
                 dot = (gathered * weights).sum(dim=-1, dtype=torch.int32)
                 zeros = zero_points[batch] if zero_points is not None else None
+                offsets = minimums[batch] if minimums is not None else None
                 output[batch, columns].add_(
                     _rescale_products(
                         dot,
@@ -551,11 +603,16 @@ class PackedProjection(nn.Module):
                         self.scales[columns, group],
                         zeros,
                         sums,
+                        offsets,
                     )
                 )
 
     @torch.no_grad()
-    def forward(self, activations):
+    def forward(self, activations=None, *, input=None):
+        if input is not None:
+            if activations is not None:
+                raise TypeError("Pass activations through a single argument")
+            activations = input
         geometry = self.shape
         device = self.codes.device
         if device.type not in {"cpu", "cuda"}:
@@ -582,8 +639,14 @@ class PackedProjection(nn.Module):
             residual_input = rows.index_select(1, self.residual_columns)
             rows = rows.clone()
             rows.index_fill_(1, self.residual_columns, 0.0)
+        included = None
+        if geometry.activation_mode == "min-offset":
+            included = torch.ones(geometry.inputs, dtype=torch.bool, device=device)
+            included.index_fill_(0, self.residual_columns, False)
         if device.type == "cuda":
-            codes, scales, zero_points = _grouped_activation_codes(rows, geometry)
+            codes, scales, zero_points, minimums = _grouped_activation_codes(
+                rows, geometry, included
+            )
             output = _cuda_grouped_projection(
                 codes,
                 scales,
@@ -592,9 +655,10 @@ class PackedProjection(nn.Module):
                 geometry.bits,
                 masks=self.masks,
                 zero_points=zero_points,
+                minimums=minimums,
             )
         else:
-            output = self._cpu_group_products(rows)
+            output = self._cpu_group_products(rows, included)
         if residual_input is not None:
             output.add_(
                 F.linear(residual_input.double(), self.residual_weight.double())

@@ -18,6 +18,7 @@ from .projection import PackedProjection, ProjectionShape
 _DENSE_SCHEMA = "quik-packed/2"
 _SPARSE_SCHEMA = "quik-packed/3"
 _AFFINE_SCHEMA = "quik-packed/4"
+_MIN_OFFSET_SCHEMA = "quik-packed/5"
 _MANIFEST_LIMIT = 1 << 20
 _DENSE_SHAPE_KEYS = {"inputs", "outputs", "bits", "group_size"}
 
@@ -83,14 +84,19 @@ def save_bundle(path, projections):
                 "bias": layer.bias is not None,
             }
         )
-    if any(entry["shape"]["activation_mode"] == "affine" for entry in manifest):
+    modes = {entry["shape"]["activation_mode"] for entry in manifest}
+    if "min-offset" in modes:
+        schema = _MIN_OFFSET_SCHEMA
+    elif "affine" in modes:
         schema = _AFFINE_SCHEMA
     elif any(entry["shape"]["sparsity"] == "2:4" for entry in manifest):
         schema = _SPARSE_SCHEMA
     else:
         schema = _DENSE_SCHEMA
     for entry in manifest:
-        if schema != _AFFINE_SCHEMA:
+        if schema != _MIN_OFFSET_SCHEMA:
+            del entry["shape"]["activation_dtype"]
+        if schema in (_DENSE_SCHEMA, _SPARSE_SCHEMA):
             del entry["shape"]["activation_mode"]
         if schema == _DENSE_SCHEMA:
             del entry["shape"]["sparsity"]
@@ -132,14 +138,17 @@ def _unique_object(pairs):
 
 
 def _describe(manifest):
-    schemas = (_DENSE_SCHEMA, _SPARSE_SCHEMA, _AFFINE_SCHEMA)
+    schemas = (_DENSE_SCHEMA, _SPARSE_SCHEMA, _AFFINE_SCHEMA, _MIN_OFFSET_SCHEMA)
     if not isinstance(manifest, dict) or manifest.get("schema") not in schemas:
         raise ValueError("Unsupported QUIK bundle schema")
     shape_keys = _DENSE_SHAPE_KEYS
-    if manifest["schema"] != _DENSE_SCHEMA:
+    schema = manifest["schema"]
+    if schema != _DENSE_SCHEMA:
         shape_keys = shape_keys | {"sparsity"}
-    if manifest["schema"] == _AFFINE_SCHEMA:
+    if schema in (_AFFINE_SCHEMA, _MIN_OFFSET_SCHEMA):
         shape_keys = shape_keys | {"activation_mode"}
+    if schema == _MIN_OFFSET_SCHEMA:
+        shape_keys = shape_keys | {"activation_dtype"}
     layers = manifest.get("projections")
     if not isinstance(layers, list) or not layers:
         raise ValueError("Bundle manifest contains no projections")
@@ -160,6 +169,12 @@ def _describe(manifest):
         dimensions = layer["shape"]
         if not isinstance(dimensions, dict) or set(dimensions) != shape_keys:
             raise ValueError(f"Invalid shape record for projection {name!r}")
+        if dimensions.get("activation_mode") == "min-offset" and (
+            schema != _MIN_OFFSET_SCHEMA or dimensions["activation_dtype"] is None
+        ):
+            raise ValueError(
+                "Min-offset bundles require schema 5 and an activation dtype"
+            )
         geometry = ProjectionShape(**dimensions)
         residual_count, has_bias = layer["residual_count"], layer["bias"]
         if (

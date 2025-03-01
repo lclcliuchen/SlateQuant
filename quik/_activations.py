@@ -1,0 +1,32 @@
+"""Dynamic minimum-offset activation quantization."""
+
+import torch
+
+MIN_OFFSET_DTYPES = {"float16": torch.float16, "bfloat16": torch.bfloat16}
+
+
+def min_offset_codes(values, included, bits, precision):
+    """Quantize eligible lanes with low-precision metadata and real offsets."""
+    dtype = MIN_OFFSET_DTYPES[precision]
+    limit = (1 << bits) - 1
+    shift = 1 << (bits - 1)
+    source = values.masked_fill(~included, 0).to(dtype)
+    empty = ~included.any(dim=-1, keepdim=True)
+    lower = source.masked_fill(~included, torch.inf).amin(dim=-1, keepdim=True)
+    upper = source.masked_fill(~included, -torch.inf).amax(dim=-1, keepdim=True)
+    minimum = lower.masked_fill(empty, 0).float()
+    maximum = upper.masked_fill(empty, 0).float()
+    # The extrema calculation widens to FP32 before rounding the step back.
+    scales = ((maximum - minimum) / limit).clamp_min(1e-6).to(dtype).float()
+    difference = (source.float() - minimum).masked_fill(~included, 0).to(dtype)
+    quotient = (difference.float() / scales).to(dtype).float()
+    finite = (
+        torch.isfinite(source).all()
+        & torch.isfinite(scales).all()
+        & torch.isfinite(quotient).all()
+    )
+    if not finite:
+        raise ValueError(f"Min-offset activations must stay finite in {precision}")
+    codes = (quotient.round().clamp(0, limit) - shift).to(torch.int8)
+    zeros = torch.full_like(scales, -shift, dtype=torch.int32)
+    return codes, scales, zeros, minimum

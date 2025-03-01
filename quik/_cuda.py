@@ -10,10 +10,12 @@ _THREADS = 128
 _WARPS_PER_BLOCK = _THREADS // 32
 _MAX_BLOCKS = 65_535
 _KERNEL_NAMES = {
-    (False, False): "quik_grouped_projection",
-    (True, False): "quik_sparse_24_projection",
-    (False, True): "quik_affine_grouped_projection",
-    (True, True): "quik_affine_sparse_24_projection",
+    (False, "symmetric"): "quik_grouped_projection",
+    (True, "symmetric"): "quik_sparse_24_projection",
+    (False, "affine"): "quik_affine_grouped_projection",
+    (True, "affine"): "quik_affine_sparse_24_projection",
+    (False, "min-offset"): "quik_min_offset_grouped_projection",
+    (True, "min-offset"): "quik_min_offset_sparse_24_projection",
 }
 
 
@@ -33,8 +35,8 @@ def require_cuda_device(device):
     return index
 
 
-@lru_cache(maxsize=4)
-def _cuda_kernel(sparse, affine):
+@lru_cache(maxsize=6)
+def _cuda_kernel(sparse, mode):
     try:
         import cupy
     except ImportError as error:
@@ -44,7 +46,7 @@ def _cuda_kernel(sparse, affine):
         ) from error
 
     source = (files("quik") / "_grouped_projection.cu").read_text(encoding="utf-8")
-    name = _KERNEL_NAMES[sparse, affine]
+    name = _KERNEL_NAMES[sparse, mode]
     return cupy, cupy.RawKernel(source, name, options=("--std=c++14", "--fmad=false"))
 
 
@@ -57,8 +59,11 @@ def grouped_projection(
     *,
     masks=None,
     zero_points=None,
+    minimums=None,
 ):
     """Compute integer group products and return FP64 sums on the same device."""
+    if minimums is not None and zero_points is None:
+        raise ValueError("Minimum offsets require signed shifts")
     device = activations.device
     rows, groups, width = activations.shape
     outputs, _, packed_width = weights.shape
@@ -67,7 +72,10 @@ def grouped_projection(
         return result
 
     index = require_cuda_device(device)
-    cupy, kernel = _cuda_kernel(masks is not None, zero_points is not None)
+    mode = "symmetric" if zero_points is None else "affine"
+    if minimums is not None:
+        mode = "min-offset"
+    cupy, kernel = _cuda_kernel(masks is not None, mode)
     blocks = min(
         _MAX_BLOCKS, (rows * outputs + _WARPS_PER_BLOCK - 1) // _WARPS_PER_BLOCK
     )
@@ -77,6 +85,8 @@ def grouped_projection(
         arrays += (masks.contiguous(),)
     if zero_points is not None:
         arrays += (zero_points,)
+    if minimums is not None:
+        arrays += (minimums,)
     with (
         cupy.cuda.Device(index),
         cupy.cuda.ExternalStream(stream.cuda_stream, device_id=index),
