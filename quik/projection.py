@@ -1,10 +1,10 @@
 """Symmetric group quantization and a CPU mixed-precision projection."""
 
 from dataclasses import dataclass
-from numbers import Integral
+from numbers import Integral, Real
 
 import torch
-from torch import Tensor, nn
+from torch import nn
 from torch.nn import functional as F
 
 
@@ -85,13 +85,23 @@ def _pack_codes(signed, bits):
     return ((signed[..., ::2] & 15) | ((signed[..., 1::2] & 15) << 4)).to(torch.uint8)
 
 
-def _row_quantize(values, limit):
+def _row_quantize(values, limit, clip=1.0):
     peak = values.abs().amax(dim=-1, keepdim=True)
+    threshold = peak if clip == 1.0 else peak * clip
     # Keep zero rows canonical and avoid a zero scale for subnormal inputs.
     minimum = torch.finfo(torch.float32).tiny
-    scales = torch.where(peak == 0, 1.0, (peak / limit).clamp_min(minimum))
+    scales = torch.where(peak == 0, 1.0, (threshold / limit).clamp_min(minimum))
     codes = torch.round(values / scales).clamp(-limit, limit).to(torch.int8)
     return codes, scales
+
+
+def _matching_input_rows(weight, inputs, label):
+    activation = _finite_float(inputs, f"{label} activations")
+    if weight.ndim != 2 or min(weight.shape) < 1:
+        raise ValueError("Weight must have shape [outputs, inputs] with positive widths")
+    if activation.ndim == 0 or activation.shape[-1] != weight.shape[-1] or activation.numel() == 0:
+        raise ValueError(f"{label} must include at least one nonempty row matching the weight input width")
+    return activation.reshape(-1, weight.shape[-1])
 
 
 @torch.no_grad()
@@ -99,14 +109,10 @@ def rank_residual_columns(weight, calibration, count):
     """Select input features by the product of peak activation and peak weight."""
     count = _integer(count, "Residual column count")
     weight = _finite_float(weight, "Weight")
-    activation = _finite_float(calibration, "Calibration activations")
-    if weight.ndim != 2 or min(weight.shape) < 1:
-        raise ValueError("Weight must have shape [outputs, inputs] with positive widths")
-    if activation.ndim == 0 or activation.shape[-1] != weight.shape[-1] or activation.numel() == 0:
-        raise ValueError("Calibration must include at least one nonempty row matching the weight input width")
+    rows = _matching_input_rows(weight, calibration, "Calibration")
     if not 0 <= count <= weight.shape[-1]:
         raise ValueError("Residual column count must fit the input width")
-    scores = activation.reshape(-1, weight.shape[-1]).abs().amax(0).double()
+    scores = rows.abs().amax(0).double()
     scores *= weight.abs().amax(0)
     selected = scores.argsort(descending=True, stable=True)[:count]
     return tuple(sorted(selected.tolist()))
@@ -170,12 +176,18 @@ class PackedProjection(nn.Module):
 
     @classmethod
     @torch.no_grad()
-    def from_weight(cls, weight, *, bits=4, group_size=128, residual_columns=(), bias=None):
+    def from_weight(cls, weight, *, bits=4, group_size=128, residual_columns=(), bias=None,
+                    weight_clip=1.0):
         """Fit a packed projection using one symmetric scale per output and group."""
         source = _finite_float(weight, "Weight")
         if source.ndim != 2:
             raise ValueError("Weight must have shape [outputs, inputs]")
         shape = ProjectionShape(source.shape[1], source.shape[0], bits, group_size)
+        if isinstance(weight_clip, bool) or not isinstance(weight_clip, Real) or not 0 < weight_clip <= 1:
+            raise ValueError("Weight clip must be a real number in (0, 1]")
+        weight_clip = float(weight_clip)
+        if weight_clip == 0:
+            raise ValueError("Weight clip is too small to represent")
         selected = sorted(_integer(index, "Residual column") for index in residual_columns)
         if len(set(selected)) != len(selected):
             raise ValueError("Residual columns must be unique")
@@ -196,7 +208,7 @@ class PackedProjection(nn.Module):
         max_code = (1 << (shape.bits - 1)) - 1
         for group in range(shape.groups):
             weights = source[:, shape.span(group)]
-            integer, scale = _row_quantize(weights, max_code)
+            integer, scale = _row_quantize(weights, max_code, weight_clip)
             integer = F.pad(integer, (0, shape.stored_width - weights.shape[1]))
             packed[:, group].copy_(_pack_codes(integer, shape.bits))
             scales[:, group].copy_(scale.squeeze(1))

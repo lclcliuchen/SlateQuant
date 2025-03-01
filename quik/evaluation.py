@@ -1,0 +1,119 @@
+"""Numerical and payload measurements for a named CPU inference workload."""
+
+from dataclasses import asdict
+from math import sqrt
+from numbers import Real
+from sys import float_info
+
+import torch
+from torch.nn import functional as F
+
+from .projection import PackedProjection, _finite_float, _integer, _matching_input_rows
+
+_TOLERANCE_MULTIPLIERS = (0.25, 0.5, 1.0, 2.0)
+
+
+def _projection_output_batches(projection, rows, weight, bias, batch_rows):
+    for start in range(0, len(rows), batch_rows):
+        batch = rows[start:start + batch_rows]
+        yield projection(batch).double(), F.linear(batch.double(), weight, bias)
+
+
+def _tolerance(value, name):
+    if isinstance(value, bool) or not isinstance(value, Real) or not 0 <= value <= float_info.max:
+        raise ValueError(f"{name} must be a finite nonnegative number")
+    return float(value)
+
+
+def _payload_bytes(tensor):
+    return tensor.numel() * tensor.element_size() if tensor is not None else 0
+
+
+def _storage_report(projection, weight, bias):
+    fields = {
+        "codes": _payload_bytes(projection.codes),
+        "scales": _payload_bytes(projection.scales),
+        "residual_indices": _payload_bytes(projection.residual_columns),
+        "residual_weights": _payload_bytes(projection.residual_weight),
+        "bias": _payload_bytes(projection.bias),
+    }
+    packed = sum(fields.values())
+    dense = _payload_bytes(weight) + _payload_bytes(bias)
+    return {
+        "packed_payload_bytes": packed,
+        "packed_breakdown_bytes": fields,
+        "dense_float32_payload_bytes": dense,
+        "packed_to_dense_ratio": packed / dense,
+    }
+
+
+@torch.no_grad()
+def evaluate_projection(projection, weight, inputs, *, workload, bias=None,
+                        atol=0.0, rtol=0.0, batch_rows=256):
+    """Compare the packed CPU output with a dense float64 projection.
+
+    Both paths use float32 input values. When bias is omitted, the reference
+    uses the bias stored in the projection. Errors are measured over every
+    output element, and payload bytes exclude bundle metadata.
+    """
+    if not isinstance(projection, PackedProjection):
+        raise TypeError("Expected a PackedProjection")
+    if not isinstance(workload, str) or not workload.strip():
+        raise ValueError("Workload must be a nonempty name")
+    weight = _finite_float(weight, "Reference weight")
+    if weight.shape != (projection.shape.outputs, projection.shape.inputs):
+        raise ValueError("Reference weight must match the projection's [outputs, inputs] shape")
+    rows = _matching_input_rows(weight, inputs, "Evaluation")
+    batch_rows = _integer(batch_rows, "Evaluation batch size")
+    if batch_rows < 1:
+        raise ValueError("Evaluation batch size must be positive")
+    atol = _tolerance(atol, "Absolute tolerance")
+    rtol = _tolerance(rtol, "Relative tolerance")
+    bias = projection.bias if bias is None else bias
+    if bias is not None:
+        bias = _finite_float(bias, "Reference bias")
+        if bias.shape != (projection.shape.outputs,):
+            raise ValueError("Reference bias must contain one value per projection output")
+    storage = _storage_report(projection, weight, bias)
+    reference_bias = bias.double() if bias is not None else None
+    count = len(rows) * projection.shape.outputs
+    absolute_sum = squared_sum = reference_squared_sum = maximum = 0.0
+    cumulative = [0] * len(_TOLERANCE_MULTIPLIERS)
+
+    for actual, expected in _projection_output_batches(projection, rows, weight.double(),
+                                                       reference_bias, batch_rows):
+        if not torch.isfinite(actual).all():
+            raise ValueError("Packed projection produced non-finite output")
+        error = (actual - expected).abs()
+        absolute_sum += error.sum().item()
+        squared_sum += error.square().sum().item()
+        reference_squared_sum += expected.square().sum().item()
+        maximum = max(maximum, error.amax().item())
+        threshold = atol + rtol * expected.abs()
+        for index, multiplier in enumerate(_TOLERANCE_MULTIPLIERS):
+            cumulative[index] += (error <= threshold * multiplier).sum().item()
+
+    violations = count - cumulative[2]
+    return {
+        "workload": workload,
+        "projection": asdict(projection.shape),
+        "input_rows": len(rows),
+        "output_values": count,
+        "error": {
+            "mean_absolute_error": absolute_sum / count,
+            "mean_squared_error": squared_sum / count,
+            "max_absolute_error": maximum,
+            "relative_l2_error": sqrt(squared_sum / reference_squared_sum) if reference_squared_sum else None,
+            "tolerance": {"atol": atol, "rtol": rtol},
+            "violations": violations,
+            "within_tolerance": violations == 0,
+            "tolerance_bands": {
+                "up_to_0.25x": cumulative[0],
+                "0.25x_to_0.5x": cumulative[1] - cumulative[0],
+                "0.5x_to_1x": cumulative[2] - cumulative[1],
+                "1x_to_2x": cumulative[3] - cumulative[2],
+                "over_2x": count - cumulative[3],
+            },
+        },
+        "storage": storage,
+    }

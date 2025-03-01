@@ -1,4 +1,4 @@
-"""Commands for packing, running and inspecting QUIK v2 projections."""
+"""Commands for packing, running, evaluating and inspecting QUIK v2 projections."""
 
 import argparse
 import json
@@ -9,6 +9,8 @@ import numpy as np
 import torch
 
 from .archive import atomic_output, load_bundle, save_bundle
+from .calibration import calibrate_projection
+from .evaluation import evaluate_projection
 from .projection import PackedProjection, rank_residual_columns
 
 
@@ -26,22 +28,29 @@ def _array(path):
 def _pack(args):
     weight = _array(args.weight)
     bias = _array(args.bias) if args.bias is not None else None
-    residual = ()
-    if args.calibration is not None:
-        residual = rank_residual_columns(weight, _array(args.calibration), args.keep)
-    elif args.keep:
+    if args.calibration is None and args.keep:
         raise ValueError("--keep requires representative input rows supplied with --calibration")
-    layer = PackedProjection.from_weight(
-        weight, bits=args.bits, group_size=args.group_size, residual_columns=residual, bias=bias,
-    )
+    if args.calibration is None and args.fit_scales:
+        raise ValueError("--fit-scales requires representative input rows supplied with --calibration")
+    samples = _array(args.calibration) if args.calibration is not None else None
+    residual = rank_residual_columns(weight, samples, args.keep) if samples is not None else ()
+    options = dict(bits=args.bits, group_size=args.group_size, residual_columns=residual, bias=bias)
+    if args.fit_scales:
+        layer = calibrate_projection(weight, samples, **options).projection
+    else:
+        layer = PackedProjection.from_weight(weight, **options)
     save_bundle(args.bundle, {args.name: layer})
 
 
+def _load_projection(path, name):
+    bundle = load_bundle(path)
+    if name not in bundle:
+        raise ValueError(f"Bundle does not contain projection {name!r}")
+    return bundle[name]
+
+
 def _run(args):
-    bundle = load_bundle(args.bundle)
-    if args.name not in bundle:
-        raise ValueError(f"Bundle does not contain projection {args.name!r}")
-    output = bundle[args.name](_array(args.inputs))
+    output = _load_projection(args.bundle, args.name)(_array(args.inputs))
     with atomic_output(args.output) as stream:
         np.save(stream, output.numpy(), allow_pickle=False)
 
@@ -62,6 +71,18 @@ def _inspect(args):
     print(json.dumps(properties, indent=2))
 
 
+def _evaluate(args):
+    projection = _load_projection(args.bundle, args.name)
+    report = evaluate_projection(
+        projection, _array(args.weight), _array(args.inputs), workload=args.workload,
+        bias=_array(args.bias) if args.bias is not None else None,
+        atol=args.atol, rtol=args.rtol, batch_rows=args.batch_rows,
+    )
+    report["projection_name"] = args.name
+    print(json.dumps(report, indent=2, allow_nan=False))
+    return int(args.require_within_tolerance and not report["error"]["within_tolerance"])
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="quik", description="Run packed mixed-precision projections on CPU.")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -74,6 +95,7 @@ def main(argv=None):
     pack.add_argument("--bias", type=Path)
     pack.add_argument("--calibration", type=Path)
     pack.add_argument("--keep", type=int, default=0)
+    pack.add_argument("--fit-scales", action="store_true", help="Fit weight clipping on calibration outputs.")
     pack.add_argument("--name", default="projection")
     pack.set_defaults(handler=_pack)
 
@@ -88,9 +110,22 @@ def main(argv=None):
     inspect.add_argument("bundle", type=Path)
     inspect.set_defaults(handler=_inspect)
 
+    evaluate = commands.add_parser("evaluate", help="Measure output error and stored tensor bytes.")
+    evaluate.add_argument("bundle", type=Path)
+    evaluate.add_argument("weight", type=Path)
+    evaluate.add_argument("inputs", type=Path)
+    evaluate.add_argument("--workload", required=True, help="Name for the evaluation input set.")
+    evaluate.add_argument("--name", default="projection")
+    evaluate.add_argument("--bias", type=Path, help="Use this bias for the dense reference.")
+    evaluate.add_argument("--atol", type=float, default=0.0, help="Absolute error tolerance (default: 0).")
+    evaluate.add_argument("--rtol", type=float, default=0.0, help="Relative error tolerance (default: 0).")
+    evaluate.add_argument("--batch-rows", type=int, default=256, help="Rows per evaluation batch.")
+    evaluate.add_argument("--require-within-tolerance", action="store_true",
+                          help="Exit with status 1 if any output exceeds tolerance.")
+    evaluate.set_defaults(handler=_evaluate)
+
     args = parser.parse_args(argv)
     try:
-        args.handler(args)
+        return args.handler(args) or 0
     except (ValueError, TypeError, OSError, BadZipFile) as error:
         parser.error(str(error))
-    return 0

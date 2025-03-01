@@ -29,6 +29,23 @@ activation and largest weight magnitude. The kept columns bypass both
 integer quantizers and contribute through a separate floating-point
 projection.
 
+## Fit weight scales on representative activations
+
+Pass `--fit-scales` when calibration rows represent the inputs the layer will
+see during inference.
+
+```sh
+quik pack weights.npy layer.quik --bits 4 --group-size 128 \
+  --calibration calibration.npy --keep 8 --fit-scales
+```
+
+The fitter compares the packed CPU output against the dense projection,
+including any bias and full-precision columns. It evaluates several weight
+clipping fractions, including the default max-absolute scale, and selects the
+one with the lowest mean squared error on the supplied rows. Ties favor less
+clipping. Fit on representative samples and measure error on held-out rows
+before deployment.
+
 ## Use from Python
 
 ```python
@@ -42,6 +59,40 @@ encoder = load_bundle("layer.quik")["encoder"]
 output = encoder(torch.rand(4, 16))
 assert output.shape == (4, 8)
 ```
+
+Use `quik.calibrate_projection(weight, samples, bits=4, group_size=8)` to
+access the fitted `projection`, its selected `weight_clip`, and the mean
+squared errors with and without clipping. The fitted projection uses the
+same bundle format and inference API.
+
+## Evaluate on held-out inputs
+
+Compare a saved projection with the original dense weights on a named input set.
+Choose the tolerances for that workload. Use a separate input set for calibration.
+
+```sh
+quik evaluate layer.quik weights.npy heldout.npy --workload held-out \
+  --atol 0.05 --rtol 0.02 --require-within-tolerance
+```
+
+The JSON report compares the packed CPU outputs with a dense float64 projection
+of the same float32 inputs. It includes mean and maximum absolute error, mean
+squared error, relative L2 error, and counts by multiple of the element's
+tolerance. An element passes when its absolute error is at most
+`atol + rtol * abs(reference)`. Both tolerances default to zero. The reference
+uses the bias in the bundle unless you supply `--bias`. Relative L2 error is
+`null` when the reference norm is zero.
+
+Payload bytes count packed codes, scales, residual indices and weights, and
+bias. The dense comparison uses float32 weights and bias. Archive headers,
+timings, and device memory usage are outside these measurements.
+`--require-within-tolerance` returns exit status 1 when any element exceeds
+tolerance while still printing the report.
+
+The Python API returns the same measurements via
+`quik.evaluate_projection(projection, weight, inputs, workload="held-out", atol=0.05, rtol=0.02)`.
+
+## Packed runtime and bundle format
 
 Every weight row has an independent scale for each input group. INT4 stores
 two signed codes per byte, with the first code in the low nibble. INT8

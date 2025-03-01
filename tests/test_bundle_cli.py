@@ -89,3 +89,46 @@ def test_module_cli_packs_runs_and_inspects_a_projection(tmp_path):
     assert details["residual_columns"] == [1]
     quik("run", bundle, activations, output)
     np.testing.assert_array_equal(np.load(output, allow_pickle=False), np.array([[20893.0]], dtype=np.float32))
+
+
+def test_module_cli_fits_weight_scales_and_saves_the_selected_projection(tmp_path):
+    weights = tmp_path / "weight.npy"
+    samples = tmp_path / "samples.npy"
+    bundle = tmp_path / "fitted.quik"
+    np.save(weights, np.array([[14.0, 1.0, 1.0]], dtype=np.float32))
+    np.save(samples, np.array([[0.0, 1.0, 1.0]], dtype=np.float32))
+    command = [sys.executable, "-m", "quik", "pack", str(weights), str(bundle), "--fit-scales"]
+
+    missing = subprocess.run(command, capture_output=True, text=True)
+    assert missing.returncode == 2
+    assert "--fit-scales requires representative input rows" in missing.stderr
+    assert not bundle.exists()
+
+    subprocess.run([*command, "--calibration", str(samples)], check=True)
+    restored = load_bundle(bundle)["projection"]
+    torch.testing.assert_close(restored(torch.tensor([[0.0, 2.0, 2.0]])), torch.tensor([[4.0]]))
+
+
+def test_evaluation_cli_emits_json_and_enforces_requested_tolerance(tmp_path):
+    weight = torch.tensor([[7.0, 3.4]])
+    weights = tmp_path / "weights.npy"
+    inputs = tmp_path / "inputs.npy"
+    bundle = tmp_path / "named.quik"
+    np.save(weights, weight.numpy())
+    np.save(inputs, np.array([[0.0, 1.0]], dtype=np.float32))
+    save_bundle(bundle, {"attention": PackedProjection.from_weight(weight)})
+    command = [
+        sys.executable, "-m", "quik", "evaluate", str(bundle), str(weights), str(inputs),
+        "--workload", "held-out", "--name", "attention",
+    ]
+
+    failed = subprocess.run([*command, "--require-within-tolerance"], capture_output=True, text=True)
+    report = json.loads(failed.stdout)
+    assert failed.returncode == 1
+    assert report["projection_name"] == "attention"
+    assert report["workload"] == "held-out"
+    assert report["error"]["violations"] == 1
+
+    passed = subprocess.run([*command, "--atol", "0.5", "--require-within-tolerance"],
+                            check=True, capture_output=True, text=True)
+    assert json.loads(passed.stdout)["error"]["within_tolerance"] is True

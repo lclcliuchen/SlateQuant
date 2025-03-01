@@ -1,11 +1,11 @@
 """Atomic storage for packed CPU projections using JSON and little-endian arrays."""
 
-from collections.abc import Mapping
-from contextlib import contextmanager
-from dataclasses import asdict
 import json
 import math
 import os
+from collections.abc import Mapping
+from contextlib import contextmanager
+from dataclasses import asdict
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from zipfile import ZIP_STORED, ZipFile
@@ -14,7 +14,6 @@ import numpy as np
 import torch
 
 from .projection import PackedProjection, ProjectionShape
-
 
 _SCHEMA = "quik-packed/2"
 _MANIFEST_LIMIT = 1 << 20
