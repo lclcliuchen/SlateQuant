@@ -15,8 +15,10 @@ import torch
 
 from .projection import PackedProjection, ProjectionShape
 
-_SCHEMA = "quik-packed/2"
+_DENSE_SCHEMA = "quik-packed/2"
+_SPARSE_SCHEMA = "quik-packed/3"
 _MANIFEST_LIMIT = 1 << 20
+_DENSE_SHAPE_KEYS = {"inputs", "outputs", "bits", "group_size"}
 
 
 @contextmanager
@@ -38,6 +40,8 @@ def atomic_output(path):
 def _arrays(geometry, residual_count, has_bias):
     yield "codes", np.dtype("u1"), geometry.code_shape
     yield "scales", np.dtype("<f4"), (geometry.outputs, geometry.groups)
+    if geometry.sparsity == "2:4":
+        yield "masks", np.dtype("u1"), geometry.mask_shape
     if residual_count:
         yield "residual_columns", np.dtype("<i8"), (residual_count,)
         yield "residual_weight", np.dtype("<f4"), (geometry.outputs, residual_count)
@@ -60,12 +64,19 @@ def save_bundle(path, projections):
             raise ValueError("Projection names must be nonempty strings")
         if not isinstance(layer, PackedProjection):
             raise TypeError("Every bundle entry must be a PackedProjection")
-        layer._validate(layer.codes, layer.scales, layer.residual_columns, layer.residual_weight, layer.bias)
+        layer._validate(layer.codes, layer.scales, layer.residual_columns, layer.residual_weight, layer.bias,
+                        masks=layer.masks)
         manifest.append({
             "name": name, "shape": asdict(layer.shape),
             "residual_count": layer.residual_columns.numel(), "bias": layer.bias is not None,
         })
-    metadata = json.dumps({"schema": _SCHEMA, "projections": manifest}, ensure_ascii=True).encode("ascii")
+    schema = _DENSE_SCHEMA
+    if any(entry["shape"]["sparsity"] == "2:4" for entry in manifest):
+        schema = _SPARSE_SCHEMA
+    else:
+        for entry in manifest:
+            del entry["shape"]["sparsity"]
+    metadata = json.dumps({"schema": schema, "projections": manifest}, ensure_ascii=True).encode("ascii")
     if len(metadata) > _MANIFEST_LIMIT:
         raise ValueError("Bundle manifest exceeds the supported size")
 
@@ -92,8 +103,9 @@ def _unique_object(pairs):
 
 
 def _describe(manifest):
-    if not isinstance(manifest, dict) or manifest.get("schema") != _SCHEMA:
+    if not isinstance(manifest, dict) or manifest.get("schema") not in (_DENSE_SCHEMA, _SPARSE_SCHEMA):
         raise ValueError("Unsupported QUIK bundle schema")
+    shape_keys = _DENSE_SHAPE_KEYS | {"sparsity"} if manifest["schema"] == _SPARSE_SCHEMA else _DENSE_SHAPE_KEYS
     layers = manifest.get("projections")
     if not isinstance(layers, list) or not layers:
         raise ValueError("Bundle manifest contains no projections")
@@ -107,7 +119,7 @@ def _describe(manifest):
             raise ValueError("Bundle projection names must be nonempty and unique")
         names.add(name)
         dimensions = layer["shape"]
-        if not isinstance(dimensions, dict) or set(dimensions) != {"inputs", "outputs", "bits", "group_size"}:
+        if not isinstance(dimensions, dict) or set(dimensions) != shape_keys:
             raise ValueError(f"Invalid shape record for projection {name!r}")
         geometry = ProjectionShape(**dimensions)
         residual_count, has_bias = layer["residual_count"], layer["bias"]

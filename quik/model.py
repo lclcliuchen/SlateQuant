@@ -96,11 +96,12 @@ def _copy_projection(source, binding):
         raise ValueError(f"Packed shape for {binding.name!r} does not match the linear layer")
     if (source.bias is not None) != binding.has_bias:
         raise ValueError(f"Packed bias for {binding.name!r} does not match the linear layer")
-    buffers = (source.codes, source.scales, source.residual_columns, source.residual_weight, source.bias)
+    buffers = (source.codes, source.scales, source.residual_columns, source.residual_weight, source.bias,
+               source.masks)
     if any(tensor is not None and tensor.device.type != "cpu" for tensor in buffers):
         raise ValueError(f"Packed buffers for {binding.name!r} must be on the CPU")
-    copies = [tensor.detach().clone() if tensor is not None else None for tensor in buffers]
-    return PackedProjection(source.shape, *copies).eval()
+    *copies, masks = [tensor.detach().clone() if tensor is not None else None for tensor in buffers]
+    return PackedProjection(source.shape, *copies, masks=masks).eval()
 
 
 class ProjectionBindingPlan:

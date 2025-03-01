@@ -35,11 +35,12 @@ def _pack(args):
         raise ValueError("--fit-scales requires representative input rows supplied with --calibration")
     samples = _array(args.calibration) if args.calibration is not None else None
     residual = rank_residual_columns(weight, samples, args.keep) if samples is not None else ()
-    options = dict(bits=args.bits, group_size=args.group_size, residual_columns=residual, bias=bias)
+    options = dict(bits=args.bits, group_size=args.group_size, residual_columns=residual,
+                   bias=bias, sparsity=args.sparsity, sparsity_selection=args.sparsity_selection)
     if args.fit_scales:
         layer = calibrate_projection(weight, samples, **options).projection
     else:
-        layer = PackedProjection.from_weight(weight, **options)
+        layer = PackedProjection.from_weight(weight, calibration=samples, **options)
     save_bundle(args.bundle, {args.name: layer})
 
 
@@ -71,18 +72,20 @@ def _run(args):
 
 
 def _inspect(args):
-    properties = {
-        name: {
+    properties = {}
+    for name, layer in load_bundle(args.bundle).items():
+        mask_bytes = layer.masks.numel() if layer.masks is not None else 0
+        properties[name] = {
             "inputs": layer.shape.inputs,
             "outputs": layer.shape.outputs,
             "bits": layer.shape.bits,
             "group_size": layer.shape.group_size,
-            "packed_bytes": layer.codes.numel(),
+            "sparsity": layer.shape.sparsity,
+            "packed_bytes": layer.codes.numel() + mask_bytes,
+            "mask_bytes": mask_bytes,
             "residual_columns": layer.residual_columns.tolist(),
             "has_bias": layer.bias is not None,
         }
-        for name, layer in load_bundle(args.bundle).items()
-    }
     print(json.dumps(properties, indent=2))
 
 
@@ -107,6 +110,10 @@ def main(argv=None):
     pack.add_argument("bundle", type=Path)
     pack.add_argument("--bits", type=int, choices=(4, 8), default=4)
     pack.add_argument("--group-size", type=int, default=128)
+    pack.add_argument("--sparsity", choices=("dense", "2:4"), default="dense",
+                      help="Keep two weight positions per block of four when set to 2:4.")
+    pack.add_argument("--sparsity-selection", choices=("magnitude", "activation"), default="magnitude",
+                      help="Select 2:4 survivors by magnitude or representative activation error.")
     pack.add_argument("--bias", type=Path)
     pack.add_argument("--calibration", type=Path)
     pack.add_argument("--keep", type=int, default=0)

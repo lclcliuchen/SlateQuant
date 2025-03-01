@@ -1,0 +1,87 @@
+"""Packed integer codes and lane masks for grouped weights."""
+
+import torch
+from torch.nn import functional as F
+
+_MASK_PAIRS = {
+    0b0011: (0, 1), 0b0101: (0, 2), 0b1001: (0, 3),
+    0b0110: (1, 2), 0b1010: (1, 3), 0b1100: (2, 3),
+}
+_LANES = tuple(_MASK_PAIRS.get(mask, (0, 0)) for mask in range(16))
+_GRAM_BATCH_ELEMENTS = 1 << 18
+
+
+def _nibbles(codes):
+    return torch.stack((codes & 15, codes >> 4), dim=-1).flatten(-2)
+
+
+def signed_codes(codes, bits):
+    if bits == 8:
+        return codes.contiguous().view(torch.int8)
+    nibbles = _nibbles(codes).to(torch.int8)
+    return torch.where(nibbles < 8, nibbles, nibbles - 16)
+
+
+def pack_codes(signed, bits):
+    if bits == 8:
+        return signed.contiguous().view(torch.uint8)
+    if signed.shape[-1] % 2:
+        signed = F.pad(signed, (0, 1))
+    return ((signed[..., ::2] & 15) | ((signed[..., 1::2] & 15) << 4)).to(torch.uint8)
+
+
+def activation_gram(rows):
+    """Measure the uncentered second moments of each four-column block."""
+    width = rows.shape[1]
+    blocks = (width + 3) // 4
+    padding = 4 * blocks - width
+    batch_rows = max(1, _GRAM_BATCH_ELEMENTS // (4 * blocks))
+    gram = rows.new_zeros((blocks, 4, 4), dtype=torch.float64)
+    for batch in rows.split(batch_rows):
+        tiles = F.pad(batch, (0, padding)).reshape(batch.shape[0], blocks, 4).transpose(0, 1).double()
+        gram.baddbmm_(tiles.transpose(1, 2), tiles)
+    gram.div_(rows.shape[0])
+    if not torch.isfinite(gram).all():
+        raise ValueError("Calibration second moments must be finite")
+    return gram
+
+
+def _activation_pairs(tiles, gram, magnitude):
+    values = tiles.double()
+    magnitude_mask = (1 << magnitude[..., 0]) | (1 << magnitude[..., 1])
+    best_mask = torch.zeros_like(magnitude_mask)
+    best_error = values.new_full(magnitude_mask.shape, torch.inf)
+    for mask in _MASK_PAIRS:
+        first, second = _MASK_PAIRS[15 ^ mask]
+        left, right = values[..., first], values[..., second]
+        error = (left.square() * gram[:, first, first]
+                 + right.square() * gram[:, second, second]
+                 + (2 * left * right) * gram[:, first, second]).clamp_min_(0)
+        prefer_magnitude = (error == best_error) & (magnitude_mask == mask)
+        best_mask.masked_fill_((error < best_error) | prefer_magnitude, mask)
+        best_error = torch.minimum(best_error, error)
+    return torch.tensor(_LANES, dtype=torch.int64, device=tiles.device)[best_mask]
+
+
+def prune_two_of_four(values, blocks, *, gram=None):
+    """Return two values and a lane mask per block, in ascending lane order."""
+    tiles = F.pad(values, (0, blocks * 4 - values.shape[-1])).reshape(values.shape[0], blocks, 4)
+    selected = tiles.abs().argsort(dim=-1, descending=True, stable=True)[..., :2].sort(dim=-1).values
+    if gram is not None:
+        real_blocks = gram.shape[0]
+        selected[:, :real_blocks] = _activation_pairs(tiles[:, :real_blocks], gram, selected[:, :real_blocks])
+    masks = ((1 << selected[..., 0]) | (1 << selected[..., 1])).to(torch.uint8)
+    return tiles.gather(-1, selected).flatten(-2), pack_codes(masks, 4)
+
+
+def sparse_positions(masks, blocks, *, validate=False):
+    """Read retained input indices from packed two-of-four masks."""
+    nibbles = _nibbles(masks)
+    lanes = torch.tensor(_LANES, dtype=torch.int64, device=masks.device)[nibbles[..., :blocks].long()]
+    if validate:
+        if nibbles[..., blocks:].any():
+            raise ValueError("Sparse mask padding must be zero")
+        if (lanes[..., 0] == lanes[..., 1]).any():
+            raise ValueError("Every sparse block mask must select two lanes")
+    offsets = 4 * torch.arange(blocks, device=masks.device)
+    return (lanes + offsets[:, None]).flatten(-2)

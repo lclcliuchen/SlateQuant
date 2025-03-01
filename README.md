@@ -56,6 +56,70 @@ activation and largest weight magnitude. The kept columns bypass both
 integer quantizers and contribute through a separate floating-point
 projection.
 
+## Structured 2:4 projections
+
+Set `--sparsity 2:4` to retain the two largest-magnitude weights in each
+four-column block of the packed branch. Ties favor earlier input columns.
+Residual columns still use their separate float32 projection. Choose a
+group size that is a multiple of four so weight scales align with block
+boundaries.
+
+```sh
+quik pack weights.npy sparse.quik --bits 4 --group-size 128 --sparsity 2:4
+quik inspect sparse.quik
+quik run sparse.quik activations.npy sparse-output.npy
+quik evaluate sparse.quik weights.npy heldout.npy --workload sparse-held-out
+```
+
+In Python, set `sparsity="2:4"` when calling `PackedProjection.from_weight`,
+`PackedProjection.from_linear`, or `calibrate_projection`. The CPU path
+gathers only the selected activation lanes in bounded tiles. The CUDA
+path gathers the same lanes in registers before the signed DP4A dot products.
+The measured output error against the original weight includes pruning and
+quantization. Evaluate this error on representative held-out inputs.
+
+### Activation-aware 2:4 selection
+
+Pass representative activation rows with `--calibration` and opt into
+`--sparsity-selection activation` when ordinary magnitude pruning removes
+important input features.
+
+```sh
+quik pack weights.npy sparse.quik --sparsity 2:4 \
+  --calibration calibration.npy --sparsity-selection activation
+quik evaluate sparse.quik weights.npy heldout.npy --workload held-out
+```
+
+Each four-column block considers all six retained pairs. It measures the
+mean square of the omitted contribution using the uncentered second
+moments of the calibration activations, including their correlations.
+The weight values at selected positions are then quantized as usual. A
+tie prefers the magnitude-selected pair, then the first pair in increasing
+input order. Use `--fit-scales` when you also want to fit clipping on the
+calibration outputs.
+
+In Python, pass `sparsity="2:4"`, `sparsity_selection="activation"`, and
+`calibration=rows` to `PackedProjection.from_weight` or
+`PackedProjection.from_linear`. `calibrate_projection` takes the same
+selection option with its calibration argument. Both selection methods
+store the same codes, mask, and scale layout.
+
+On held-out CPU fixtures the activation method improved correlated and
+unequal-scale inputs, and increased the error on a separate independent
+Gaussian fixture. The measurements compare with the unpruned float64
+projection.
+
+| Fixture | INT4 magnitude → activation MSE | INT8 magnitude → activation MSE |
+| --- | ---: | ---: |
+| Correlated input pair | 26.234 → 0.027 | 26.234 → 0.00028 |
+| Unequal input scales | 115.962 → 0.567 | 115.963 → 0.150 |
+| Independent inputs | 17.945 → 20.441 | 17.010 → 19.554 |
+
+The first two fixtures use seeds 9021 and 9022 for 128 calibration and 192
+held-out rows. The independent fixture uses 64 × 128 weights from seed
+68141, 16 calibration rows from seed 3319 and 128 held-out rows from seed
+3320. Use a separate input set to choose a pruning method for your model.
+
 ## Fit weight scales on representative activations
 
 Pass `--fit-scales` when calibration rows represent the inputs the layer will
@@ -140,8 +204,9 @@ tolerance. An element passes when its absolute error is at most
 uses the bias in the bundle unless you supply `--bias`. Relative L2 error is
 `null` when the reference norm is zero.
 
-Payload bytes count packed codes, scales, residual indices and weights, and
-bias. The dense comparison uses float32 weights and bias. Archive headers,
+Payload bytes count packed codes, scales, sparse masks, residual indices
+and weights, and bias. The dense comparison uses float32 weights and bias.
+Archive headers,
 timings, and device memory usage are outside these measurements.
 `--require-within-tolerance` returns exit status 1 when any element exceeds
 tolerance while still printing the report.
@@ -160,8 +225,31 @@ output. Residual features and bias are added outside the integer products.
 
 A bundle is a ZIP file with a JSON manifest and little-endian numeric
 payloads. The reader validates dimensions, lengths, scales, reserved
-codes, and padding. It does not deserialize Python objects. Saving
-replaces a bundle only after writing the complete new archive.
+codes, sparse masks, and padding. Saving replaces a bundle only after
+writing the complete new archive.
+
+Dense-only bundles are written as `quik-packed/2`. A bundle with sparse
+layers uses `quik-packed/3`, with each projection declaring either
+`"dense"` or `"2:4"` in its shape. A sparse projection has a
+`projections/<index>/masks.bin` entry. Its four-bit masks contain two set
+bits naming retained lanes in each block. The earlier block goes in the
+low nibble. The codes entry holds two signed values per block in ascending
+lane order. Unused mask nibbles and retained codes in padded input lanes
+are zero.
+
+Over complete groups that have an even number of blocks, codes and masks
+use 3 bytes per 8 inputs for INT4 and 5 bytes per 8 inputs for INT8. Dense
+codes use 4 and 8 bytes respectively. For a 64 × 128 layer using group size
+128 and no bias or residuals, the measured tensor payload, including
+scales, is 3,328 bytes for sparse INT4 or 5,376 bytes for sparse INT8. The
+corresponding dense packed payloads are 4,352 and 8,448 bytes.
+
+On a one-thread CPU fixture with 64 × 128 random weights and 32 activation
+rows from PyTorch seed 68141, every sparse output matched an independently
+pruned dense packed reference at the same bit width. Against the original
+unpruned float64 reference on that fixture, MSE was 1.643 for dense INT4
+and 17.297 for sparse INT4. For INT8 it was 0.011 and 16.603, respectively.
+The amount of pruning error depends on the layer and inputs.
 
 ## Previous implementation
 

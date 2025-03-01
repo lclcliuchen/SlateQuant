@@ -23,8 +23,8 @@ def require_cuda_device(device):
     return index
 
 
-@lru_cache(maxsize=1)
-def _cuda_kernel():
+@lru_cache(maxsize=2)
+def _cuda_kernel(sparse):
     try:
         import cupy
     except ImportError as error:
@@ -34,10 +34,11 @@ def _cuda_kernel():
         ) from error
 
     source = (files("quik") / "_grouped_projection.cu").read_text(encoding="utf-8")
-    return cupy, cupy.RawKernel(source, "quik_grouped_projection", options=("--std=c++14", "--fmad=false"))
+    name = "quik_sparse_24_projection" if sparse else "quik_grouped_projection"
+    return cupy, cupy.RawKernel(source, name, options=("--std=c++14", "--fmad=false"))
 
 
-def grouped_projection(activations, activation_scales, weights, weight_scales, bits):
+def grouped_projection(activations, activation_scales, weights, weight_scales, bits, *, masks=None):
     """Compute integer group products and return FP64 sums on the same device."""
     device = activations.device
     rows, groups, width = activations.shape
@@ -47,10 +48,12 @@ def grouped_projection(activations, activation_scales, weights, weight_scales, b
         return result
 
     index = require_cuda_device(device)
-    cupy, kernel = _cuda_kernel()
+    cupy, kernel = _cuda_kernel(masks is not None)
     blocks = min(_MAX_BLOCKS, (rows * outputs + _WARPS_PER_BLOCK - 1) // _WARPS_PER_BLOCK)
     stream = torch.cuda.current_stream(device)
     arrays = (activations, activation_scales, weights, weight_scales, result)
+    if masks is not None:
+        arrays += (masks.contiguous(),)
     with cupy.cuda.Device(index), cupy.cuda.ExternalStream(stream.cuda_stream, device_id=index):
         views = tuple(cupy.from_dlpack(tensor) for tensor in arrays)
         for tensor, view in zip(arrays, views, strict=True):

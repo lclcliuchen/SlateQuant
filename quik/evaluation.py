@@ -39,6 +39,8 @@ def _storage_report(projection, weight, bias):
         "residual_weights": _payload_bytes(projection.residual_weight),
         "bias": _payload_bytes(projection.bias),
     }
+    if projection.masks is not None:
+        fields["masks"] = _payload_bytes(projection.masks)
     packed = sum(fields.values())
     dense = _payload_bytes(weight) + _payload_bytes(bias)
     return {

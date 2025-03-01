@@ -135,6 +135,21 @@ def test_cuda_checks_mutated_residual_indices_before_indexing(cuda_device):
 
 
 @pytest.mark.cuda
+@pytest.mark.parametrize(("bits", "inputs", "group_size"), [(4, 7, 8), (8, 17, 12)])
+def test_cuda_sparse_products_agree_with_cpu_for_tail_and_residual(cuda_device, bits, inputs, group_size):
+    generator = torch.Generator().manual_seed(1221)
+    weight = torch.randn(6, inputs, generator=generator)
+    values = torch.randn(5, inputs, generator=generator)
+    projection = PackedProjection.from_weight(weight, bits=bits, group_size=group_size,
+                                              residual_columns=(1,), sparsity="2:4")
+    expected = projection(values)
+    actual = projection.to(cuda_device)(values.to(cuda_device))
+
+    assert actual.device == cuda_device
+    torch.testing.assert_close(actual.cpu(), expected, atol=2e-5, rtol=2e-5)
+
+
+@pytest.mark.cuda
 def test_cuda_bound_model_runs_on_the_current_torch_stream(cuda_device):
     first = nn.Linear(4, 4, bias=False)
     second = nn.Linear(4, 2)
