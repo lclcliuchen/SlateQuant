@@ -33,6 +33,7 @@ class ProjectionShape:
     bits: int
     group_size: int
     sparsity: str = "dense"
+    activation_mode: str = "symmetric"
 
     def __post_init__(self):
         for field in ("inputs", "outputs", "bits", "group_size"):
@@ -41,13 +42,15 @@ class ProjectionShape:
             raise ValueError("Projection widths must be positive")
         if self.bits not in (4, 8):
             raise ValueError("Weight precision must be 4 or 8 bits")
-        # 131072 * 127**2 fits into a signed 32-bit accumulator.
+        # 131072 * 128 * 127 fits into a signed 32-bit dot accumulator.
         if not 1 <= self.group_size <= 131072:
             raise ValueError("Group size must be between 1 and 131072")
         if self.sparsity not in ("dense", "2:4"):
             raise ValueError("Sparsity must be 'dense' or '2:4'")
         if self.sparsity == "2:4" and self.group_size % 4:
             raise ValueError("2:4 group size must be a multiple of four")
+        if self.activation_mode not in ("symmetric", "affine"):
+            raise ValueError("Activation mode must be 'symmetric' or 'affine'")
 
     @property
     def groups(self):
@@ -55,7 +58,9 @@ class ProjectionShape:
 
     @property
     def packed_width(self):
-        return (self.codes_per_group + 1) // 2 if self.bits == 4 else self.codes_per_group
+        return (
+            (self.codes_per_group + 1) // 2 if self.bits == 4 else self.codes_per_group
+        )
 
     @property
     def blocks(self):
@@ -83,8 +88,13 @@ class ProjectionShape:
 
 
 def _dense_tensor(tensor, name, device):
-    if (not torch.is_tensor(tensor) or torch.nn.parameter.is_lazy(tensor)
-            or tensor.device != device or tensor.layout != torch.strided or tensor.is_nested):
+    if (
+        not torch.is_tensor(tensor)
+        or torch.nn.parameter.is_lazy(tensor)
+        or tensor.device != device
+        or tensor.layout != torch.strided
+        or tensor.is_nested
+    ):
         label = "CPU" if device.type == "cpu" else str(device)
         raise ValueError(f"{name} must be a materialized dense {label} tensor")
     return tensor
@@ -110,21 +120,60 @@ def _row_quantize(values, limit, clip=1.0):
     return codes, scales
 
 
+def _quantize_activations(values, mode):
+    if mode == "symmetric":
+        codes, scales = _row_quantize(values, 127)
+        return codes, scales, None
+
+    lower = values.amin(dim=-1, keepdim=True).clamp_max(0).double()
+    upper = values.amax(dim=-1, keepdim=True).clamp_min(0).double()
+    # Widen before subtracting opposite-sign endpoints of the float32 range.
+    width = upper - lower
+    minimum_scale = torch.finfo(torch.float32).tiny
+    scales = torch.where(
+        width == 0, 1.0, (width / 255).clamp_min(minimum_scale)
+    ).float()
+    step = scales.double()
+    unsigned_zero = torch.where(
+        width == 0, 128.0, (-lower / step).round().clamp(0, 255)
+    )
+    codes = ((values.double() / step).round() + unsigned_zero).clamp(0, 255)
+    return (codes - 128).to(torch.int8), scales, (unsigned_zero - 128).to(torch.int32)
+
+
+def _rescale_products(dot, activation_scales, weight_scales, zero_points, weight_sums):
+    if zero_points is not None:
+        dot = dot.to(torch.int64) - zero_points.to(torch.int64) * weight_sums
+    # Rescale in float64, including when two operand scales are very different.
+    return dot.double() * activation_scales * weight_scales
+
+
 def _grouped_activation_codes(rows, geometry):
     width = geometry.stored_width
     padding = geometry.groups * width - geometry.inputs
     grouped = F.pad(rows, (0, padding)) if padding else rows
     grouped = grouped.reshape(rows.shape[0], geometry.groups, width)
-    codes, scales = _row_quantize(grouped, 127)
-    return codes.contiguous(), scales.squeeze(-1).contiguous()
+    codes, scales, zero_points = _quantize_activations(
+        grouped, geometry.activation_mode
+    )
+    zeros = zero_points.squeeze(-1).contiguous() if zero_points is not None else None
+    return codes.contiguous(), scales.squeeze(-1).contiguous(), zeros
 
 
 def _matching_input_rows(weight, inputs, label):
     activation = _finite_float(inputs, f"{label} activations")
     if weight.ndim != 2 or min(weight.shape) < 1:
-        raise ValueError("Weight must have shape [outputs, inputs] with positive widths")
-    if activation.ndim == 0 or activation.shape[-1] != weight.shape[-1] or activation.numel() == 0:
-        raise ValueError(f"{label} must include at least one nonempty row matching the weight input width")
+        raise ValueError(
+            "Weight must have shape [outputs, inputs] with positive widths"
+        )
+    if (
+        activation.ndim == 0
+        or activation.shape[-1] != weight.shape[-1]
+        or activation.numel() == 0
+    ):
+        raise ValueError(
+            f"{label} must include at least one nonempty row matching the weight input width"
+        )
     return activation.reshape(-1, weight.shape[-1])
 
 
@@ -136,7 +185,9 @@ def _sparsity_gram(shape, selection, rows):
     if shape.sparsity != "2:4":
         raise ValueError("Activation sparsity selection requires 2:4 sparsity")
     if rows is None:
-        raise ValueError("Activation sparsity selection requires calibration activations")
+        raise ValueError(
+            "Activation sparsity selection requires calibration activations"
+        )
     return activation_gram(rows)
 
 
@@ -157,20 +208,38 @@ def rank_residual_columns(weight, calibration, count):
 class PackedProjection(nn.Module):
     """Inference-only operator with packed weights and dynamic INT8 activations."""
 
-    def __init__(self, shape, codes, scales, residual_columns, residual_weight, bias=None, *, masks=None):
+    def __init__(
+        self,
+        shape,
+        codes,
+        scales,
+        residual_columns,
+        residual_weight,
+        bias=None,
+        *,
+        masks=None,
+    ):
         super().__init__()
         if not isinstance(shape, ProjectionShape):
             raise TypeError("shape must be a ProjectionShape")
         self.shape = shape
-        self._validate(codes, scales, residual_columns, residual_weight, bias, masks=masks)
+        self._validate(
+            codes, scales, residual_columns, residual_weight, bias, masks=masks
+        )
         self.register_buffer("codes", codes.detach().contiguous())
         self.register_buffer("scales", scales.detach().contiguous())
         self.register_buffer("residual_columns", residual_columns.detach().contiguous())
         self.register_buffer("residual_weight", residual_weight.detach().contiguous())
-        self.register_buffer("bias", bias.detach().contiguous() if bias is not None else None)
-        self.register_buffer("masks", masks.detach().contiguous() if masks is not None else None)
+        self.register_buffer(
+            "bias", bias.detach().contiguous() if bias is not None else None
+        )
+        self.register_buffer(
+            "masks", masks.detach().contiguous() if masks is not None else None
+        )
 
-    def _validate_layout(self, codes, scales, residual_columns, residual_weight, bias, *, masks, device):
+    def _validate_layout(
+        self, codes, scales, residual_columns, residual_weight, bias, *, masks, device
+    ):
         geometry = self.shape
         for name, tensor, dtype, expected in (
             ("Codes", codes, torch.uint8, geometry.code_shape),
@@ -179,7 +248,9 @@ class PackedProjection(nn.Module):
             ("Residual weight", residual_weight, torch.float32, None),
         ):
             _dense_tensor(tensor, name, device)
-            if tensor.dtype != dtype or (expected is not None and tensor.shape != expected):
+            if tensor.dtype != dtype or (
+                expected is not None and tensor.shape != expected
+            ):
                 raise ValueError(f"{name} has an invalid dtype or shape")
 
         if geometry.sparsity == "2:4":
@@ -192,27 +263,44 @@ class PackedProjection(nn.Module):
         if residual_columns.ndim != 1:
             raise ValueError("Residual columns must be a one-dimensional index list")
         if residual_weight.shape != (geometry.outputs, residual_columns.numel()):
-            raise ValueError("Residual weight must have one finite column per residual input")
+            raise ValueError(
+                "Residual weight must have one finite column per residual input"
+            )
         if bias is not None:
             _dense_tensor(bias, "Bias", device)
             if bias.dtype != torch.float32 or bias.shape != (geometry.outputs,):
-                raise ValueError("Bias must contain one finite float32 value per output")
+                raise ValueError(
+                    "Bias must contain one finite float32 value per output"
+                )
 
     def _validate_residual_columns(self, columns):
         if columns.numel() and (
-            (columns[0] < 0) | (columns[-1] >= self.shape.inputs)
+            (columns[0] < 0)
+            | (columns[-1] >= self.shape.inputs)
             | (columns[1:] <= columns[:-1]).any()
         ):
             raise ValueError("Residual columns must be sorted unique input indices")
 
-    def _validate(self, codes, scales, residual_columns, residual_weight, bias, *, masks=None):
+    def _validate(
+        self, codes, scales, residual_columns, residual_weight, bias, *, masks=None
+    ):
         geometry = self.shape
-        self._validate_layout(codes, scales, residual_columns, residual_weight, bias, masks=masks, device=_CPU)
+        self._validate_layout(
+            codes,
+            scales,
+            residual_columns,
+            residual_weight,
+            bias,
+            masks=masks,
+            device=_CPU,
+        )
         if not torch.isfinite(scales).all() or (scales <= 0).any():
             raise ValueError("Weight scales must be finite and positive")
         self._validate_residual_columns(residual_columns)
         if not torch.isfinite(residual_weight).all():
-            raise ValueError("Residual weight must have one finite column per residual input")
+            raise ValueError(
+                "Residual weight must have one finite column per residual input"
+            )
         if bias is not None and not torch.isfinite(bias).all():
             raise ValueError("Bias must contain one finite float32 value per output")
 
@@ -220,7 +308,9 @@ class PackedProjection(nn.Module):
         for group in range(geometry.groups):
             span = geometry.span(group)
             signed = signed_codes(codes[:, group], geometry.bits)
-            columns = residual_columns[(residual_columns >= span.start) & (residual_columns < span.stop)]
+            columns = residual_columns[
+                (residual_columns >= span.start) & (residual_columns < span.stop)
+            ]
             if (signed == reserved_code).any():
                 raise ValueError("Packed weights contain a reserved code")
             width = span.stop - span.start
@@ -228,21 +318,41 @@ class PackedProjection(nn.Module):
                 if signed[:, width:].any():
                     raise ValueError("Packed weight padding must be zero")
                 if columns.numel() and signed[:, columns - span.start].any():
-                    raise ValueError("Residual inputs must be zero in the packed weight")
+                    raise ValueError(
+                        "Residual inputs must be zero in the packed weight"
+                    )
             else:
-                positions = sparse_positions(masks[:, group], geometry.blocks, validate=True)
+                positions = sparse_positions(
+                    masks[:, group], geometry.blocks, validate=True
+                )
                 if (signed.ne(0) & (positions >= width)).any():
                     raise ValueError("Packed weight padding must be zero")
                 if columns.numel():
-                    residual = torch.zeros(4 * geometry.blocks, dtype=torch.bool, device=_CPU)
+                    residual = torch.zeros(
+                        4 * geometry.blocks, dtype=torch.bool, device=_CPU
+                    )
                     residual[columns - span.start] = True
                     if (signed.ne(0) & residual[positions]).any():
-                        raise ValueError("Residual inputs must be zero in the packed weight")
+                        raise ValueError(
+                            "Residual inputs must be zero in the packed weight"
+                        )
 
     @classmethod
     @torch.no_grad()
-    def from_weight(cls, weight, *, bits=4, group_size=128, residual_columns=(), bias=None,
-                    weight_clip=1.0, sparsity="dense", sparsity_selection="magnitude", calibration=None):
+    def from_weight(
+        cls,
+        weight,
+        *,
+        bits=4,
+        group_size=128,
+        residual_columns=(),
+        bias=None,
+        weight_clip=1.0,
+        sparsity="dense",
+        sparsity_selection="magnitude",
+        calibration=None,
+        activation_mode="symmetric",
+    ):
         """Fit one symmetric weight scale per output and group.
 
         Activation-based 2:4 selection uses representative CPU input rows.
@@ -250,22 +360,50 @@ class PackedProjection(nn.Module):
         source = _finite_float(weight, "Weight")
         if source.ndim != 2:
             raise ValueError("Weight must have shape [outputs, inputs]")
-        shape = ProjectionShape(source.shape[1], source.shape[0], bits, group_size, sparsity)
+        shape = ProjectionShape(
+            source.shape[1],
+            source.shape[0],
+            bits,
+            group_size,
+            sparsity,
+            activation_mode,
+        )
         rows = None
         if sparsity_selection == "activation" and calibration is not None:
             rows = _matching_input_rows(source, calibration, "Calibration")
         gram = _sparsity_gram(shape, sparsity_selection, rows)
-        return cls._pack_weight(source, shape, residual_columns=residual_columns,
-                                bias=bias, weight_clip=weight_clip, gram=gram)
+        return cls._pack_weight(
+            source,
+            shape,
+            residual_columns=residual_columns,
+            bias=bias,
+            weight_clip=weight_clip,
+            gram=gram,
+        )
 
     @classmethod
-    def _pack_weight(cls, source, shape, *, residual_columns=(), bias=None, weight_clip=1.0, gram=None):
-        if isinstance(weight_clip, bool) or not isinstance(weight_clip, Real) or not 0 < weight_clip <= 1:
+    def _pack_weight(
+        cls,
+        source,
+        shape,
+        *,
+        residual_columns=(),
+        bias=None,
+        weight_clip=1.0,
+        gram=None,
+    ):
+        if (
+            isinstance(weight_clip, bool)
+            or not isinstance(weight_clip, Real)
+            or not 0 < weight_clip <= 1
+        ):
             raise ValueError("Weight clip must be a real number in (0, 1]")
         weight_clip = float(weight_clip)
         if weight_clip == 0:
             raise ValueError("Weight clip is too small to represent")
-        selected = sorted(_integer(index, "Residual column") for index in residual_columns)
+        selected = sorted(
+            _integer(index, "Residual column") for index in residual_columns
+        )
         if len(set(selected)) != len(selected):
             raise ValueError("Residual columns must be unique")
         if selected and (selected[0] < 0 or selected[-1] >= shape.inputs):
@@ -282,14 +420,24 @@ class PackedProjection(nn.Module):
 
         packed = torch.empty(shape.code_shape, dtype=torch.uint8)
         scales = torch.empty((shape.outputs, shape.groups), dtype=torch.float32)
-        masks = torch.empty(shape.mask_shape, dtype=torch.uint8) if shape.sparsity == "2:4" else None
+        masks = (
+            torch.empty(shape.mask_shape, dtype=torch.uint8)
+            if shape.sparsity == "2:4"
+            else None
+        )
         max_code = (1 << (shape.bits - 1)) - 1
         for group in range(shape.groups):
             span = shape.span(group)
             weights = source[:, span]
             if masks is not None:
-                local_gram = gram[span.start // 4:(span.stop + 3) // 4] if gram is not None else None
-                weights, group_masks = prune_two_of_four(weights, shape.blocks, gram=local_gram)
+                local_gram = (
+                    gram[span.start // 4 : (span.stop + 3) // 4]
+                    if gram is not None
+                    else None
+                )
+                weights, group_masks = prune_two_of_four(
+                    weights, shape.blocks, gram=local_gram
+                )
                 masks[:, group].copy_(group_masks)
             integer, scale = _row_quantize(weights, max_code, weight_clip)
             integer = F.pad(integer, (0, shape.codes_per_group - weights.shape[1]))
@@ -317,51 +465,93 @@ class PackedProjection(nn.Module):
     def dequantized_weight(self):
         """Reconstruct the weight as float32 on the packed tensors' device."""
         geometry = self.shape
-        weight = torch.empty((geometry.outputs, geometry.inputs), dtype=torch.float32,
-                             device=self.codes.device)
+        weight = torch.empty(
+            (geometry.outputs, geometry.inputs),
+            dtype=torch.float32,
+            device=self.codes.device,
+        )
         for group in range(geometry.groups):
             span = geometry.span(group)
-            weight[:, span] = self._integer_weights(group, span.stop - span.start) * self.scales[:, group, None]
+            weight[:, span] = (
+                self._integer_weights(group, span.stop - span.start)
+                * self.scales[:, group, None]
+            )
         if self.residual_columns.numel():
             weight[:, self.residual_columns] = self.residual_weight
         return weight
 
     def _cpu_group_products(self, rows):
         geometry = self.shape
-        output = torch.zeros((rows.shape[0], geometry.outputs), dtype=torch.float64, device=rows.device)
+        output = torch.zeros(
+            (rows.shape[0], geometry.outputs), dtype=torch.float64, device=rows.device
+        )
         if not rows.shape[0]:
             return output
         for group in range(geometry.groups):
             group_input = rows[:, geometry.span(group)]
-            activation_codes, activation_scales = _row_quantize(group_input, 127)
             if self.masks is not None:
-                self._accumulate_sparse_group(output, activation_codes, activation_scales, group)
+                group_input = F.pad(
+                    group_input, (0, 4 * geometry.blocks - group_input.shape[1])
+                )
+            activation_codes, activation_scales, zero_points = _quantize_activations(
+                group_input,
+                geometry.activation_mode,
+            )
+            if self.masks is not None:
+                self._accumulate_sparse_group(
+                    output, activation_codes, activation_scales, zero_points, group
+                )
                 continue
-            weight_codes = self._integer_weights(group, group_input.shape[1])
-            dot = activation_codes.to(torch.int32) @ weight_codes.to(torch.int32).T
-            # Widen before rescaling to avoid invalid intermediate products
-            # when one operand is large and the other is small.
-            output.add_(dot.to(torch.float64) * activation_scales * self.scales[:, group])
+            weights = self._integer_weights(group, group_input.shape[1]).to(torch.int32)
+            dot = activation_codes.to(torch.int32) @ weights.T
+            sums = (
+                weights.sum(dim=-1, dtype=torch.int64)
+                if zero_points is not None
+                else None
+            )
+            output.add_(
+                _rescale_products(
+                    dot, activation_scales, self.scales[:, group], zero_points, sums
+                )
+            )
         return output
 
-    def _accumulate_sparse_group(self, output, activation_codes, activation_scales, group):
+    def _accumulate_sparse_group(
+        self, output, activations, activation_scales, zero_points, group
+    ):
         geometry = self.shape
-        features = 4 * geometry.blocks
-        activations = F.pad(activation_codes, (0, features - activation_codes.shape[1]))
         codes_per_group = geometry.codes_per_group
-        row_batch = min(activations.shape[0], 32, _SPARSE_TILE_ELEMENTS // codes_per_group)
+        row_batch = min(
+            activations.shape[0], 32, _SPARSE_TILE_ELEMENTS // codes_per_group
+        )
         column_batch = _SPARSE_TILE_ELEMENTS // (row_batch * codes_per_group)
         for column in range(0, geometry.outputs, column_batch):
             columns = slice(column, column + column_batch)
-            weights = signed_codes(self.codes[columns, group], geometry.bits).to(torch.int32)
+            weights = signed_codes(self.codes[columns, group], geometry.bits).to(
+                torch.int32
+            )
+            sums = (
+                weights.sum(dim=-1, dtype=torch.int64)
+                if zero_points is not None
+                else None
+            )
             positions = sparse_positions(self.masks[columns, group], geometry.blocks)
             for row in range(0, activations.shape[0], row_batch):
                 batch = slice(row, row + row_batch)
                 gathered = activations[batch].index_select(1, positions.flatten())
-                gathered = gathered.reshape(-1, weights.shape[0], codes_per_group).to(torch.int32)
+                gathered = gathered.reshape(-1, weights.shape[0], codes_per_group).to(
+                    torch.int32
+                )
                 dot = (gathered * weights).sum(dim=-1, dtype=torch.int32)
+                zeros = zero_points[batch] if zero_points is not None else None
                 output[batch, columns].add_(
-                    dot.to(torch.float64) * activation_scales[batch] * self.scales[columns, group],
+                    _rescale_products(
+                        dot,
+                        activation_scales[batch],
+                        self.scales[columns, group],
+                        zeros,
+                        sums,
+                    )
                 )
 
     @torch.no_grad()
@@ -371,12 +561,21 @@ class PackedProjection(nn.Module):
         if device.type not in {"cpu", "cuda"}:
             raise ValueError("PackedProjection supports CPU and NVIDIA CUDA devices")
         if device.type == "cuda":
-            self._validate_layout(self.codes, self.scales, self.residual_columns,
-                                  self.residual_weight, self.bias, masks=self.masks, device=device)
+            self._validate_layout(
+                self.codes,
+                self.scales,
+                self.residual_columns,
+                self.residual_weight,
+                self.bias,
+                masks=self.masks,
+                device=device,
+            )
             self._validate_residual_columns(self.residual_columns)
         activations = _finite_float(activations, "Activations", device=device)
         if activations.ndim == 0 or activations.shape[-1] != geometry.inputs:
-            raise ValueError(f"Activations must have a trailing width of {geometry.inputs}")
+            raise ValueError(
+                f"Activations must have a trailing width of {geometry.inputs}"
+            )
         rows = activations.reshape(-1, geometry.inputs)
         residual_input = None
         if self.residual_columns.numel():
@@ -384,13 +583,22 @@ class PackedProjection(nn.Module):
             rows = rows.clone()
             rows.index_fill_(1, self.residual_columns, 0.0)
         if device.type == "cuda":
-            codes, scales = _grouped_activation_codes(rows, geometry)
-            output = _cuda_grouped_projection(codes, scales, self.codes.contiguous(),
-                                              self.scales.contiguous(), geometry.bits, masks=self.masks)
+            codes, scales, zero_points = _grouped_activation_codes(rows, geometry)
+            output = _cuda_grouped_projection(
+                codes,
+                scales,
+                self.codes.contiguous(),
+                self.scales.contiguous(),
+                geometry.bits,
+                masks=self.masks,
+                zero_points=zero_points,
+            )
         else:
             output = self._cpu_group_products(rows)
         if residual_input is not None:
-            output.add_(F.linear(residual_input.double(), self.residual_weight.double()))
+            output.add_(
+                F.linear(residual_input.double(), self.residual_weight.double())
+            )
         if self.bias is not None:
             output.add_(self.bias)
         return output.float().reshape(*activations.shape[:-1], geometry.outputs)

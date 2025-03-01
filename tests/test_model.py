@@ -13,28 +13,42 @@ class TinyModel(nn.Module):
         self.skip = nn.Identity()
 
     def forward(self, inputs):
-        return self.heads["prediction"](self.encoder(inputs)) + self.skip(inputs)[..., :2]
+        return (
+            self.heads["prediction"](self.encoder(inputs)) + self.skip(inputs)[..., :2]
+        )
 
 
 def test_model_binds_restored_bundle_and_runs_multiple_layers_end_to_end(tmp_path):
     model = TinyModel().eval()
     with torch.no_grad():
         model.encoder[0].weight.copy_(torch.eye(4))
-        model.heads["prediction"].weight.copy_(torch.tensor([[1., 1., 0., 0.], [0., 0., 1., 1.]]))
-        model.heads["prediction"].bias.copy_(torch.tensor([1., -1.]))
+        model.heads["prediction"].weight.copy_(
+            torch.tensor([[1.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 1.0]])
+        )
+        model.heads["prediction"].bias.copy_(torch.tensor([1.0, -1.0]))
 
-    inputs = torch.tensor([[-1., 1., 1., -1.], [1., 1., -1., -1.]])
+    inputs = torch.tensor([[-1.0, 1.0, 1.0, -1.0], [1.0, 1.0, -1.0, -1.0]])
     expected = model(inputs).detach()
     relu, skip = model.encoder[1], model.skip
     bundle = tmp_path / "tiny.quik"
-    save_bundle(bundle, {
-        "encoder.0": PackedProjection.from_linear(model.encoder[0], bits=4, group_size=4),
-        "heads.prediction": PackedProjection.from_linear(model.heads["prediction"], bits=8, group_size=4),
-    })
+    save_bundle(
+        bundle,
+        {
+            "encoder.0": PackedProjection.from_linear(
+                model.encoder[0], bits=4, group_size=4
+            ),
+            "heads.prediction": PackedProjection.from_linear(
+                model.heads["prediction"], bits=8, group_size=4
+            ),
+        },
+    )
 
     packed = load_bundle(bundle)
     plan = plan_projection_bindings(model, packed)
-    assert [binding.paths for binding in plan.bindings] == [("encoder.0",), ("heads.prediction",)]
+    assert [binding.paths for binding in plan.bindings] == [
+        ("encoder.0",),
+        ("heads.prediction",),
+    ]
     assert isinstance(model.encoder[0], nn.Linear)
     packed["encoder.0"].scales.fill_(99)
     assert plan.apply() is model
@@ -45,7 +59,9 @@ def test_model_binds_restored_bundle_and_runs_multiple_layers_end_to_end(tmp_pat
     assert model.skip is skip
     assert model.encoder[0].training is False
     assert model.encoder[0].scales.data_ptr() != packed["encoder.0"].scales.data_ptr()
-    torch.testing.assert_close(expected, torch.tensor([[1., 1.], [4., 0.]]), atol=0, rtol=0)
+    torch.testing.assert_close(
+        expected, torch.tensor([[1.0, 1.0], [4.0, 0.0]]), atol=0, rtol=0
+    )
     torch.testing.assert_close(model(inputs), expected, atol=0, rtol=0)
     with pytest.raises(ValueError, match="no longer matches"):
         plan.apply()
@@ -70,7 +86,9 @@ def test_all_registered_paths_to_the_same_linear_receive_one_replacement():
 
 
 def test_separate_modules_sharing_a_parameter_are_rejected():
-    model = nn.Sequential(nn.Linear(2, 2, bias=False), nn.Linear(2, 2, bias=False)).eval()
+    model = nn.Sequential(
+        nn.Linear(2, 2, bias=False), nn.Linear(2, 2, bias=False)
+    ).eval()
     model[1].weight = model[0].weight
     with pytest.raises(ValueError, match="shares a parameter"):
         plan_projection_bindings(model, {"0": PackedProjection.from_linear(model[0])})
@@ -80,7 +98,10 @@ def test_separate_modules_sharing_a_parameter_are_rejected():
 def test_plan_rechecks_topology_before_any_replacement():
     model = nn.Sequential(nn.Linear(2, 2), nn.Linear(2, 2)).eval()
     first = model[0]
-    packed = {str(index): PackedProjection.from_linear(layer) for index, layer in enumerate(model)}
+    packed = {
+        str(index): PackedProjection.from_linear(layer)
+        for index, layer in enumerate(model)
+    }
     plan = plan_projection_bindings(model, packed)
     replacement = nn.Linear(2, 2).eval()
     model[1] = replacement
@@ -112,7 +133,9 @@ def test_plan_rejects_invalid_input_without_touching_valid_earlier_entries():
     with pytest.raises(ValueError, match="Unknown registered child layer"):
         plan_projection_bindings(model, {"missing": packed})
     with pytest.raises(ValueError, match="Packed bias"):
-        plan_projection_bindings(model, {"0": PackedProjection.from_weight(prior.weight)})
+        plan_projection_bindings(
+            model, {"0": PackedProjection.from_weight(prior.weight)}
+        )
     assert model[0] is prior
 
 

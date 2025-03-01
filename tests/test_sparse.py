@@ -22,8 +22,14 @@ def _pruned_reference(weight, residual_columns):
     for row in range(weight.shape[0]):
         for start in range(0, weight.shape[1], 4):
             columns = range(start, min(start + 4, weight.shape[1]))
-            ranked = sorted(columns, key=lambda col: (-abs(float(weight[row, col])), col)
-                            if col not in residual_columns else (0, col))
+            ranked = sorted(
+                columns,
+                key=lambda col: (
+                    (-abs(float(weight[row, col])), col)
+                    if col not in residual_columns
+                    else (0, col)
+                ),
+            )
             for column in ranked[:2]:
                 result[row, column] = weight[row, column]
     result[:, list(residual_columns)] = weight[:, list(residual_columns)]
@@ -32,27 +38,42 @@ def _pruned_reference(weight, residual_columns):
 
 def _reconstruct(layer, *, codes=None, masks=None):
     return PackedProjection(
-        layer.shape, layer.codes if codes is None else codes, layer.scales,
-        layer.residual_columns, layer.residual_weight, layer.bias,
+        layer.shape,
+        layer.codes if codes is None else codes,
+        layer.scales,
+        layer.residual_columns,
+        layer.residual_weight,
+        layer.bias,
         masks=layer.masks if masks is None else masks,
     )
 
 
 def test_sparse_int4_codes_and_masks_keep_magnitude_ties_in_input_order():
-    weight = torch.tensor([[-7., 2., 6., -6., 2., -5., 4., -7.]])
+    weight = torch.tensor([[-7.0, 2.0, 6.0, -6.0, 2.0, -5.0, 4.0, -7.0]])
     layer = PackedProjection.from_weight(weight, sparsity="2:4", group_size=8)
 
     assert layer.codes.tolist() == [[[0x69, 0x9B]]]
     assert layer.masks.tolist() == [[[0xA5]]]
     torch.testing.assert_close(
-        layer.dequantized_weight(), torch.tensor([[-7., 0., 6., 0., 0., -5., 0., -7.]]), atol=0, rtol=0,
+        layer.dequantized_weight(),
+        torch.tensor([[-7.0, 0.0, 6.0, 0.0, 0.0, -5.0, 0.0, -7.0]]),
+        atol=0,
+        rtol=0,
     )
 
 
-@pytest.mark.parametrize(("bits", "shape", "group_size"), [
-    (4, (5, 11), 8), (8, (6, 23), 12), (4, (70, 32), 8), (8, (3, 1), 4),
-])
-def test_sparse_cpu_matches_independently_pruned_dense_integer_reference(bits, shape, group_size, monkeypatch):
+@pytest.mark.parametrize(
+    ("bits", "shape", "group_size"),
+    [
+        (4, (5, 11), 8),
+        (8, (6, 23), 12),
+        (4, (70, 32), 8),
+        (8, (3, 1), 4),
+    ],
+)
+def test_sparse_cpu_matches_independently_pruned_dense_integer_reference(
+    bits, shape, group_size, monkeypatch
+):
     generator = torch.Generator().manual_seed(454)
     outputs, inputs = shape
     if outputs == 70:
@@ -61,13 +82,26 @@ def test_sparse_cpu_matches_independently_pruned_dense_integer_reference(bits, s
     weight = torch.randn(shape, generator=generator)
     values = torch.randn(2, 37, inputs * 2, generator=generator)[..., ::2]
     bias = torch.randn(outputs, generator=generator)
-    actual = PackedProjection.from_weight(weight, bits=bits, group_size=group_size,
-                                          residual_columns=residual, bias=bias, sparsity="2:4")
-    reference = PackedProjection.from_weight(_pruned_reference(weight, residual), bits=bits,
-                                             group_size=group_size, residual_columns=residual, bias=bias)
+    actual = PackedProjection.from_weight(
+        weight,
+        bits=bits,
+        group_size=group_size,
+        residual_columns=residual,
+        bias=bias,
+        sparsity="2:4",
+    )
+    reference = PackedProjection.from_weight(
+        _pruned_reference(weight, residual),
+        bits=bits,
+        group_size=group_size,
+        residual_columns=residual,
+        bias=bias,
+    )
 
     torch.testing.assert_close(actual(values), reference(values), atol=0, rtol=0)
-    torch.testing.assert_close(actual.dequantized_weight(), reference.dequantized_weight(), atol=0, rtol=0)
+    torch.testing.assert_close(
+        actual.dequantized_weight(), reference.dequantized_weight(), atol=0, rtol=0
+    )
     assert actual(torch.empty(0, inputs)).shape == (0, outputs)
 
 
@@ -83,14 +117,21 @@ def test_sparse_payload_bytes_include_masks_and_scales(bits, expected):
     assert sparse.masks.numel() == 1024
     assert report["storage"]["packed_breakdown_bytes"]["masks"] == 1024
     assert report["storage"]["packed_payload_bytes"] == expected
-    assert dense_report["storage"]["packed_payload_bytes"] == (4352 if bits == 4 else 8448)
+    assert dense_report["storage"]["packed_payload_bytes"] == (
+        4352 if bits == 4 else 8448
+    )
     assert torch.count_nonzero(sparse.dequantized_weight()).item() == 4096
     torch.testing.assert_close(sparse(values), torch.full((1, 64), 64.0))
 
 
-@pytest.mark.parametrize(("value", "message"), [
-    (0x0, "mask must select two lanes"), (0x7, "mask must select two lanes"), (0x13, "mask padding must be zero"),
-])
+@pytest.mark.parametrize(
+    ("value", "message"),
+    [
+        (0x0, "mask must select two lanes"),
+        (0x7, "mask must select two lanes"),
+        (0x13, "mask padding must be zero"),
+    ],
+)
 def test_sparse_masks_reject_invalid_lane_counts_and_unused_nibbles(value, message):
     layer = PackedProjection.from_weight(torch.ones(1, 4), sparsity="2:4", group_size=4)
     mask = layer.masks.clone().fill_(value)
@@ -103,8 +144,9 @@ def test_sparse_rejects_nonzero_codes_in_padded_and_residual_lanes():
     with pytest.raises(ValueError, match="weight padding must be zero"):
         _reconstruct(tail, codes=tail.codes.clone().fill_(0x17))
 
-    residual = PackedProjection.from_weight(torch.zeros(1, 4), sparsity="2:4", group_size=4,
-                                            residual_columns=(0,))
+    residual = PackedProjection.from_weight(
+        torch.zeros(1, 4), sparsity="2:4", group_size=4, residual_columns=(0,)
+    )
     with pytest.raises(ValueError, match="Residual inputs must be zero"):
         _reconstruct(residual, codes=residual.codes.clone().fill_(0x01))
 
@@ -128,13 +170,18 @@ def test_mixed_bundle_roundtrip_and_corrupt_sparse_mask_is_rejected_on_load(tmp_
     with ZipFile(original) as bundle:
         manifest = json.loads(bundle.read("manifest.json"))
         assert manifest["schema"] == "quik-packed/3"
-        assert [entry["shape"]["sparsity"] for entry in manifest["projections"]] == ["dense", "2:4"]
+        assert [entry["shape"]["sparsity"] for entry in manifest["projections"]] == [
+            "dense",
+            "2:4",
+        ]
         assert "projections/0/masks.bin" not in bundle.namelist()
         entries = {name: bundle.read(name) for name in bundle.namelist()}
     restored = load_bundle(original)
     assert restored["dense"].masks is None
     torch.testing.assert_close(restored["sparse"].masks, sparse.masks)
-    torch.testing.assert_close(restored["sparse"](torch.ones(2, 8)), sparse(torch.ones(2, 8)))
+    torch.testing.assert_close(
+        restored["sparse"](torch.ones(2, 8)), sparse(torch.ones(2, 8))
+    )
 
     corrupt = tmp_path / "corrupt.quik"
     with ZipFile(corrupt, "w") as bundle:
@@ -148,18 +195,29 @@ def test_mixed_bundle_roundtrip_and_corrupt_sparse_mask_is_rejected_on_load(tmp_
 
 def test_legacy_dense_manifest_without_sparsity_still_loads(tmp_path):
     legacy = tmp_path / "dense-v2.quik"
-    manifest = {"schema": "quik-packed/2", "projections": [{
-        "name": "projection", "shape": {"inputs": 2, "outputs": 1, "bits": 4, "group_size": 4},
-        "residual_count": 0, "bias": False,
-    }]}
+    manifest = {
+        "schema": "quik-packed/2",
+        "projections": [
+            {
+                "name": "projection",
+                "shape": {"inputs": 2, "outputs": 1, "bits": 4, "group_size": 4},
+                "residual_count": 0,
+                "bias": False,
+            }
+        ],
+    }
     with ZipFile(legacy, "w") as bundle:
         bundle.writestr("manifest.json", json.dumps(manifest))
         bundle.writestr("projections/0/codes.bin", b"\x97")
-        bundle.writestr("projections/0/scales.bin", np.array([1.0], dtype="<f4").tobytes())
+        bundle.writestr(
+            "projections/0/scales.bin", np.array([1.0], dtype="<f4").tobytes()
+        )
     restored = load_bundle(legacy)["projection"]
     assert restored.shape.sparsity == "dense"
     assert restored.masks is None
-    torch.testing.assert_close(restored(torch.tensor([[127., 0.]])), torch.tensor([[889.]]))
+    torch.testing.assert_close(
+        restored(torch.tensor([[127.0, 0.0]])), torch.tensor([[889.0]])
+    )
 
 
 def test_sparse_model_binding_and_calibration_keep_masks():
@@ -181,17 +239,29 @@ def test_sparse_cli_packs_runs_and_reports_pruning_error(tmp_path, capsys):
     activation = tmp_path / "inputs.npy"
     bundle = tmp_path / "projection.quik"
     output = tmp_path / "output.npy"
-    np.save(weight, np.array([[7., 6., 1., 1.]], dtype=np.float32))
-    np.save(activation, np.full((1, 4), 127., dtype=np.float32))
+    np.save(weight, np.array([[7.0, 6.0, 1.0, 1.0]], dtype=np.float32))
+    np.save(activation, np.full((1, 4), 127.0, dtype=np.float32))
     assert main(["pack", str(weight), str(bundle), "--sparsity", "2:4"]) == 0
     assert main(["run", str(bundle), str(activation), str(output)]) == 0
-    np.testing.assert_array_equal(np.load(output, allow_pickle=False), [[1651.]])
+    np.testing.assert_array_equal(np.load(output, allow_pickle=False), [[1651.0]])
     assert main(["inspect", str(bundle)]) == 0
     layout = json.loads(capsys.readouterr().out)["projection"]
     assert layout["sparsity"] == "2:4"
     assert layout["mask_bytes"] == 1
-    assert main(["evaluate", str(bundle), str(weight), str(activation), "--workload", "pruned",
-                 "--require-within-tolerance"]) == 1
+    assert (
+        main(
+            [
+                "evaluate",
+                str(bundle),
+                str(weight),
+                str(activation),
+                "--workload",
+                "pruned",
+                "--require-within-tolerance",
+            ]
+        )
+        == 1
+    )
     report = json.loads(capsys.readouterr().out)
-    assert report["error"]["mean_squared_error"] == 254.0 ** 2
+    assert report["error"]["mean_squared_error"] == 254.0**2
     assert report["storage"]["packed_payload_bytes"] == 6

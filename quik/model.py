@@ -33,20 +33,46 @@ def _check_linear(layer, name):
         raise TypeError(f"{name!r} must be a plain torch.nn.Linear")
     if layer.training:
         raise ValueError(f"{name!r} must be in evaluation mode")
-    if (layer._modules or layer._buffers or set(layer._parameters) != {"weight", "bias"}
-            or "forward" in vars(layer)):
+    if (
+        layer._modules
+        or layer._buffers
+        or set(layer._parameters) != {"weight", "bias"}
+        or "forward" in vars(layer)
+    ):
         raise ValueError(f"{name!r} has custom state or forward behavior")
-    if any((layer._forward_pre_hooks, layer._forward_hooks, layer._backward_pre_hooks,
-            layer._backward_hooks, layer._state_dict_pre_hooks, layer._state_dict_hooks,
-            layer._load_state_dict_pre_hooks, layer._load_state_dict_post_hooks)):
+    if any(
+        (
+            layer._forward_pre_hooks,
+            layer._forward_hooks,
+            layer._backward_pre_hooks,
+            layer._backward_hooks,
+            layer._state_dict_pre_hooks,
+            layer._state_dict_hooks,
+            layer._load_state_dict_pre_hooks,
+            layer._load_state_dict_post_hooks,
+        )
+    ):
         raise ValueError(f"{name!r} has registered hooks")
     weight, bias = layer.weight, layer.bias
-    if (weight is None or nn.parameter.is_lazy(weight) or weight.layout != torch.strided
-            or weight.dtype != torch.float32 or weight.shape != (layer.out_features, layer.in_features)):
-        raise ValueError(f"{name!r} must have a dense float32 linear weight of the declared shape")
-    if bias is not None and (nn.parameter.is_lazy(bias) or bias.layout != torch.strided
-                             or bias.dtype != torch.float32 or bias.shape != (layer.out_features,)):
-        raise ValueError(f"{name!r} must have a dense float32 bias of the declared shape")
+    if (
+        weight is None
+        or nn.parameter.is_lazy(weight)
+        or weight.layout != torch.strided
+        or weight.dtype != torch.float32
+        or weight.shape != (layer.out_features, layer.in_features)
+    ):
+        raise ValueError(
+            f"{name!r} must have a dense float32 linear weight of the declared shape"
+        )
+    if bias is not None and (
+        nn.parameter.is_lazy(bias)
+        or bias.layout != torch.strided
+        or bias.dtype != torch.float32
+        or bias.shape != (layer.out_features,)
+    ):
+        raise ValueError(
+            f"{name!r} must have a dense float32 bias of the declared shape"
+        )
 
 
 def _resolve_targets(model, names):
@@ -57,7 +83,9 @@ def _resolve_targets(model, names):
     try:
         paths = dict(model.named_modules(remove_duplicate=False))
     except RecursionError as error:
-        raise ValueError("The registered module hierarchy must be finite and acyclic") from error
+        raise ValueError(
+            "The registered module hierarchy must be finite and acyclic"
+        ) from error
     aliases = {}
     unique_modules = {}
     for path, module in paths.items():
@@ -80,11 +108,21 @@ def _resolve_targets(model, names):
         target = paths[name]
         _check_linear(target, name)
         if id(target) in targets:
-            raise ValueError(f"Name {name!r} refers to a tied module that already has a projection")
-        if any(len(parameter_owners[id(parameter)]) > 1 for parameter in target.parameters(recurse=False)):
+            raise ValueError(
+                f"Name {name!r} refers to a tied module that already has a projection"
+            )
+        if any(
+            len(parameter_owners[id(parameter)]) > 1
+            for parameter in target.parameters(recurse=False)
+        ):
             raise ValueError(f"{name!r} shares a parameter with a distinct module")
-        binding = LinearBinding(name, tuple(sorted(aliases[id(target)])), target.in_features,
-                                target.out_features, target.bias is not None)
+        binding = LinearBinding(
+            name,
+            tuple(sorted(aliases[id(target)])),
+            target.in_features,
+            target.out_features,
+            target.bias is not None,
+        )
         targets[id(target)] = (binding, target)
     return paths, tuple(targets.values())
 
@@ -93,14 +131,26 @@ def _copy_projection(source, binding):
     if not isinstance(source, PackedProjection):
         raise TypeError(f"Bundle entry {binding.name!r} must be a PackedProjection")
     if (source.shape.inputs, source.shape.outputs) != (binding.inputs, binding.outputs):
-        raise ValueError(f"Packed shape for {binding.name!r} does not match the linear layer")
+        raise ValueError(
+            f"Packed shape for {binding.name!r} does not match the linear layer"
+        )
     if (source.bias is not None) != binding.has_bias:
-        raise ValueError(f"Packed bias for {binding.name!r} does not match the linear layer")
-    buffers = (source.codes, source.scales, source.residual_columns, source.residual_weight, source.bias,
-               source.masks)
+        raise ValueError(
+            f"Packed bias for {binding.name!r} does not match the linear layer"
+        )
+    buffers = (
+        source.codes,
+        source.scales,
+        source.residual_columns,
+        source.residual_weight,
+        source.bias,
+        source.masks,
+    )
     if any(tensor is not None and tensor.device.type != "cpu" for tensor in buffers):
         raise ValueError(f"Packed buffers for {binding.name!r} must be on the CPU")
-    *copies, masks = [tensor.detach().clone() if tensor is not None else None for tensor in buffers]
+    *copies, masks = [
+        tensor.detach().clone() if tensor is not None else None for tensor in buffers
+    ]
     return PackedProjection(source.shape, *copies, masks=masks).eval()
 
 
@@ -118,14 +168,20 @@ class ProjectionBindingPlan:
     def apply(self):
         """Replace the planned children in place and return the model."""
         try:
-            paths, current = _resolve_targets(self._model, (item.binding.name for item in self._bindings))
+            paths, current = _resolve_targets(
+                self._model, (item.binding.name for item in self._bindings)
+            )
         except (TypeError, ValueError) as error:
-            raise ValueError(f"Binding plan no longer matches the model: {error}") from error
+            raise ValueError(
+                f"Binding plan no longer matches the model: {error}"
+            ) from error
 
         slots = {}
         for planned, (binding, target) in zip(self._bindings, current):
             if planned.target() is not target or planned.binding != binding:
-                raise ValueError(f"Binding plan no longer matches layer {binding.name!r}")
+                raise ValueError(
+                    f"Binding plan no longer matches layer {binding.name!r}"
+                )
             for path in binding.paths:
                 parent, _, child = path.rpartition(".")
                 owner = paths[parent]
@@ -148,6 +204,10 @@ def plan_projection_bindings(model, projections):
         raise ValueError("A binding plan requires named projections")
     entries = dict(projections)
     _, targets = _resolve_targets(model, entries)
-    bindings = tuple(_PlannedBinding(binding, ref(target), _copy_projection(entries[binding.name], binding))
-                     for binding, target in targets)
+    bindings = tuple(
+        _PlannedBinding(
+            binding, ref(target), _copy_projection(entries[binding.name], binding)
+        )
+        for binding, target in targets
+    )
     return ProjectionBindingPlan(model, bindings)

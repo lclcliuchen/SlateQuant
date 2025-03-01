@@ -16,7 +16,9 @@ def test_clipping_recovers_useful_small_weights_on_calibration_and_held_out_rows
     assert fitted.baseline_mean_squared_error == 16.0
     assert fitted.mean_squared_error == 0.0
     assert fitted.projection.codes.numel() == 3
-    torch.testing.assert_close(fitted.projection(held_out), F.linear(held_out, weights), atol=0, rtol=0)
+    torch.testing.assert_close(
+        fitted.projection(held_out), F.linear(held_out, weights), atol=0, rtol=0
+    )
 
 
 def test_clipping_keeps_max_abs_when_the_calibration_signal_depends_on_the_peak():
@@ -27,7 +29,9 @@ def test_clipping_keeps_max_abs_when_the_calibration_signal_depends_on_the_peak(
 
     assert fitted.weight_clip == 1.0
     assert fitted.baseline_mean_squared_error == fitted.mean_squared_error == 0.0
-    torch.testing.assert_close(fitted.projection(samples), F.linear(samples, weights), atol=0, rtol=0)
+    torch.testing.assert_close(
+        fitted.projection(samples), F.linear(samples, weights), atol=0, rtol=0
+    )
 
 
 def test_reported_error_includes_quantized_activation_bias_and_residual_output():
@@ -35,13 +39,21 @@ def test_reported_error_includes_quantized_activation_bias_and_residual_output()
     samples = torch.tensor([[2.0, -0.3, 4.0, 0.1], [1.0, 0.7, -2.3, 1.5]])
     bias = torch.tensor([1.5, -2.0])
 
-    fitted = calibrate_projection(weights, samples, bias=bias, group_size=3,
-                                 residual_columns=iter((2,)), batch_rows=1)
+    fitted = calibrate_projection(
+        weights,
+        samples,
+        bias=bias,
+        group_size=3,
+        residual_columns=iter((2,)),
+        batch_rows=1,
+    )
     prediction = fitted.projection(samples).double()
     dense = F.linear(samples.double(), weights.double(), bias.double())
 
     assert fitted.projection.residual_columns.tolist() == [2]
-    assert fitted.mean_squared_error == pytest.approx((prediction - dense).square().mean().item())
+    assert fitted.mean_squared_error == pytest.approx(
+        (prediction - dense).square().mean().item()
+    )
     assert fitted.mean_squared_error <= fitted.baseline_mean_squared_error
 
 

@@ -56,6 +56,42 @@ activation and largest weight magnitude. The kept columns bypass both
 integer quantizers and contribute through a separate floating-point
 projection.
 
+## Affine activations
+
+Pack a projection with `--activation-mode affine` to use a dynamic
+integer zero point. The mode is stored in the bundle for later inference
+and evaluation. Weight packing and the optional 2:4 layout are unchanged.
+
+```sh
+quik pack weights.npy affine.quik --bits 8 --activation-mode affine
+quik run affine.quik activations.npy affine-output.npy
+quik evaluate affine.quik weights.npy heldout.npy --workload affine-held-out
+```
+
+`PackedProjection.from_weight`, `PackedProjection.from_linear`, and
+`calibrate_projection` all accept `activation_mode="affine"`. Symmetric
+activations remain the default. Affine activations use signed INT8 storage
+with either weight bit width. Each row and group gets a float32 scale from
+its range including zero and a signed integer zero point. Inference
+subtracts the zero point times the signed weight-code sum from the raw dot
+in int64. The corrected product is then rescaled in float64. Padding and
+residual columns contribute zero to the integer result.
+
+For the shifted rows in `tests/test_affine.py`, affine activation MSE
+against the original W8 projection fell from 16.005 to 4.807 at a shift of
++10 and from 20.254 to 4.791 at a shift of −10 on 256 separately seeded
+rows. Error changes depend on the input distribution and the stored
+weights.
+
+The pinned upstream fake quantizer also includes real zero in its
+interval. Its float32 divisions can select a different zero point at
+rounding boundaries from QUIK 2's float64 divisions against the stored
+scale. The original CUDA quantizer uses a floating minimum offset and
+FP16 or BF16 arithmetic. These policies can produce different codes
+and outputs on the same inputs.
+[Upstream fake quantization](https://github.com/IST-DASLab/QUIK/blob/9558d7121c698174fc93940e0b52c38c746c97ea/experiments/fake_quant/quant.py#L151-L193)
+[Original CUDA quantization](https://github.com/IST-DASLab/QUIK/blob/9558d7121c698174fc93940e0b52c38c746c97ea/src/asymmetric/asymmetric.cu#L340-L488)
+
 ## Structured 2:4 projections
 
 Set `--sparsity 2:4` to retain the two largest-magnitude weights in each
@@ -228,9 +264,13 @@ payloads. The reader validates dimensions, lengths, scales, reserved
 codes, sparse masks, and padding. Saving replaces a bundle only after
 writing the complete new archive.
 
-Dense-only bundles are written as `quik-packed/2`. A bundle with sparse
-layers uses `quik-packed/3`, with each projection declaring either
-`"dense"` or `"2:4"` in its shape. A sparse projection has a
+Symmetric dense-only bundles are written as `quik-packed/2`. A symmetric
+bundle with sparse layers uses `quik-packed/3`, with each projection
+declaring either `"dense"` or `"2:4"` in its shape. Bundles containing any
+affine layer use `quik-packed/4`, where each shape records an activation
+mode. Versions 2 and 3 load with symmetric activations.
+
+A sparse projection has a
 `projections/<index>/masks.bin` entry. Its four-bit masks contain two set
 bits naming retained lanes in each block. The earlier block goes in the
 low nibble. The codes entry holds two signed values per block in ascending

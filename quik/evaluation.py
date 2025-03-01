@@ -16,13 +16,19 @@ _TOLERANCE_MULTIPLIERS = (0.25, 0.5, 1.0, 2.0)
 def _projection_output_batches(projection, rows, weight, bias, batch_rows):
     device = projection.codes.device
     for start in range(0, len(rows), batch_rows):
-        batch = rows[start:start + batch_rows]
-        actual = projection(batch.to(device)).to(device=weight.device, dtype=torch.float64)
+        batch = rows[start : start + batch_rows]
+        actual = projection(batch.to(device)).to(
+            device=weight.device, dtype=torch.float64
+        )
         yield actual, F.linear(batch.double(), weight, bias)
 
 
 def _tolerance(value, name):
-    if isinstance(value, bool) or not isinstance(value, Real) or not 0 <= value <= float_info.max:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, Real)
+        or not 0 <= value <= float_info.max
+    ):
         raise ValueError(f"{name} must be a finite nonnegative number")
     return float(value)
 
@@ -52,8 +58,17 @@ def _storage_report(projection, weight, bias):
 
 
 @torch.no_grad()
-def evaluate_projection(projection, weight, inputs, *, workload, bias=None,
-                        atol=0.0, rtol=0.0, batch_rows=256):
+def evaluate_projection(
+    projection,
+    weight,
+    inputs,
+    *,
+    workload,
+    bias=None,
+    atol=0.0,
+    rtol=0.0,
+    batch_rows=256,
+):
     """Compare packed CPU or CUDA output with a dense CPU float64 projection.
 
     Both paths use float32 input values. When bias is omitted, the reference
@@ -66,7 +81,9 @@ def evaluate_projection(projection, weight, inputs, *, workload, bias=None,
         raise ValueError("Workload must be a nonempty name")
     weight = _finite_float(weight, "Reference weight")
     if weight.shape != (projection.shape.outputs, projection.shape.inputs):
-        raise ValueError("Reference weight must match the projection's [outputs, inputs] shape")
+        raise ValueError(
+            "Reference weight must match the projection's [outputs, inputs] shape"
+        )
     rows = _matching_input_rows(weight, inputs, "Evaluation")
     batch_rows = _integer(batch_rows, "Evaluation batch size")
     if batch_rows < 1:
@@ -78,15 +95,18 @@ def evaluate_projection(projection, weight, inputs, *, workload, bias=None,
     if bias is not None:
         bias = _finite_float(bias, "Reference bias")
         if bias.shape != (projection.shape.outputs,):
-            raise ValueError("Reference bias must contain one value per projection output")
+            raise ValueError(
+                "Reference bias must contain one value per projection output"
+            )
     storage = _storage_report(projection, weight, bias)
     reference_bias = bias.double() if bias is not None else None
     count = len(rows) * projection.shape.outputs
     absolute_sum = squared_sum = reference_squared_sum = maximum = 0.0
     cumulative = [0] * len(_TOLERANCE_MULTIPLIERS)
 
-    for actual, expected in _projection_output_batches(projection, rows, weight.double(),
-                                                       reference_bias, batch_rows):
+    for actual, expected in _projection_output_batches(
+        projection, rows, weight.double(), reference_bias, batch_rows
+    ):
         if not torch.isfinite(actual).all():
             raise ValueError("Packed projection produced non-finite output")
         error = (actual - expected).abs()
@@ -109,7 +129,9 @@ def evaluate_projection(projection, weight, inputs, *, workload, bias=None,
             "mean_absolute_error": absolute_sum / count,
             "mean_squared_error": squared_sum / count,
             "max_absolute_error": maximum,
-            "relative_l2_error": sqrt(squared_sum / reference_squared_sum) if reference_squared_sum else None,
+            "relative_l2_error": sqrt(squared_sum / reference_squared_sum)
+            if reference_squared_sum
+            else None,
             "tolerance": {"atol": atol, "rtol": rtol},
             "violations": violations,
             "within_tolerance": violations == 0,

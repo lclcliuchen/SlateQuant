@@ -12,8 +12,10 @@ from quik import PackedProjection, load_bundle, save_bundle
 
 def test_bundle_round_trips_mixed_operators_and_keeps_integer_payload_packed(tmp_path):
     layer = PackedProjection.from_weight(
-        torch.arange(80, dtype=torch.float32).reshape(5, 16), group_size=16,
-        residual_columns=(2, 11), bias=torch.arange(5, dtype=torch.float32),
+        torch.arange(80, dtype=torch.float32).reshape(5, 16),
+        group_size=16,
+        residual_columns=(2, 11),
+        bias=torch.arange(5, dtype=torch.float32),
     )
     second = PackedProjection.from_weight(torch.ones(4, 16), bits=8, group_size=16)
     bundle = tmp_path / "model.quik"
@@ -28,7 +30,9 @@ def test_bundle_round_trips_mixed_operators_and_keeps_integer_payload_packed(tmp
 
     restored = load_bundle(bundle)
     inputs = torch.arange(16, dtype=torch.float32)
-    torch.testing.assert_close(restored["encoder.proj"](inputs), layer(inputs), atol=0, rtol=0)
+    torch.testing.assert_close(
+        restored["encoder.proj"](inputs), layer(inputs), atol=0, rtol=0
+    )
     torch.testing.assert_close(restored["head"](inputs), second(inputs), atol=0, rtol=0)
 
 
@@ -40,8 +44,12 @@ def test_corrupt_tensor_length_reports_the_payload(tmp_path):
     with ZipFile(correct) as source, ZipFile(corrupt, "w") as target:
         for name in source.namelist():
             content = source.read(name)
-            target.writestr(name, content[:-1] if name.endswith("scales.bin") else content)
-    with pytest.raises(ValueError, match=r"Invalid size for packed tensor .*/scales.bin"):
+            target.writestr(
+                name, content[:-1] if name.endswith("scales.bin") else content
+            )
+    with pytest.raises(
+        ValueError, match=r"Invalid size for packed tensor .*/scales.bin"
+    ):
         load_bundle(corrupt)
 
 
@@ -67,7 +75,9 @@ def test_interrupted_writes_preserve_the_previous_bundle(tmp_path, monkeypatch):
 def test_old_or_unknown_bundle_schemas_are_rejected(tmp_path):
     path = tmp_path / "old.quik"
     with ZipFile(path, "w") as storage:
-        storage.writestr("manifest.json", b'{"schema":"quik-packed/1","projections":[]}')
+        storage.writestr(
+            "manifest.json", b'{"schema":"quik-packed/1","projections":[]}'
+        )
     with pytest.raises(ValueError, match="Unsupported QUIK bundle schema"):
         load_bundle(path)
 
@@ -81,14 +91,28 @@ def test_module_cli_packs_runs_and_inspects_a_projection(tmp_path):
     np.save(activations, np.array([[127.0, 10000.0, 1.0]], dtype=np.float32))
 
     def quik(*args):
-        return subprocess.check_output([sys.executable, "-m", "quik", *map(str, args)], text=True)
+        return subprocess.check_output(
+            [sys.executable, "-m", "quik", *map(str, args)], text=True
+        )
 
-    quik("pack", weights, bundle, "--group-size", 3, "--calibration", activations, "--keep", 1)
+    quik(
+        "pack",
+        weights,
+        bundle,
+        "--group-size",
+        3,
+        "--calibration",
+        activations,
+        "--keep",
+        1,
+    )
     details = json.loads(quik("inspect", bundle))["projection"]
     assert details["packed_bytes"] == 2
     assert details["residual_columns"] == [1]
     quik("run", bundle, activations, output)
-    np.testing.assert_array_equal(np.load(output, allow_pickle=False), np.array([[20893.0]], dtype=np.float32))
+    np.testing.assert_array_equal(
+        np.load(output, allow_pickle=False), np.array([[20893.0]], dtype=np.float32)
+    )
 
 
 def test_module_cli_fits_weight_scales_and_saves_the_selected_projection(tmp_path):
@@ -97,7 +121,15 @@ def test_module_cli_fits_weight_scales_and_saves_the_selected_projection(tmp_pat
     bundle = tmp_path / "fitted.quik"
     np.save(weights, np.array([[14.0, 1.0, 1.0]], dtype=np.float32))
     np.save(samples, np.array([[0.0, 1.0, 1.0]], dtype=np.float32))
-    command = [sys.executable, "-m", "quik", "pack", str(weights), str(bundle), "--fit-scales"]
+    command = [
+        sys.executable,
+        "-m",
+        "quik",
+        "pack",
+        str(weights),
+        str(bundle),
+        "--fit-scales",
+    ]
 
     missing = subprocess.run(command, capture_output=True, text=True)
     assert missing.returncode == 2
@@ -106,7 +138,9 @@ def test_module_cli_fits_weight_scales_and_saves_the_selected_projection(tmp_pat
 
     subprocess.run([*command, "--calibration", str(samples)], check=True)
     restored = load_bundle(bundle)["projection"]
-    torch.testing.assert_close(restored(torch.tensor([[0.0, 2.0, 2.0]])), torch.tensor([[4.0]]))
+    torch.testing.assert_close(
+        restored(torch.tensor([[0.0, 2.0, 2.0]])), torch.tensor([[4.0]])
+    )
 
 
 def test_evaluation_cli_emits_json_and_enforces_requested_tolerance(tmp_path):
@@ -118,17 +152,32 @@ def test_evaluation_cli_emits_json_and_enforces_requested_tolerance(tmp_path):
     np.save(inputs, np.array([[0.0, 1.0]], dtype=np.float32))
     save_bundle(bundle, {"attention": PackedProjection.from_weight(weight)})
     command = [
-        sys.executable, "-m", "quik", "evaluate", str(bundle), str(weights), str(inputs),
-        "--workload", "held-out", "--name", "attention",
+        sys.executable,
+        "-m",
+        "quik",
+        "evaluate",
+        str(bundle),
+        str(weights),
+        str(inputs),
+        "--workload",
+        "held-out",
+        "--name",
+        "attention",
     ]
 
-    failed = subprocess.run([*command, "--require-within-tolerance"], capture_output=True, text=True)
+    failed = subprocess.run(
+        [*command, "--require-within-tolerance"], capture_output=True, text=True
+    )
     report = json.loads(failed.stdout)
     assert failed.returncode == 1
     assert report["projection_name"] == "attention"
     assert report["workload"] == "held-out"
     assert report["error"]["violations"] == 1
 
-    passed = subprocess.run([*command, "--atol", "0.5", "--require-within-tolerance"],
-                            check=True, capture_output=True, text=True)
+    passed = subprocess.run(
+        [*command, "--atol", "0.5", "--require-within-tolerance"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
     assert json.loads(passed.stdout)["error"]["within_tolerance"] is True

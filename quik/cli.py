@@ -30,13 +30,26 @@ def _pack(args):
     weight = _array(args.weight)
     bias = _array(args.bias) if args.bias is not None else None
     if args.calibration is None and args.keep:
-        raise ValueError("--keep requires representative input rows supplied with --calibration")
+        raise ValueError(
+            "--keep requires representative input rows supplied with --calibration"
+        )
     if args.calibration is None and args.fit_scales:
-        raise ValueError("--fit-scales requires representative input rows supplied with --calibration")
+        raise ValueError(
+            "--fit-scales requires representative input rows supplied with --calibration"
+        )
     samples = _array(args.calibration) if args.calibration is not None else None
-    residual = rank_residual_columns(weight, samples, args.keep) if samples is not None else ()
-    options = dict(bits=args.bits, group_size=args.group_size, residual_columns=residual,
-                   bias=bias, sparsity=args.sparsity, sparsity_selection=args.sparsity_selection)
+    residual = (
+        rank_residual_columns(weight, samples, args.keep) if samples is not None else ()
+    )
+    options = dict(
+        bits=args.bits,
+        group_size=args.group_size,
+        residual_columns=residual,
+        bias=bias,
+        sparsity=args.sparsity,
+        sparsity_selection=args.sparsity_selection,
+        activation_mode=args.activation_mode,
+    )
     if args.fit_scales:
         layer = calibrate_projection(weight, samples, **options).projection
     else:
@@ -55,7 +68,9 @@ def _execution_device(value):
     try:
         device = torch.device(value)
     except RuntimeError as error:
-        raise ValueError("Execution device must be cpu, cuda, or cuda:<index>") from error
+        raise ValueError(
+            "Execution device must be cpu, cuda, or cuda:<index>"
+        ) from error
     if device.type == "cpu":
         return torch.device("cpu")
     if device.type != "cuda":
@@ -81,6 +96,7 @@ def _inspect(args):
             "bits": layer.shape.bits,
             "group_size": layer.shape.group_size,
             "sparsity": layer.shape.sparsity,
+            "activation_mode": layer.shape.activation_mode,
             "packed_bytes": layer.codes.numel() + mask_bytes,
             "mask_bytes": mask_bytes,
             "residual_columns": layer.residual_columns.tolist(),
@@ -90,34 +106,65 @@ def _inspect(args):
 
 
 def _evaluate(args):
-    projection = _load_projection(args.bundle, args.name).to(_execution_device(args.device))
+    projection = _load_projection(args.bundle, args.name).to(
+        _execution_device(args.device)
+    )
     report = evaluate_projection(
-        projection, _array(args.weight), _array(args.inputs), workload=args.workload,
+        projection,
+        _array(args.weight),
+        _array(args.inputs),
+        workload=args.workload,
         bias=_array(args.bias) if args.bias is not None else None,
-        atol=args.atol, rtol=args.rtol, batch_rows=args.batch_rows,
+        atol=args.atol,
+        rtol=args.rtol,
+        batch_rows=args.batch_rows,
     )
     report["projection_name"] = args.name
     print(json.dumps(report, indent=2, allow_nan=False))
-    return int(args.require_within_tolerance and not report["error"]["within_tolerance"])
+    return int(
+        args.require_within_tolerance and not report["error"]["within_tolerance"]
+    )
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="quik", description="Run packed projections on CPU or NVIDIA CUDA.")
+    parser = argparse.ArgumentParser(
+        prog="quik", description="Run packed projections on CPU or NVIDIA CUDA."
+    )
     commands = parser.add_subparsers(dest="command", required=True)
 
-    pack = commands.add_parser("pack", help="Calibrate and pack a floating-point NumPy weight matrix.")
+    pack = commands.add_parser(
+        "pack", help="Calibrate and pack a floating-point NumPy weight matrix."
+    )
     pack.add_argument("weight", type=Path)
     pack.add_argument("bundle", type=Path)
     pack.add_argument("--bits", type=int, choices=(4, 8), default=4)
     pack.add_argument("--group-size", type=int, default=128)
-    pack.add_argument("--sparsity", choices=("dense", "2:4"), default="dense",
-                      help="Keep two weight positions per block of four when set to 2:4.")
-    pack.add_argument("--sparsity-selection", choices=("magnitude", "activation"), default="magnitude",
-                      help="Select 2:4 survivors by magnitude or representative activation error.")
+    pack.add_argument(
+        "--sparsity",
+        choices=("dense", "2:4"),
+        default="dense",
+        help="Keep two weight positions per block of four when set to 2:4.",
+    )
+    pack.add_argument(
+        "--sparsity-selection",
+        choices=("magnitude", "activation"),
+        default="magnitude",
+        help="Select 2:4 survivors by magnitude or representative activation error.",
+    )
+    pack.add_argument(
+        "--activation-mode",
+        choices=("symmetric", "affine"),
+        default="symmetric",
+        help="Use symmetric or zero-anchored affine dynamic INT8 activations.",
+    )
     pack.add_argument("--bias", type=Path)
     pack.add_argument("--calibration", type=Path)
     pack.add_argument("--keep", type=int, default=0)
-    pack.add_argument("--fit-scales", action="store_true", help="Fit weight clipping on calibration outputs.")
+    pack.add_argument(
+        "--fit-scales",
+        action="store_true",
+        help="Fit weight clipping on calibration outputs.",
+    )
     pack.add_argument("--name", default="projection")
     pack.set_defaults(handler=_pack)
 
@@ -126,26 +173,48 @@ def main(argv=None):
     run.add_argument("inputs", type=Path)
     run.add_argument("output", type=Path)
     run.add_argument("--name", default="projection")
-    run.add_argument("--device", default="cpu", help="Execution device (cpu, cuda, or cuda:<index>).")
+    run.add_argument(
+        "--device", default="cpu", help="Execution device (cpu, cuda, or cuda:<index>)."
+    )
     run.set_defaults(handler=_run)
 
-    inspect = commands.add_parser("inspect", help="Display the projection shapes and packing settings in a bundle.")
+    inspect = commands.add_parser(
+        "inspect",
+        help="Display the projection shapes and packing settings in a bundle.",
+    )
     inspect.add_argument("bundle", type=Path)
     inspect.set_defaults(handler=_inspect)
 
-    evaluate = commands.add_parser("evaluate", help="Measure output error and stored tensor bytes.")
+    evaluate = commands.add_parser(
+        "evaluate", help="Measure output error and stored tensor bytes."
+    )
     evaluate.add_argument("bundle", type=Path)
     evaluate.add_argument("weight", type=Path)
     evaluate.add_argument("inputs", type=Path)
-    evaluate.add_argument("--workload", required=True, help="Name for the evaluation input set.")
+    evaluate.add_argument(
+        "--workload", required=True, help="Name for the evaluation input set."
+    )
     evaluate.add_argument("--name", default="projection")
-    evaluate.add_argument("--device", default="cpu", help="Execution device (cpu, cuda, or cuda:<index>).")
-    evaluate.add_argument("--bias", type=Path, help="Use this bias for the dense reference.")
-    evaluate.add_argument("--atol", type=float, default=0.0, help="Absolute error tolerance (default: 0).")
-    evaluate.add_argument("--rtol", type=float, default=0.0, help="Relative error tolerance (default: 0).")
-    evaluate.add_argument("--batch-rows", type=int, default=256, help="Rows per evaluation batch.")
-    evaluate.add_argument("--require-within-tolerance", action="store_true",
-                          help="Exit with status 1 if any output exceeds tolerance.")
+    evaluate.add_argument(
+        "--device", default="cpu", help="Execution device (cpu, cuda, or cuda:<index>)."
+    )
+    evaluate.add_argument(
+        "--bias", type=Path, help="Use this bias for the dense reference."
+    )
+    evaluate.add_argument(
+        "--atol", type=float, default=0.0, help="Absolute error tolerance (default: 0)."
+    )
+    evaluate.add_argument(
+        "--rtol", type=float, default=0.0, help="Relative error tolerance (default: 0)."
+    )
+    evaluate.add_argument(
+        "--batch-rows", type=int, default=256, help="Rows per evaluation batch."
+    )
+    evaluate.add_argument(
+        "--require-within-tolerance",
+        action="store_true",
+        help="Exit with status 1 if any output exceeds tolerance.",
+    )
     evaluate.set_defaults(handler=_evaluate)
 
     args = parser.parse_args(argv)

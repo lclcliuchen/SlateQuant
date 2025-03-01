@@ -28,15 +28,27 @@ class CalibrationResult:
 
 def _output_mse(projection, rows, weight, bias, batch_rows):
     squared_error = 0.0
-    for actual, expected in _projection_output_batches(projection, rows, weight, bias, batch_rows):
+    for actual, expected in _projection_output_batches(
+        projection, rows, weight, bias, batch_rows
+    ):
         squared_error += (actual - expected).square().sum().item()
     return squared_error / (len(rows) * weight.shape[0])
 
 
 @torch.no_grad()
-def calibrate_projection(weight, calibration, *, bits=4, group_size=128,
-                         residual_columns=(), bias=None, batch_rows=256, sparsity="dense",
-                         sparsity_selection="magnitude"):
+def calibrate_projection(
+    weight,
+    calibration,
+    *,
+    bits=4,
+    group_size=128,
+    residual_columns=(),
+    bias=None,
+    batch_rows=256,
+    sparsity="dense",
+    sparsity_selection="magnitude",
+    activation_mode="symmetric",
+):
     """Select a clipping fraction by minimizing representative output MSE.
 
     The dense reference uses float64 arithmetic on the float32 input values
@@ -49,7 +61,9 @@ def calibrate_projection(weight, calibration, *, bits=4, group_size=128,
     batch_rows = _integer(batch_rows, "Calibration batch size")
     if batch_rows < 1:
         raise ValueError("Calibration batch size must be positive")
-    shape = ProjectionShape(source.shape[1], source.shape[0], bits, group_size, sparsity)
+    shape = ProjectionShape(
+        source.shape[1], source.shape[0], bits, group_size, sparsity, activation_mode
+    )
     gram = _sparsity_gram(shape, sparsity_selection, rows)
     options = {"residual_columns": tuple(residual_columns), "bias": bias, "gram": gram}
     best_clip = 1.0
@@ -59,8 +73,12 @@ def calibrate_projection(weight, calibration, *, bits=4, group_size=128,
     baseline = _output_mse(best, rows, reference_weight, reference_bias, batch_rows)
     best_error = baseline
     for clip in (0.875, 0.75, 0.625, 0.5):
-        candidate = PackedProjection._pack_weight(source, shape, weight_clip=clip, **options)
-        error = _output_mse(candidate, rows, reference_weight, reference_bias, batch_rows)
+        candidate = PackedProjection._pack_weight(
+            source, shape, weight_clip=clip, **options
+        )
+        error = _output_mse(
+            candidate, rows, reference_weight, reference_bias, batch_rows
+        )
         if error < best_error:
             best, best_clip, best_error = candidate, clip, error
     if not isfinite(best_error):
