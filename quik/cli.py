@@ -3,7 +3,7 @@
 import argparse
 import json
 from pathlib import Path
-from zipfile import BadZipFile
+from zipfile import BadZipFile, ZipFile
 
 import numpy as np
 import torch
@@ -38,14 +38,15 @@ def _pack(args):
         raise ValueError(
             "--fit-scales requires representative input rows supplied with --calibration"
         )
-    if args.calibration is None and args.weight_method == "gptq":
+    use_feedback = args.weight_method != "clip"
+    if args.calibration is None and use_feedback:
         raise ValueError(
-            "GPTQ requires representative input rows supplied with --calibration"
+            "Hessian weight fitting requires representative input rows supplied with --calibration"
         )
-    if args.weight_method != "gptq" and (
+    if not use_feedback and (
         args.gptq_block_size is not None or args.gptq_damping is not None
     ):
-        raise ValueError("GPTQ options require --weight-method gptq")
+        raise ValueError("Hessian options require --weight-method gptq or sparsegpt")
     samples = _array(args.calibration) if args.calibration is not None else None
     residual = (
         rank_residual_columns(weight, samples, args.keep) if samples is not None else ()
@@ -60,7 +61,7 @@ def _pack(args):
         activation_mode=args.activation_mode,
         activation_dtype=args.activation_dtype,
     )
-    if args.fit_scales or args.weight_method == "gptq":
+    if args.fit_scales or use_feedback:
         if args.gptq_block_size is not None:
             options["gptq_block_size"] = args.gptq_block_size
         if args.gptq_damping is not None:
@@ -102,6 +103,35 @@ def _run(args):
     )
     with atomic_output(args.output) as stream:
         np.save(stream, output.cpu().numpy(), allow_pickle=False)
+
+
+def _run_many(args):
+    if args.output.resolve() in {args.bundle.resolve(), args.inputs.resolve()}:
+        raise ValueError("Projection output must differ from the bundle and inputs")
+    bundle = load_bundle(args.bundle)
+    names = args.names or list(bundle)
+    if len(names) != len(set(names)) or any(name not in bundle for name in names):
+        raise ValueError(
+            "Each selected projection must be distinct and present in the bundle"
+        )
+    device = _execution_device(args.device)
+    prepared = (
+        bundle[names[0]].to(device).prepare_activations(_array(args.inputs).to(device))
+    )
+    with atomic_output(args.output) as stream, ZipFile(stream, "w") as archive:
+        with archive.open("names.npy", "w") as entry:
+            np.save(entry, np.asarray(names, dtype=str), allow_pickle=False)
+        for index, name in enumerate(names):
+            layer = bundle.pop(name).to(device)
+            try:
+                values = layer(
+                    prepared, fuse_cuda_epilogue=args.fuse_cuda_epilogue
+                ).cpu()
+            except ValueError as error:
+                raise ValueError(f"Projection {name!r}: {error}") from error
+            del layer
+            with archive.open(f"output_{index}.npy", "w", force_zip64=True) as entry:
+                np.save(entry, values.numpy(), allow_pickle=False)
 
 
 def _inspect(args):
@@ -192,9 +222,9 @@ def main(argv=None):
     )
     pack.add_argument(
         "--weight-method",
-        choices=("clip", "gptq"),
+        choices=("clip", "gptq", "sparsegpt"),
         default="clip",
-        help="Use GPTQ error feedback for dense weights and fit scales on calibration rows.",
+        help="Fit dense GPTQ or structured 2:4 SparseGPT with calibration rows.",
     )
     pack.add_argument(
         "--gptq-block-size", type=int, help="Maximum Hessian block width."
@@ -217,6 +247,25 @@ def main(argv=None):
         help="Fuse supported residual and bias additions into the CUDA kernel.",
     )
     run.set_defaults(handler=_run)
+
+    many = commands.add_parser(
+        "run-many", help="reuse prepared activations across compatible projections"
+    )
+    many.add_argument("bundle", type=Path)
+    many.add_argument("inputs", type=Path)
+    many.add_argument("output", type=Path, help="output NumPy archive")
+    many.add_argument(
+        "--name", dest="names", action="append", help="projection to include, in order"
+    )
+    many.add_argument(
+        "--device", default="cpu", help="Execution device (cpu, cuda, or cuda:<index>)."
+    )
+    many.add_argument(
+        "--fuse-cuda-epilogue",
+        action="store_true",
+        help="Fuse supported residual and bias additions into the CUDA kernel.",
+    )
+    many.set_defaults(handler=_run_many)
 
     inspect = commands.add_parser(
         "inspect",

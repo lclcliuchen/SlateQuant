@@ -11,6 +11,7 @@ from .model_calibration import (
     calibrate_model,
     evaluate_calibrated_model,
 )
+from .prepared import PreparedActivations
 from .projection import PackedProjection, ProjectionShape, rank_residual_columns
 
 __version__ = "2.0.0"
@@ -21,6 +22,7 @@ __all__ = [
     "LinearBinding",
     "ModelCalibrationResult",
     "PackedProjection",
+    "PreparedActivations",
     "ProjectionBindingPlan",
     "ProjectionShape",
     "calibrate_model",

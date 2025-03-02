@@ -108,9 +108,10 @@ def grouped_projection(
         row_stride, lane_stride = 0, 0
         if residual_source is not None:
             residual_source = residual_source.resolve_neg()
-            residual_columns = residual_columns.resolve_neg().contiguous()
+            if residual_columns is not None:
+                residual_columns = residual_columns.resolve_neg().contiguous()
             residual_weight = residual_weight.resolve_neg().contiguous()
-            residual_count = residual_columns.numel()
+            residual_count = residual_weight.shape[1]
             row_stride, lane_stride = residual_source.stride()
         arrays += packed_metadata + (
             residual_source,

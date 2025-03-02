@@ -55,6 +55,7 @@ class LayerCalibrationReport:
     weight_method: str = "clip"
     clip_mean_squared_error: float | None = None
     gptq_mean_squared_error: float | None = None
+    sparsegpt_mean_squared_error: float | None = None
 
 
 @dataclass(frozen=True)
@@ -294,6 +295,7 @@ def calibrate_model(
             fitted.weight_method,
             fitted.clip_mean_squared_error,
             fitted.gptq_mean_squared_error,
+            fitted.sparsegpt_mean_squared_error,
         )
     return ModelCalibrationResult(projections, reports, count, seed)
 

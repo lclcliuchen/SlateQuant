@@ -94,7 +94,8 @@ def test_cuda_device_selection_checks_index_and_capability_before_dispatch(
         assert reason in capsys.readouterr().err
 
 
-def test_fused_launch_uses_strided_outliers_and_one_fp32_result(monkeypatch):
+@pytest.mark.parametrize("gathered", [False, True])
+def test_fused_launch_uses_outlier_rows_and_one_fp32_result(monkeypatch, gathered):
     calls = []
     recorded = []
     stream = SimpleNamespace(cuda_stream=17)
@@ -135,6 +136,9 @@ def test_fused_launch_uses_strided_outliers_and_one_fp32_result(monkeypatch):
     source = torch.arange(42, dtype=torch.float32).reshape(3, 14)[:, 1::2]
     indices = torch.tensor([1, 6], dtype=torch.int64)
     residual = torch.ones(2, 2)
+    if gathered:
+        source = source.index_select(1, indices)
+        indices = None
     result = cuda_backend.grouped_projection(
         codes,
         steps,
@@ -151,15 +155,17 @@ def test_fused_launch_uses_strided_outliers_and_one_fp32_result(monkeypatch):
     assert len(calls) == 1
     grid, block, arguments = calls[0]
     assert (grid, block) == ((2,), (128,))
+    null_pointers = (5, 6, 7, 9, 11) if gathered else (5, 6, 7, 11)
     assert all(
         isinstance(arguments[index], np.uint64) and arguments[index] == 0
-        for index in (5, 6, 7, 11)
+        for index in null_pointers
     )
-    assert [argument.tensor.data_ptr() for argument in arguments[8:11]] == [
-        value.data_ptr() for value in (source, indices, residual)
-    ]
-    assert arguments[12:] == (3, 2, 2, 4, 2, 4, 14, 2, 2)
-    assert len(recorded) == 8 and all(value is stream for _, value in recorded)
+    for index, tensor in ((8, source), (9, indices), (10, residual)):
+        if tensor is not None:
+            assert arguments[index].tensor.data_ptr() == tensor.data_ptr()
+    assert arguments[12:] == (3, 2, 2, 4, 2, 4, *source.stride(), 2)
+    assert len(recorded) == (7 if gathered else 8)
+    assert all(value is stream for _, value in recorded)
 
 
 def test_fused_epilogue_request_on_cpu_uses_the_existing_projection():
@@ -461,6 +467,52 @@ def test_cuda_bound_model_runs_on_the_current_torch_stream(cuda_device):
 
     assert output.device == cuda_device
     torch.testing.assert_close(output.cpu(), expected, atol=2e-5, rtol=2e-5)
+
+
+@pytest.mark.cuda
+def test_cuda_prepared_activations_cross_streams_and_fuse_gathered_residuals(
+    cuda_device,
+):
+    generator = torch.Generator().manual_seed(769)
+    options = {
+        "group_size": 8,
+        "activation_mode": "min-offset",
+        "activation_dtype": "float16",
+        "residual_columns": (1, 12),
+    }
+    dense = PackedProjection.from_weight(
+        torch.randn(3, 13, generator=generator), **options
+    )
+    sparse = PackedProjection.from_weight(
+        torch.randn(4, 13, generator=generator),
+        sparsity="2:4",
+        bias=torch.arange(4.0),
+        **options,
+    )
+    rows = torch.arange(78.0).reshape(3, 26)[:, ::2] - 60
+    cpu_prepared = dense.prepare_activations(rows)
+    dense.to(cuda_device)
+    sparse.to(cuda_device)
+    with pytest.raises(ValueError, match="on the projection device"):
+        dense(cpu_prepared)
+
+    base = torch.cuda.current_stream(cuda_device)
+    producer = torch.cuda.Stream(device=cuda_device)
+    consumer = torch.cuda.Stream(device=cuda_device)
+    gpu_rows = rows.to(cuda_device)
+    expected_dense = dense(gpu_rows)
+    expected_sparse = sparse(gpu_rows, fuse_cuda_epilogue=True)
+    producer.wait_stream(base)
+    consumer.wait_stream(base)
+    with torch.cuda.stream(producer):
+        prepared = dense.prepare_activations(gpu_rows)
+    with torch.cuda.stream(consumer):
+        actual_dense = dense(prepared)
+        actual_sparse = sparse(prepared, fuse_cuda_epilogue=True)
+    del prepared
+    consumer.synchronize()
+    torch.testing.assert_close(actual_dense, expected_dense, rtol=0, atol=0)
+    torch.testing.assert_close(actual_sparse, expected_sparse, rtol=0, atol=0)
 
 
 @pytest.mark.cuda

@@ -11,6 +11,7 @@ from ._gptq import (
     _gptq_projection,
     _weight_method_options,
 )
+from ._sparsegpt import _sparsegpt_projection
 from .evaluation import _projection_output_batches
 from .projection import (
     PackedProjection,
@@ -33,6 +34,7 @@ class CalibrationResult:
     weight_method: str = "clip"
     clip_mean_squared_error: float | None = None
     gptq_mean_squared_error: float | None = None
+    sparsegpt_mean_squared_error: float | None = None
 
 
 def _output_mse(projection, rows, weight, bias, batch_rows):
@@ -67,9 +69,9 @@ def calibrate_projection(
     The dense reference uses float64 arithmetic on the float32 input values
     accepted by the packed runtime. Ties favor the least aggressive clipping.
     Activation-based 2:4 selection uses the same calibration set for every
-    clipping candidate. For dense weights, optional GPTQ feedback refits the
-    integer codes on the selected clip lattice and keeps it when it improves
-    the measured calibration error.
+    clipping candidate. Optional GPTQ feedback refits dense integer codes, and
+    SparseGPT refits both the physical 2:4 masks and codes. Feedback uses the
+    selected clip lattice and is kept when it improves calibration error.
     """
     source = _finite_float(weight, "Weight")
     rows = _matching_input_rows(source, calibration, "Calibration")
@@ -111,10 +113,13 @@ def calibrate_projection(
     if not isfinite(best_error):
         raise ValueError("No clipping candidate produced finite calibration outputs")
     clip_mse = best_error
-    gptq_mse = None
+    feedback_mse = None
     selected_method = "clip"
-    if weight_method == "gptq":
-        candidate = _gptq_projection(
+    feedback = {"gptq": _gptq_projection, "sparsegpt": _sparsegpt_projection}.get(
+        weight_method
+    )
+    if feedback is not None:
+        candidate = feedback(
             source,
             rows,
             best,
@@ -130,9 +135,13 @@ def calibrate_projection(
             batch_rows,
         )
         if isfinite(candidate_mse):
-            gptq_mse = candidate_mse
+            feedback_mse = candidate_mse
             if candidate_mse < best_error:
-                best, best_error, selected_method = candidate, candidate_mse, "gptq"
+                best, best_error, selected_method = (
+                    candidate,
+                    candidate_mse,
+                    weight_method,
+                )
     return CalibrationResult(
         best,
         best_clip,
@@ -140,5 +149,6 @@ def calibrate_projection(
         baseline,
         selected_method,
         clip_mse,
-        gptq_mse,
+        feedback_mse if weight_method == "gptq" else None,
+        feedback_mse if weight_method == "sparsegpt" else None,
     )

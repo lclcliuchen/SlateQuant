@@ -190,6 +190,50 @@ def test_module_cli_packs_gptq_and_runs_the_saved_projection(tmp_path):
     np.testing.assert_array_equal(np.load(output), fitted.projection(samples).numpy())
 
 
+def test_run_many_reuses_input_and_keeps_previous_output_on_incompatible_layer(
+    tmp_path,
+):
+    weights = torch.arange(24, dtype=torch.float32).reshape(3, 8)
+    inputs = torch.arange(16, dtype=torch.float32).reshape(2, 8)
+    layers = {
+        "query/context": PackedProjection.from_weight(weights, group_size=4),
+        "key": PackedProjection.from_weight(weights, bits=8, group_size=4),
+        "other": PackedProjection.from_weight(weights, group_size=8),
+    }
+    bundle = tmp_path / "layers.quik"
+    activations = tmp_path / "activations.npy"
+    output = tmp_path / "outputs.npz"
+    save_bundle(bundle, layers)
+    np.save(activations, inputs.numpy())
+    command = [
+        sys.executable,
+        "-m",
+        "quik",
+        "run-many",
+        *map(str, (bundle, activations, output)),
+    ]
+    subprocess.run(
+        [*command, "--name", "query/context", "--name", "key"], check=True, timeout=20
+    )
+    with np.load(output, allow_pickle=False) as results:
+        assert results.files == ["names", "output_0", "output_1"]
+        assert results["names"].tolist() == ["query/context", "key"]
+        np.testing.assert_array_equal(
+            results["output_0"], layers["query/context"](inputs).numpy()
+        )
+        np.testing.assert_array_equal(
+            results["output_1"], layers["key"](inputs).numpy()
+        )
+    previous = output.read_bytes()
+    incompatible = subprocess.run(command, text=True, capture_output=True, timeout=20)
+    assert incompatible.returncode == 2
+    assert (
+        "Projection 'other': Prepared activation layout does not match"
+        in incompatible.stderr
+    )
+    assert output.read_bytes() == previous
+
+
 def test_evaluation_cli_emits_json_and_enforces_requested_tolerance(tmp_path):
     weight = torch.tensor([[7.0, 3.4]])
     weights = tmp_path / "weights.npy"

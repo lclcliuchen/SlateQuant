@@ -142,7 +142,9 @@ struct FusedOutput {
       const auto* input_row = source + row * row_stride;
       const auto* weight_row = residual_weight + column * residual_count;
       for (int index = lane; index < residual_count; index += warpSize) {
-        const double input = input_row[residual_columns[index] * lane_stride];
+        const long long source_column =
+            residual_columns != nullptr ? residual_columns[index] : index;
+        const double input = input_row[source_column * lane_stride];
         residual += input * weight_row[index];
       }
       for (int distance = warpSize / 2; distance > 0; distance /= 2) {

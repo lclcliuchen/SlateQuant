@@ -255,6 +255,15 @@ error after fitting. Use `weight_method="gptq"` with `calibrate_projection`
 or `LayerCalibrationOptions` for the Python API. Calibration results show
 the selected method and both candidate errors.
 
+### Fit structured 2:4 weights with SparseGPT
+
+```sh
+quik pack weights.npy layer.quik --bits 4 --group-size 128 --sparsity 2:4 \
+  --calibration calibration.npy --weight-method sparsegpt
+```
+
+SparseGPT selects two positions per quartet using activation Hessian sensitivity. It compensates later weights for both pruning and rounding within each block. The fitter preserves residual columns and the packed 2:4 layout. It tries SparseGPT after the clipping fit and uses the candidate only if measured calibration error improves. The Python APIs accept `weight_method="sparsegpt"` on a single layer or in `LayerCalibrationOptions`. Keep a separate evaluation set to measure changes in activation distribution.
+
 ## Use from Python
 
 ```python
@@ -328,6 +337,23 @@ The held-out check compares the dense model with a packed copy on independent
 copies of the same batches. The helpers restore training flags when they finish.
 For models with multiple inputs, pass `forward(model, batch)`. Use `output(result)`
 to select the output tensor from a structured model response.
+
+## Reuse activations across projections
+
+Prepare the group codes and residual columns once when several compatible layers use the same input. Compatibility requires the same device, input width, group size, activation quantization and residual column indices. The projections may have different output widths and dense or 2:4 storage.
+
+```python
+prepared = query.prepare_activations(values)
+query_output = query(prepared)
+key_output = key(prepared)
+value_output = value(prepared)
+```
+
+```sh
+quik run-many attention.quik activations.npy outputs.npz --name query --name key --name value
+```
+
+The NumPy archive contains the array `names` and one array per projection named `output_0`, `output_1`, and so on in the selected order. Omit `--name` to use the bundle's projection order. A mismatched layout leaves any prior output file intact.
 
 ## Evaluate on held-out inputs
 

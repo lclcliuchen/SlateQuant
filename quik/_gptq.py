@@ -14,8 +14,8 @@ _MAX_SAMPLE_CHUNK = 1024
 
 
 def _weight_method_options(method, block_size, damping, sparsity):
-    if method not in ("clip", "gptq"):
-        raise ValueError("Weight method must be 'clip' or 'gptq'")
+    if method not in ("clip", "gptq", "sparsegpt"):
+        raise ValueError("Weight method must be 'clip', 'gptq', or 'sparsegpt'")
     block_size = _integer(block_size, "GPTQ block size")
     if not 1 <= block_size <= _MAX_BLOCK_SIZE:
         raise ValueError(f"GPTQ block size must be between 1 and {_MAX_BLOCK_SIZE}")
@@ -30,12 +30,17 @@ def _weight_method_options(method, block_size, damping, sparsity):
         raise ValueError("GPTQ damping is too small to represent")
     if method == "gptq" and sparsity != "dense":
         raise ValueError(
-            "GPTQ weight fitting requires dense weights; use clipping for 2:4"
+            "GPTQ weight fitting requires dense weights; use sparsegpt or clipping for 2:4"
         )
+    if method == "sparsegpt":
+        if sparsity != "2:4":
+            raise ValueError("SparseGPT weight fitting requires 2:4 weights")
+        if block_size % 4:
+            raise ValueError("SparseGPT block size must be a multiple of four")
     if method == "clip" and (
         block_size != _DEFAULT_BLOCK_SIZE or damping != _DEFAULT_DAMPING
     ):
-        raise ValueError("GPTQ options require the 'gptq' weight method")
+        raise ValueError("GPTQ options require the 'gptq' or 'sparsegpt' weight method")
     return block_size, damping
 
 
@@ -69,21 +74,28 @@ def _inverse_factor(moment, damping):
     return upper
 
 
+def _feedback_column(updated, scale, inverse_factor, limit, column, keep=None):
+    value = updated[:, column]
+    code = (value / scale).round().clamp(-limit, limit)
+    if keep is not None:
+        code.masked_fill_(~keep, 0)
+    if column + 1 < updated.shape[1]:
+        correction = (value - code * scale) / inverse_factor[column, column]
+        updated[:, column + 1 :].sub_(
+            correction[:, None] * inverse_factor[column, column + 1 :]
+        )
+    return code.to(torch.int8)
+
+
 def _fit_block(source, scales, inverse_factor, limit):
     updated = source.to(dtype=torch.float64, copy=True)
     steps = scales.double()
     result = torch.empty(source.shape, dtype=torch.int8, device=source.device)
     width = source.shape[1]
     for column in range(width):
-        value = updated[:, column]
-        scale = steps[:, column]
-        code = (value / scale).round().clamp(-limit, limit)
-        result[:, column] = code.to(torch.int8)
-        if column + 1 < width:
-            correction = (value - code * scale) / inverse_factor[column, column]
-            updated[:, column + 1 :].sub_(
-                correction[:, None] * inverse_factor[column, column + 1 :]
-            )
+        result[:, column] = _feedback_column(
+            updated, steps[:, column], inverse_factor, limit, column
+        )
     if not torch.isfinite(updated).all():
         raise ValueError("GPTQ error feedback exceeded the finite arithmetic range")
     return result
