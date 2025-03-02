@@ -5,6 +5,12 @@ from math import isfinite
 
 import torch
 
+from ._gptq import (
+    _DEFAULT_BLOCK_SIZE,
+    _DEFAULT_DAMPING,
+    _gptq_projection,
+    _weight_method_options,
+)
 from .evaluation import _projection_output_batches
 from .projection import (
     PackedProjection,
@@ -24,6 +30,9 @@ class CalibrationResult:
     weight_clip: float
     mean_squared_error: float
     baseline_mean_squared_error: float
+    weight_method: str = "clip"
+    clip_mean_squared_error: float | None = None
+    gptq_mean_squared_error: float | None = None
 
 
 def _output_mse(projection, rows, weight, bias, batch_rows):
@@ -49,13 +58,18 @@ def calibrate_projection(
     sparsity_selection="magnitude",
     activation_mode="symmetric",
     activation_dtype=None,
+    weight_method="clip",
+    gptq_block_size=_DEFAULT_BLOCK_SIZE,
+    gptq_damping=_DEFAULT_DAMPING,
 ):
-    """Select a clipping fraction by minimizing representative output MSE.
+    """Fit a packed projection by minimizing representative output MSE.
 
     The dense reference uses float64 arithmetic on the float32 input values
     accepted by the packed runtime. Ties favor the least aggressive clipping.
     Activation-based 2:4 selection uses the same calibration set for every
-    clipping candidate.
+    clipping candidate. For dense weights, optional GPTQ feedback refits the
+    integer codes on the selected clip lattice and keeps it when it improves
+    the measured calibration error.
     """
     source = _finite_float(weight, "Weight")
     rows = _matching_input_rows(source, calibration, "Calibration")
@@ -70,6 +84,12 @@ def calibrate_projection(
         sparsity,
         activation_mode,
         activation_dtype,
+    )
+    gptq_block_size, gptq_damping = _weight_method_options(
+        weight_method,
+        gptq_block_size,
+        gptq_damping,
+        shape.sparsity,
     )
     gram = _sparsity_gram(shape, sparsity_selection, rows)
     options = {"residual_columns": tuple(residual_columns), "bias": bias, "gram": gram}
@@ -90,4 +110,35 @@ def calibrate_projection(
             best, best_clip, best_error = candidate, clip, error
     if not isfinite(best_error):
         raise ValueError("No clipping candidate produced finite calibration outputs")
-    return CalibrationResult(best, best_clip, best_error, baseline)
+    clip_mse = best_error
+    gptq_mse = None
+    selected_method = "clip"
+    if weight_method == "gptq":
+        candidate = _gptq_projection(
+            source,
+            rows,
+            best,
+            block_size=gptq_block_size,
+            damping=gptq_damping,
+            batch_rows=batch_rows,
+        )
+        candidate_mse = _output_mse(
+            candidate,
+            rows,
+            reference_weight,
+            reference_bias,
+            batch_rows,
+        )
+        if isfinite(candidate_mse):
+            gptq_mse = candidate_mse
+            if candidate_mse < best_error:
+                best, best_error, selected_method = candidate, candidate_mse, "gptq"
+    return CalibrationResult(
+        best,
+        best_clip,
+        best_error,
+        baseline,
+        selected_method,
+        clip_mse,
+        gptq_mse,
+    )

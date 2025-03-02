@@ -8,6 +8,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from ._activations import MIN_OFFSET_DTYPES, min_offset_codes
+from ._cuda import MAX_FUSED_RESIDUALS
 from ._cuda import grouped_projection as _cuda_grouped_projection
 from ._packing import (
     activation_gram,
@@ -608,7 +609,9 @@ class PackedProjection(nn.Module):
                 )
 
     @torch.no_grad()
-    def forward(self, activations=None, *, input=None):
+    def forward(self, activations=None, *, input=None, fuse_cuda_epilogue=False):
+        if not isinstance(fuse_cuda_epilogue, bool):
+            raise TypeError("fuse_cuda_epilogue must be a boolean")
         if input is not None:
             if activations is not None:
                 raise TypeError("Pass activations through a single argument")
@@ -633,12 +636,23 @@ class PackedProjection(nn.Module):
             raise ValueError(
                 f"Activations must have a trailing width of {geometry.inputs}"
             )
-        rows = activations.reshape(-1, geometry.inputs)
+        source_rows = activations.reshape(-1, geometry.inputs)
+        rows = source_rows
+        residual_count = self.residual_columns.numel()
+        fused = (
+            fuse_cuda_epilogue
+            and device.type == "cuda"
+            and residual_count <= MAX_FUSED_RESIDUALS
+            and (residual_count != 0 or self.bias is not None)
+        )
+        fused_residual = fused and residual_count != 0
         residual_input = None
-        if self.residual_columns.numel():
-            residual_input = rows.index_select(1, self.residual_columns)
-            rows = rows.clone()
-            rows.index_fill_(1, self.residual_columns, 0.0)
+        if residual_count:
+            if not fused_residual:
+                residual_input = rows.index_select(1, self.residual_columns)
+            if geometry.activation_mode != "min-offset":
+                rows = rows.clone()
+                rows.index_fill_(1, self.residual_columns, 0.0)
         included = None
         if geometry.activation_mode == "min-offset":
             included = torch.ones(geometry.inputs, dtype=torch.bool, device=device)
@@ -656,6 +670,10 @@ class PackedProjection(nn.Module):
                 masks=self.masks,
                 zero_points=zero_points,
                 minimums=minimums,
+                residual_source=source_rows if fused_residual else None,
+                residual_columns=self.residual_columns if fused_residual else None,
+                residual_weight=self.residual_weight if fused_residual else None,
+                bias=self.bias if fused else None,
             )
         else:
             output = self._cpu_group_products(rows, included)
@@ -663,6 +681,6 @@ class PackedProjection(nn.Module):
             output.add_(
                 F.linear(residual_input.double(), self.residual_weight.double())
             )
-        if self.bias is not None:
+        if self.bias is not None and not fused:
             output.add_(self.bias)
         return output.float().reshape(*activations.shape[:-1], geometry.outputs)

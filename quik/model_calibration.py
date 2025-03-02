@@ -11,6 +11,7 @@ from random import Random
 import torch
 from torch import nn
 
+from ._gptq import _DEFAULT_BLOCK_SIZE, _DEFAULT_DAMPING, _weight_method_options
 from .calibration import calibrate_projection
 from .evaluation import _tolerance
 from .model import LinearBinding, _resolve_targets, plan_projection_bindings
@@ -36,6 +37,9 @@ class LayerCalibrationOptions:
     sparsity_selection: str = "magnitude"
     activation_mode: str = "symmetric"
     activation_dtype: str | None = None
+    weight_method: str = "clip"
+    gptq_block_size: int = _DEFAULT_BLOCK_SIZE
+    gptq_damping: float = _DEFAULT_DAMPING
 
 
 @dataclass(frozen=True)
@@ -48,6 +52,9 @@ class LayerCalibrationReport:
     weight_clip: float
     mean_squared_error: float
     baseline_mean_squared_error: float
+    weight_method: str = "clip"
+    clip_mean_squared_error: float | None = None
+    gptq_mean_squared_error: float | None = None
 
 
 @dataclass(frozen=True)
@@ -168,7 +175,19 @@ def _packing_options(binding, options):
         selection == "activation" and options.sparsity != "2:4"
     ):
         raise ValueError(f"Invalid sparsity selection for {binding.name!r}")
-    return keep, {**layout, "sparsity_selection": selection}
+    block_size, damping = _weight_method_options(
+        options.weight_method,
+        options.gptq_block_size,
+        options.gptq_damping,
+        options.sparsity,
+    )
+    return keep, {
+        **layout,
+        "sparsity_selection": selection,
+        "weight_method": options.weight_method,
+        "gptq_block_size": block_size,
+        "gptq_damping": damping,
+    }
 
 
 @torch.no_grad()
@@ -272,6 +291,9 @@ def calibrate_model(
             fitted.weight_clip,
             fitted.mean_squared_error,
             fitted.baseline_mean_squared_error,
+            fitted.weight_method,
+            fitted.clip_mean_squared_error,
+            fitted.gptq_mean_squared_error,
         )
     return ModelCalibrationResult(projections, reports, count, seed)
 

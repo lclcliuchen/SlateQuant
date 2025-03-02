@@ -1,5 +1,7 @@
 import os
+from contextlib import nullcontext
 from importlib.util import find_spec
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -13,6 +15,7 @@ from quik import (
     plan_projection_bindings,
     save_bundle,
 )
+from quik import _cuda as cuda_backend
 from quik.cli import main
 from quik.projection import _grouped_activation_codes, _row_quantize
 
@@ -89,6 +92,89 @@ def test_cuda_device_selection_checks_index_and_capability_before_dispatch(
             )
         assert error.value.code == 2
         assert reason in capsys.readouterr().err
+
+
+def test_fused_launch_uses_strided_outliers_and_one_fp32_result(monkeypatch):
+    calls = []
+    recorded = []
+    stream = SimpleNamespace(cuda_stream=17)
+
+    def cupy_view(tensor):
+        return SimpleNamespace(
+            tensor=tensor, data=SimpleNamespace(ptr=tensor.data_ptr())
+        )
+
+    def kernel(grid, block, arguments):
+        calls.append((grid, block, arguments))
+        arguments[4].tensor.fill_(5)
+
+    cupy = SimpleNamespace(
+        cuda=SimpleNamespace(
+            Device=lambda index: nullcontext(),
+            ExternalStream=lambda pointer, device_id: nullcontext(),
+        ),
+        from_dlpack=cupy_view,
+    )
+
+    def select(name):
+        assert name == "quik_fused_grouped_projection"
+        return cupy, kernel
+
+    monkeypatch.setattr(cuda_backend, "require_cuda_device", lambda _: 0)
+    monkeypatch.setattr(cuda_backend, "_cuda_kernel", select)
+    monkeypatch.setattr(torch.cuda, "current_stream", lambda _: stream)
+    monkeypatch.setattr(
+        torch.Tensor,
+        "record_stream",
+        lambda self, value: recorded.append((self, value)),
+    )
+    codes = torch.zeros(3, 2, 4, dtype=torch.int8)
+    steps = torch.ones(3, 2)
+    weights = torch.zeros(2, 2, 2, dtype=torch.uint8)
+    scales = torch.ones(2, 2)
+    source = torch.arange(42, dtype=torch.float32).reshape(3, 14)[:, 1::2]
+    indices = torch.tensor([1, 6], dtype=torch.int64)
+    residual = torch.ones(2, 2)
+    result = cuda_backend.grouped_projection(
+        codes,
+        steps,
+        weights,
+        scales,
+        4,
+        residual_source=source,
+        residual_columns=indices,
+        residual_weight=residual,
+    )
+
+    assert result.dtype == torch.float32
+    torch.testing.assert_close(result, torch.full((3, 2), 5.0), rtol=0, atol=0)
+    assert len(calls) == 1
+    grid, block, arguments = calls[0]
+    assert (grid, block) == ((2,), (128,))
+    assert all(
+        isinstance(arguments[index], np.uint64) and arguments[index] == 0
+        for index in (5, 6, 7, 11)
+    )
+    assert [argument.tensor.data_ptr() for argument in arguments[8:11]] == [
+        value.data_ptr() for value in (source, indices, residual)
+    ]
+    assert arguments[12:] == (3, 2, 2, 4, 2, 4, 14, 2, 2)
+    assert len(recorded) == 8 and all(value is stream for _, value in recorded)
+
+
+def test_fused_epilogue_request_on_cpu_uses_the_existing_projection():
+    layer = PackedProjection.from_weight(
+        torch.tensor([[7.0, -6.0, 4.0, 2.0]]),
+        bias=torch.tensor([0.25]),
+        residual_columns=(1, 3),
+        activation_mode="min-offset",
+    )
+    rows = torch.tensor([[10.0, 70000.0, 12.5, 10.0]])
+    torch.testing.assert_close(
+        layer(rows, fuse_cuda_epilogue=True), layer(rows), rtol=0, atol=0
+    )
+    with pytest.raises(TypeError, match="must be a boolean"):
+        layer(rows, fuse_cuda_epilogue="true")
 
 
 @pytest.fixture(scope="module")
@@ -266,6 +352,92 @@ def test_cuda_minimum_offset_matches_cpu_with_half_ties_and_partial_groups(
     expected = projection(values)
     actual = projection.to(cuda_device)(values.to(cuda_device))
     torch.testing.assert_close(actual.cpu(), expected, atol=2e-5, rtol=2e-5)
+
+
+@pytest.mark.cuda
+@pytest.mark.parametrize("sparsity", ["dense", "2:4"])
+@pytest.mark.parametrize(
+    ("bits", "mode", "precision", "input_dtype"),
+    [
+        (4, "symmetric", None, torch.float32),
+        (8, "affine", None, torch.float64),
+        (8, "min-offset", "float16", torch.float16),
+        (4, "min-offset", "bfloat16", torch.bfloat16),
+    ],
+)
+def test_cuda_fused_epilogue_matches_group_sum_residual_and_bias(
+    cuda_device, sparsity, bits, mode, precision, input_dtype
+):
+    generator = torch.Generator().manual_seed(170)
+    weight = torch.randint(-11, 12, (5, 43), generator=generator).float() * 0.125
+    bias = torch.arange(-2, 3, dtype=torch.float32) * 0.75
+    xs = torch.randint(-47, 48, (2, 3, 86), generator=generator).to(input_dtype)
+    xs *= 0.25
+    values = xs[..., 1::2]
+    projection = PackedProjection.from_weight(
+        weight,
+        bits=bits,
+        group_size=12,
+        sparsity=sparsity,
+        activation_mode=mode,
+        activation_dtype=precision,
+        residual_columns=tuple(range(0, 43, 4)),
+        bias=bias,
+    )
+    expected = projection(values)
+    projection.to(cuda_device)
+    stream = torch.cuda.Stream(device=cuda_device)
+    with torch.cuda.stream(stream):
+        gpu_values = xs.to(cuda_device)[..., 1::2]
+        unfused = projection(gpu_values)
+        actual = projection(gpu_values, fuse_cuda_epilogue=True)
+    stream.synchronize()
+
+    assert actual.dtype == torch.float32 and actual.device == cuda_device
+    torch.testing.assert_close(actual, unfused, rtol=0, atol=0)
+    torch.testing.assert_close(actual.cpu(), expected, rtol=2e-5, atol=2e-5)
+
+
+@pytest.mark.cuda
+@pytest.mark.parametrize(
+    ("residual_count", "use_bias", "fused"),
+    [
+        (0, False, False),
+        (0, True, True),
+        (1, False, True),
+        (128, False, True),
+        (129, True, False),
+    ],
+)
+def test_cuda_epilogue_dispatch_boundaries(
+    cuda_device, monkeypatch, residual_count, use_bias, fused
+):
+    selected = []
+    original = cuda_backend._cuda_kernel
+
+    def capture(name):
+        selected.append(name)
+        return original(name)
+
+    monkeypatch.setattr(cuda_backend, "_cuda_kernel", capture)
+    width = 131
+    weights = torch.arange(-width, 0, dtype=torch.float32).reshape(1, width) * 0.125
+    layer = PackedProjection.from_weight(
+        weights,
+        bits=8,
+        group_size=32,
+        residual_columns=tuple(range(residual_count)),
+        bias=torch.tensor([0.75]) if use_bias else None,
+    ).to(cuda_device)
+    values = torch.arange(width, dtype=torch.float32).reshape(1, width).to(cuda_device)
+    expected = layer(values)
+    selected.clear()
+    actual = layer(values, fuse_cuda_epilogue=True)
+    assert selected == [
+        "quik_fused_grouped_projection" if fused else "quik_grouped_projection"
+    ]
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    assert layer(values[:0], fuse_cuda_epilogue=True).shape == (0, 1)
 
 
 @pytest.mark.cuda

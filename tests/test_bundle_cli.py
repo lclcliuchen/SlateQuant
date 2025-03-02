@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 import torch
 
-from quik import PackedProjection, load_bundle, save_bundle
+from quik import PackedProjection, calibrate_projection, load_bundle, save_bundle
 
 
 def test_bundle_round_trips_mixed_operators_and_keeps_integer_payload_packed(tmp_path):
@@ -141,6 +141,53 @@ def test_module_cli_fits_weight_scales_and_saves_the_selected_projection(tmp_pat
     torch.testing.assert_close(
         restored(torch.tensor([[0.0, 2.0, 2.0]])), torch.tensor([[4.0]])
     )
+
+
+def test_module_cli_packs_gptq_and_runs_the_saved_projection(tmp_path):
+    weight = torch.tensor([[7.0, 2.4, 2.4]])
+    samples = torch.tensor(
+        [[-3.0, 1.0, 1.0], [3.0, 1.0, 1.0], [-3.0, -1.0, -1.0], [3.0, -1.0, -1.0]]
+    )
+    weights_path = tmp_path / "weight.npy"
+    samples_path = tmp_path / "samples.npy"
+    bundle = tmp_path / "model.quik"
+    output = tmp_path / "output.npy"
+    np.save(weights_path, weight.numpy())
+    np.save(samples_path, samples.numpy())
+    command = [sys.executable, "-m", "quik"]
+    subprocess.run(
+        [
+            *command,
+            "pack",
+            str(weights_path),
+            str(bundle),
+            "--group-size",
+            "3",
+            "--calibration",
+            str(samples_path),
+            "--weight-method",
+            "gptq",
+            "--gptq-block-size",
+            "3",
+        ],
+        check=True,
+        timeout=20,
+    )
+    subprocess.run(
+        [
+            *command,
+            "run",
+            str(bundle),
+            str(samples_path),
+            str(output),
+            "--fuse-cuda-epilogue",
+        ],
+        check=True,
+        timeout=20,
+    )
+    fitted = calibrate_projection(weight, samples, group_size=3, weight_method="gptq")
+    assert fitted.weight_method == "gptq"
+    np.testing.assert_array_equal(np.load(output), fitted.projection(samples).numpy())
 
 
 def test_evaluation_cli_emits_json_and_enforces_requested_tolerance(tmp_path):

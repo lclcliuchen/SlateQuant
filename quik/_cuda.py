@@ -9,6 +9,7 @@ import torch
 _THREADS = 128
 _WARPS_PER_BLOCK = _THREADS // 32
 _MAX_BLOCKS = 65_535
+MAX_FUSED_RESIDUALS = 128
 _KERNEL_NAMES = {
     (False, "symmetric"): "quik_grouped_projection",
     (True, "symmetric"): "quik_sparse_24_projection",
@@ -35,8 +36,8 @@ def require_cuda_device(device):
     return index
 
 
-@lru_cache(maxsize=6)
-def _cuda_kernel(sparse, mode):
+@lru_cache(maxsize=7)
+def _cuda_kernel(name):
     try:
         import cupy
     except ImportError as error:
@@ -46,7 +47,6 @@ def _cuda_kernel(sparse, mode):
         ) from error
 
     source = (files("quik") / "_grouped_projection.cu").read_text(encoding="utf-8")
-    name = _KERNEL_NAMES[sparse, mode]
     return cupy, cupy.RawKernel(source, name, options=("--std=c++14", "--fmad=false"))
 
 
@@ -60,14 +60,20 @@ def grouped_projection(
     masks=None,
     zero_points=None,
     minimums=None,
+    residual_source=None,
+    residual_columns=None,
+    residual_weight=None,
+    bias=None,
 ):
-    """Compute integer group products and return FP64 sums on the same device."""
+    """Return FP64 group sums or finished FP32 outputs with a fused epilogue."""
     if minimums is not None and zero_points is None:
         raise ValueError("Minimum offsets require signed shifts")
     device = activations.device
     rows, groups, width = activations.shape
     outputs, _, packed_width = weights.shape
-    result = torch.empty((rows, outputs), dtype=torch.float64, device=device)
+    fused = residual_source is not None or bias is not None
+    dtype = torch.float32 if fused else torch.float64
+    result = torch.empty((rows, outputs), dtype=dtype, device=device)
     if not rows:
         return result
 
@@ -75,40 +81,70 @@ def grouped_projection(
     mode = "symmetric" if zero_points is None else "affine"
     if minimums is not None:
         mode = "min-offset"
-    cupy, kernel = _cuda_kernel(masks is not None, mode)
+    name = (
+        "quik_fused_grouped_projection"
+        if fused
+        else _KERNEL_NAMES[masks is not None, mode]
+    )
+    cupy, kernel = _cuda_kernel(name)
     blocks = min(
         _MAX_BLOCKS, (rows * outputs + _WARPS_PER_BLOCK - 1) // _WARPS_PER_BLOCK
     )
     stream = torch.cuda.current_stream(device)
     arrays = (activations, activation_scales, weights, weight_scales, result)
     if masks is not None:
-        arrays += (masks.contiguous(),)
-    if zero_points is not None:
-        arrays += (zero_points,)
-    if minimums is not None:
-        arrays += (minimums,)
+        masks = masks.contiguous()
+    packed_metadata = (masks, zero_points, minimums)
+    dimensions = (
+        np.int64(rows),
+        np.int64(outputs),
+        np.int64(groups),
+        np.int32(width),
+        np.int32(packed_width),
+        np.int32(bits),
+    )
+    if fused:
+        residual_count = 0
+        row_stride, lane_stride = 0, 0
+        if residual_source is not None:
+            residual_source = residual_source.resolve_neg()
+            residual_columns = residual_columns.resolve_neg().contiguous()
+            residual_weight = residual_weight.resolve_neg().contiguous()
+            residual_count = residual_columns.numel()
+            row_stride, lane_stride = residual_source.stride()
+        arrays += packed_metadata + (
+            residual_source,
+            residual_columns,
+            residual_weight,
+            bias.resolve_neg().contiguous() if bias is not None else None,
+        )
+        dimensions += (
+            np.int64(row_stride),
+            np.int64(lane_stride),
+            np.int32(residual_count),
+        )
+    else:
+        arrays += tuple(tensor for tensor in packed_metadata if tensor is not None)
     with (
         cupy.cuda.Device(index),
         cupy.cuda.ExternalStream(stream.cuda_stream, device_id=index),
     ):
-        views = tuple(cupy.from_dlpack(tensor) for tensor in arrays)
-        for tensor, view in zip(arrays, views, strict=True):
+        arguments = []
+        for tensor in arrays:
+            if tensor is None:
+                # RawKernel passes NumPy scalars by value. CUDA pointers are 64-bit.
+                arguments.append(np.uint64(0))
+                continue
+            view = cupy.from_dlpack(tensor)
             if view.data.ptr != tensor.data_ptr():
                 raise RuntimeError(
                     "The CUDA kernel requires shared PyTorch and CuPy buffer storage"
                 )
             tensor.record_stream(stream)
+            arguments.append(view)
         kernel(
             (blocks,),
             (_THREADS,),
-            (
-                *views,
-                np.int64(rows),
-                np.int64(outputs),
-                np.int64(groups),
-                np.int32(width),
-                np.int32(packed_width),
-                np.int32(bits),
-            ),
+            (*arguments, *dimensions),
         )
     return result

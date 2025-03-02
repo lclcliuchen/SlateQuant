@@ -38,6 +38,14 @@ def _pack(args):
         raise ValueError(
             "--fit-scales requires representative input rows supplied with --calibration"
         )
+    if args.calibration is None and args.weight_method == "gptq":
+        raise ValueError(
+            "GPTQ requires representative input rows supplied with --calibration"
+        )
+    if args.weight_method != "gptq" and (
+        args.gptq_block_size is not None or args.gptq_damping is not None
+    ):
+        raise ValueError("GPTQ options require --weight-method gptq")
     samples = _array(args.calibration) if args.calibration is not None else None
     residual = (
         rank_residual_columns(weight, samples, args.keep) if samples is not None else ()
@@ -52,8 +60,14 @@ def _pack(args):
         activation_mode=args.activation_mode,
         activation_dtype=args.activation_dtype,
     )
-    if args.fit_scales:
-        layer = calibrate_projection(weight, samples, **options).projection
+    if args.fit_scales or args.weight_method == "gptq":
+        if args.gptq_block_size is not None:
+            options["gptq_block_size"] = args.gptq_block_size
+        if args.gptq_damping is not None:
+            options["gptq_damping"] = args.gptq_damping
+        layer = calibrate_projection(
+            weight, samples, weight_method=args.weight_method, **options
+        ).projection
     else:
         layer = PackedProjection.from_weight(weight, calibration=samples, **options)
     save_bundle(args.bundle, {args.name: layer})
@@ -83,7 +97,9 @@ def _execution_device(value):
 def _run(args):
     device = _execution_device(args.device)
     projection = _load_projection(args.bundle, args.name).to(device)
-    output = projection(_array(args.inputs).to(device))
+    output = projection(
+        _array(args.inputs).to(device), fuse_cuda_epilogue=args.fuse_cuda_epilogue
+    )
     with atomic_output(args.output) as stream:
         np.save(stream, output.cpu().numpy(), allow_pickle=False)
 
@@ -174,6 +190,16 @@ def main(argv=None):
         action="store_true",
         help="Fit weight clipping on calibration outputs.",
     )
+    pack.add_argument(
+        "--weight-method",
+        choices=("clip", "gptq"),
+        default="clip",
+        help="Use GPTQ error feedback for dense weights and fit scales on calibration rows.",
+    )
+    pack.add_argument(
+        "--gptq-block-size", type=int, help="Maximum Hessian block width."
+    )
+    pack.add_argument("--gptq-damping", type=float, help="Fractional Hessian damping.")
     pack.add_argument("--name", default="projection")
     pack.set_defaults(handler=_pack)
 
@@ -184,6 +210,11 @@ def main(argv=None):
     run.add_argument("--name", default="projection")
     run.add_argument(
         "--device", default="cpu", help="Execution device (cpu, cuda, or cuda:<index>)."
+    )
+    run.add_argument(
+        "--fuse-cuda-epilogue",
+        action="store_true",
+        help="Fuse supported residual and bias additions into the CUDA kernel.",
     )
     run.set_defaults(handler=_run)
 

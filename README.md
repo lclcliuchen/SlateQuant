@@ -37,6 +37,32 @@ and caches the result. The CLI defaults to CPU and writes the same NumPy
 output format on either device.
 [CUDA integer intrinsics](https://docs.nvidia.com/cuda/cuda-math-api/cuda_math_api/group__CUDA__MATH__INTRINSIC__INT.html)
 
+### Fused CUDA residual and bias
+
+Pass `fuse_cuda_epilogue=True` to a CUDA projection or add
+`--fuse-cuda-epilogue` to `quik run`.
+
+```python
+output = projection(activations, fuse_cuda_epilogue=True)
+```
+
+With up to 128 residual columns or a bias-only epilogue, the grouped
+kernel reads residual features from the source rows, reduces their
+products in float64, adds the bias, and writes the final float32 output.
+This removes the separate residual matrix multiplication and output
+conversion. Dense and 2:4 layouts work with all three activation modes.
+The CPU, wider residual sets, and layers with neither residuals nor bias
+use the regular projection path.
+
+Float16 and bfloat16 inputs follow the existing input conversion and
+activation mode. The fused warp reduction can round its float64 residual
+sum differently from the separate matrix multiplication when terms
+nearly cancel. The original standalone dequantizer consumes an already
+rounded FP16 or BF16 residual projection and returns that dtype. QUIK
+keeps the residual and bias additions in float64 until the float32 store.
+[Original residual projection and dequantization](https://github.com/IST-DASLab/QUIK/blob/9558d7121c698174fc93940e0b52c38c746c97ea/experiments/qlinear.py#L122-L145)
+[Original CUDA arithmetic](https://github.com/IST-DASLab/QUIK/blob/9558d7121c698174fc93940e0b52c38c746c97ea/src/asymmetric/asymmetric.cu#L119-L162)
+
 ## Pack and run a projection
 
 Save a floating-point NumPy weight matrix in `[outputs, inputs]` order. Input
@@ -208,6 +234,27 @@ one with the lowest mean squared error on the supplied rows. Ties favor less
 clipping. Fit on representative samples and measure error on held-out rows
 before deployment.
 
+### Fit dense weights with GPTQ error feedback
+
+```sh
+quik pack weights.npy layer.quik --bits 4 --group-size 128 \
+  --calibration calibration.npy --keep 8 --weight-method gptq \
+  --gptq-block-size 128 --gptq-damping 0.01
+```
+
+GPTQ fits the weight codes on the selected clipping scales using blockwise,
+damped Hessians from representative activations. It fits dense INT4 and INT8
+weights and can retain full-precision residual columns. The block width
+defaults to 128 and can be set between 1 and 512. Damping defaults to 0.01
+and must be greater than zero and at most one.
+
+The fitter compares clip and GPTQ candidates with the same packed forward
+pass and keeps GPTQ when it reduces calibration error. Keep separate
+evaluation inputs because a change in activation correlations can increase
+error after fitting. Use `weight_method="gptq"` with `calibrate_projection`
+or `LayerCalibrationOptions` for the Python API. Calibration results show
+the selected method and both candidate errors.
+
 ## Use from Python
 
 ```python
@@ -321,7 +368,7 @@ dynamically per input row and group. Symmetric and affine modes use INT8
 activation codes. Minimum-offset codes follow the weight width. Group dot
 products use int32. The CPU and CUDA paths rescale and accumulate in
 float64 before returning float32 output. Residual features and bias are
-added outside the integer products.
+added in float64 after the integer groups are rescaled.
 
 A bundle is a ZIP file with a JSON manifest and little-endian numeric
 payloads. The reader validates dimensions, lengths, scales, reserved

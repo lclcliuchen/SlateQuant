@@ -97,53 +97,131 @@ group_product(const unsigned char* activations, const unsigned char* weights,
   return sums;
 }
 
-template <bool sparse, bool affine, bool min_offset = false>
-__device__ __forceinline__ void project(
-    const unsigned char* activations, const float* activation_scales,
-    const unsigned char* weights, const float* weight_scales, double* result,
-    const unsigned char* masks, const int* zero_points, const float* minimums,
-    long long rows, long long outputs, long long groups, int width,
-    int packed_width, int bits) {
+struct PackedGroups {
+  const unsigned char* activations;
+  const float* activation_scales;
+  const unsigned char* weights;
+  const float* weight_scales;
+  const unsigned char* masks;
+  const int* zero_points;
+  const float* minimums;
+  long long rows;
+  long long outputs;
+  long long groups;
+  int width;
+  int packed_width;
+  int bits;
+};
+
+struct GroupOutput {
+  double* result;
+
+  __device__ __forceinline__ void store(long long cell, long long, long long,
+                                        int lane, double value) const {
+    if (lane == 0) {
+      result[cell] = value;
+    }
+  }
+};
+
+struct FusedOutput {
+  float* result;
+  const float* source;
+  const long long* residual_columns;
+  const float* residual_weight;
+  const float* bias;
+  long long row_stride;
+  long long lane_stride;
+  int residual_count;
+
+  __device__ __forceinline__ void store(long long cell, long long row,
+                                        long long column, int lane,
+                                        double value) const {
+    double residual = 0.0;
+    if (residual_count != 0) {
+      const auto* input_row = source + row * row_stride;
+      const auto* weight_row = residual_weight + column * residual_count;
+      for (int index = lane; index < residual_count; index += warpSize) {
+        const double input = input_row[residual_columns[index] * lane_stride];
+        residual += input * weight_row[index];
+      }
+      for (int distance = warpSize / 2; distance > 0; distance /= 2) {
+        const double next = __shfl_down_sync(0xffffffffu, residual, distance);
+        if (lane + distance < warpSize) {
+          residual += next;
+        }
+      }
+    }
+    if (lane == 0) {
+      if (residual_count != 0) {
+        value += residual;
+      }
+      if (bias != nullptr) {
+        value += bias[column];
+      }
+      result[cell] = static_cast<float>(value);
+    }
+  }
+};
+
+template <bool sparse, bool affine, bool min_offset = false, typename Output>
+__device__ __forceinline__ void project(const PackedGroups& tiles,
+                                        const Output& epilogue) {
   const int warps_per_block = blockDim.x / warpSize;
   const int lane = threadIdx.x % warpSize;
   const long long start = static_cast<long long>(blockIdx.x) * warps_per_block +
                           threadIdx.x / warpSize;
   const long long stride = static_cast<long long>(gridDim.x) * warps_per_block;
-  const int mask_width = (width + 7) / 8;
-  for (long long cell = start; cell < rows * outputs; cell += stride) {
-    const long long row = cell / outputs;
-    const long long column = cell % outputs;
+  const int mask_width = (tiles.width + 7) / 8;
+  for (long long cell = start; cell < tiles.rows * tiles.outputs;
+       cell += stride) {
+    const long long row = cell / tiles.outputs;
+    const long long column = cell % tiles.outputs;
     double output = 0.0;
-    for (long long group = 0; group < groups; ++group) {
-      const long long activation_tile = row * groups + group;
-      const long long weight_tile = column * groups + group;
-      const auto* activation = activations + activation_tile * width;
-      const auto* weight = weights + weight_tile * packed_width;
-      const auto* mask = sparse ? masks + weight_tile * mask_width : nullptr;
-      const GroupSums sums = bits == 4 ? group_product<true, sparse, affine>(
-                                             activation, weight, mask, width)
-                                       : group_product<false, sparse, affine>(
-                                             activation, weight, mask, width);
+    for (long long group = 0; group < tiles.groups; ++group) {
+      const long long activation_tile = row * tiles.groups + group;
+      const long long weight_tile = column * tiles.groups + group;
+      const auto* activation =
+          tiles.activations + activation_tile * tiles.width;
+      const auto* weight = tiles.weights + weight_tile * tiles.packed_width;
+      const auto* mask =
+          sparse ? tiles.masks + weight_tile * mask_width : nullptr;
+      const GroupSums sums = tiles.bits == 4
+                                 ? group_product<true, sparse, affine>(
+                                       activation, weight, mask, tiles.width)
+                                 : group_product<false, sparse, affine>(
+                                       activation, weight, mask, tiles.width);
       if (lane == 0) {
         // The raw dot fits int32. The corrected dot can exceed it.
         const long long dot =
             affine ? static_cast<long long>(sums.dot) -
-                         static_cast<long long>(zero_points[activation_tile]) *
+                         static_cast<long long>(
+                             tiles.zero_points[activation_tile]) *
                              sums.weight_sum
                    : sums.dot;
         double product = static_cast<double>(dot) *
-                         activation_scales[activation_tile] *
-                         weight_scales[weight_tile];
+                         tiles.activation_scales[activation_tile] *
+                         tiles.weight_scales[weight_tile];
         if (min_offset) {
-          product += static_cast<double>(minimums[activation_tile]) *
-                     sums.weight_sum * weight_scales[weight_tile];
+          product += static_cast<double>(tiles.minimums[activation_tile]) *
+                     sums.weight_sum * tiles.weight_scales[weight_tile];
         }
         output += product;
       }
     }
-    if (lane == 0) {
-      result[cell] = output;
-    }
+    epilogue.store(cell, row, column, lane, output);
+  }
+}
+
+template <bool sparse>
+__device__ __forceinline__ void project_fused(const PackedGroups& tiles,
+                                              const FusedOutput& epilogue) {
+  if (tiles.minimums != nullptr) {
+    project<sparse, true, true>(tiles, epilogue);
+  } else if (tiles.zero_points != nullptr) {
+    project<sparse, true>(tiles, epilogue);
+  } else {
+    project<sparse, false>(tiles, epilogue);
   }
 }
 
@@ -154,9 +232,10 @@ extern "C" __global__ void quik_grouped_projection(
     const unsigned char* weights, const float* weight_scales, double* result,
     long long rows, long long outputs, long long groups, int width,
     int packed_width, int bits) {
-  project<false, false>(activations, activation_scales, weights, weight_scales,
-                        result, nullptr, nullptr, nullptr, rows, outputs,
-                        groups, width, packed_width, bits);
+  project<false, false>(
+      {activations, activation_scales, weights, weight_scales, nullptr, nullptr,
+       nullptr, rows, outputs, groups, width, packed_width, bits},
+      GroupOutput{result});
 }
 
 extern "C" __global__ void quik_sparse_24_projection(
@@ -164,9 +243,10 @@ extern "C" __global__ void quik_sparse_24_projection(
     const unsigned char* weights, const float* weight_scales, double* result,
     const unsigned char* masks, long long rows, long long outputs,
     long long groups, int width, int packed_width, int bits) {
-  project<true, false>(activations, activation_scales, weights, weight_scales,
-                       result, masks, nullptr, nullptr, rows, outputs, groups,
-                       width, packed_width, bits);
+  project<true, false>(
+      {activations, activation_scales, weights, weight_scales, masks, nullptr,
+       nullptr, rows, outputs, groups, width, packed_width, bits},
+      GroupOutput{result});
 }
 
 extern "C" __global__ void quik_affine_grouped_projection(
@@ -174,9 +254,10 @@ extern "C" __global__ void quik_affine_grouped_projection(
     const unsigned char* weights, const float* weight_scales, double* result,
     const int* zero_points, long long rows, long long outputs, long long groups,
     int width, int packed_width, int bits) {
-  project<false, true>(activations, activation_scales, weights, weight_scales,
-                       result, nullptr, zero_points, nullptr, rows, outputs,
-                       groups, width, packed_width, bits);
+  project<false, true>(
+      {activations, activation_scales, weights, weight_scales, nullptr,
+       zero_points, nullptr, rows, outputs, groups, width, packed_width, bits},
+      GroupOutput{result});
 }
 
 extern "C" __global__ void quik_affine_sparse_24_projection(
@@ -185,9 +266,10 @@ extern "C" __global__ void quik_affine_sparse_24_projection(
     const unsigned char* masks, const int* zero_points, long long rows,
     long long outputs, long long groups, int width, int packed_width,
     int bits) {
-  project<true, true>(activations, activation_scales, weights, weight_scales,
-                      result, masks, zero_points, nullptr, rows, outputs,
-                      groups, width, packed_width, bits);
+  project<true, true>(
+      {activations, activation_scales, weights, weight_scales, masks,
+       zero_points, nullptr, rows, outputs, groups, width, packed_width, bits},
+      GroupOutput{result});
 }
 
 extern "C" __global__ void quik_min_offset_grouped_projection(
@@ -197,8 +279,9 @@ extern "C" __global__ void quik_min_offset_grouped_projection(
     long long outputs, long long groups, int width, int packed_width,
     int bits) {
   project<false, true, true>(
-      activations, activation_scales, weights, weight_scales, result, nullptr,
-      zero_points, minimums, rows, outputs, groups, width, packed_width, bits);
+      {activations, activation_scales, weights, weight_scales, nullptr,
+       zero_points, minimums, rows, outputs, groups, width, packed_width, bits},
+      GroupOutput{result});
 }
 
 extern "C" __global__ void quik_min_offset_sparse_24_projection(
@@ -207,7 +290,30 @@ extern "C" __global__ void quik_min_offset_sparse_24_projection(
     const unsigned char* masks, const int* zero_points, const float* minimums,
     long long rows, long long outputs, long long groups, int width,
     int packed_width, int bits) {
-  project<true, true, true>(activations, activation_scales, weights,
-                            weight_scales, result, masks, zero_points, minimums,
-                            rows, outputs, groups, width, packed_width, bits);
+  project<true, true, true>(
+      {activations, activation_scales, weights, weight_scales, masks,
+       zero_points, minimums, rows, outputs, groups, width, packed_width, bits},
+      GroupOutput{result});
+}
+
+extern "C" __global__ void quik_fused_grouped_projection(
+    const unsigned char* activations, const float* activation_scales,
+    const unsigned char* weights, const float* weight_scales, float* result,
+    const unsigned char* masks, const int* zero_points, const float* minimums,
+    const float* residual_source, const long long* residual_columns,
+    const float* residual_weight, const float* bias, long long rows,
+    long long outputs, long long groups, int width, int packed_width, int bits,
+    long long row_stride, long long lane_stride, int residual_count) {
+  const PackedGroups tiles{
+      activations, activation_scales, weights, weight_scales, masks,
+      zero_points, minimums,          rows,    outputs,       groups,
+      width,       packed_width,      bits};
+  const FusedOutput epilogue{
+      result, residual_source, residual_columns, residual_weight,
+      bias,   row_stride,      lane_stride,      residual_count};
+  if (masks != nullptr) {
+    project_fused<true>(tiles, epilogue);
+  } else {
+    project_fused<false>(tiles, epilogue);
+  }
 }
