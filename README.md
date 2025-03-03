@@ -118,6 +118,24 @@ and outputs on the same inputs.
 [Upstream fake quantization](https://github.com/IST-DASLab/QUIK/blob/9558d7121c698174fc93940e0b52c38c746c97ea/experiments/fake_quant/quant.py#L151-L193)
 [Original CUDA quantization](https://github.com/IST-DASLab/QUIK/blob/9558d7121c698174fc93940e0b52c38c746c97ea/src/asymmetric/asymmetric.cu#L340-L488)
 
+### Choose the activation width
+
+Symmetric and affine projections default to 8-bit activation codes with either
+weight width. Set `--activation-bits 4` to evaluate an independent 4-bit
+activation path on the same packed weights. Dense and 2:4 weights support both
+widths. Use `activation_bits=4` with `PackedProjection.from_weight`,
+`calibrate_projection`, or `LayerCalibrationOptions` in Python.
+
+```sh
+quik pack weights.npy w8a4.quik --bits 8 --activation-mode affine --activation-bits 4
+quik inspect w8a4.quik
+quik evaluate w8a4.quik weights.npy heldout.npy --workload affine-w8a4-held-out
+```
+
+This setting changes the quantizer's code range. Prepared activations still use
+one signed byte per code and can be shared only across compatible layouts with
+the same activation width. Benchmark held-out accuracy before choosing a width.
+
 ## Minimum-offset activations
 
 Set `--activation-mode min-offset` to quantize only the integer lanes of
@@ -385,12 +403,34 @@ tolerance while still printing the report.
 The Python API returns the same measurements via
 `quik.evaluate_projection(projection, weight, inputs, workload="held-out", atol=0.05, rtol=0.02)`.
 
+### Evaluate next-token predictions
+
+`evaluate_calibrated_causal_lm` compares a dense CPU model and a set of packed
+linear projections on one stream of token documents. `evaluate_causal_lm`
+evaluates a single CPU model with the same scoring rules.
+
+```python
+from quik import CausalDocument, evaluate_calibrated_causal_lm
+
+documents = [CausalDocument(tokens=[2, 5, 6, 3], score_mask=[False, False, True, True])]
+report = evaluate_calibrated_causal_lm(
+    model, projections, documents, workload="held-out", context_size=128, stride=64
+)
+```
+
+Each document starts a fresh context. New tokens are scored from their
+predecessors at most once across overlapping windows. The optional mask selects
+the target tokens. NLL and perplexity use float64 scoring. The comparison also
+reports top-1 accuracy, dense-to-packed prediction agreement, and tensor payload.
+Use `forward(model, window)` or `output(result)` for models with custom inputs or
+outputs, and `max_windows` to bound evaluation of a stream.
+
 ## Packed runtime and bundle format
 
 Every weight row has an independent scale for each input group. INT4 stores
 two signed codes per byte, with the first code in the low nibble. INT8
 stores one signed code per byte. Runtime activations are quantized
-dynamically per input row and group. Symmetric and affine modes use INT8
+dynamically per input row and group. Symmetric and affine modes use INT4 or INT8
 activation codes. Minimum-offset codes follow the weight width. Group dot
 products use int32. The CPU and CUDA paths rescale and accumulate in
 float64 before returning float32 output. Residual features and bias are
@@ -407,7 +447,8 @@ declaring either `"dense"` or `"2:4"` in its shape. Bundles containing any
 affine layer use `quik-packed/4`, where each shape records an activation
 mode. Bundles containing a minimum-offset layer use `quik-packed/5`, which
 adds the explicit activation arithmetic dtype. Versions 2 and 3 load with
-symmetric activations.
+symmetric activations. Bundles containing a symmetric or affine A4 projection
+use `quik-packed/6`, which records the activation width in every layer's shape.
 
 A sparse projection has a
 `projections/<index>/masks.bin` entry. Its four-bit masks contain two set

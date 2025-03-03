@@ -40,6 +40,7 @@ class LayerCalibrationOptions:
     weight_method: str = "clip"
     gptq_block_size: int = _DEFAULT_BLOCK_SIZE
     gptq_damping: float = _DEFAULT_DAMPING
+    activation_bits: int | None = None
 
 
 @dataclass(frozen=True)
@@ -165,6 +166,8 @@ def _packing_options(binding, options):
     }
     if options.activation_dtype is not None:
         layout["activation_dtype"] = options.activation_dtype
+    if options.activation_bits is not None:
+        layout["activation_bits"] = options.activation_bits
     ProjectionShape(binding.inputs, binding.outputs, **layout)
     keep = _integer(options.keep, f"Residual feature count for {binding.name!r}")
     if not 0 <= keep <= binding.inputs:

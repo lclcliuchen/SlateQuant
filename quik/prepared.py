@@ -10,7 +10,7 @@ class _ActivationLayout:
     device: torch.device
     inputs: int
     group_size: int
-    bits: int
+    activation_bits: int
     mode: str
     precision: str | None
     residual_columns: tuple[int, ...]

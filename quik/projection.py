@@ -38,6 +38,7 @@ class ProjectionShape:
     sparsity: str = "dense"
     activation_mode: str = "symmetric"
     activation_dtype: str | None = None
+    activation_bits: int | None = None
 
     def __post_init__(self):
         for field in ("inputs", "outputs", "bits", "group_size"):
@@ -57,7 +58,18 @@ class ProjectionShape:
             raise ValueError(
                 "Activation mode must be 'symmetric', 'affine', or 'min-offset'"
             )
+        activation_bits = (
+            self._default_activation_bits
+            if self.activation_bits is None
+            else _integer(self.activation_bits, "Activation precision")
+        )
+        if activation_bits not in (4, 8):
+            raise ValueError("Activation precision must be 4 or 8 bits")
         if self.activation_mode == "min-offset":
+            if activation_bits != self.bits:
+                raise ValueError(
+                    "Min-offset activation precision must equal weight precision"
+                )
             if self.activation_dtype is None:
                 object.__setattr__(self, "activation_dtype", "float16")
             if (
@@ -69,6 +81,11 @@ class ProjectionShape:
                 )
         elif self.activation_dtype is not None:
             raise ValueError("Activation dtype requires min-offset activations")
+        object.__setattr__(self, "activation_bits", activation_bits)
+
+    @property
+    def _default_activation_bits(self):
+        return self.bits if self.activation_mode == "min-offset" else 8
 
     @property
     def groups(self):
@@ -138,33 +155,41 @@ def _row_quantize(values, limit, clip=1.0):
     return codes, scales
 
 
-def _quantize_activations(values, mode):
+def _quantize_activations(values, mode, bits=8):
+    shift = 1 << (bits - 1)
     if mode == "symmetric":
-        codes, scales = _row_quantize(values, 127)
+        codes, scales = _row_quantize(values, shift - 1)
         return codes, scales, None
 
+    limit = 2 * shift - 1
     lower = values.amin(dim=-1, keepdim=True).clamp_max(0).double()
     upper = values.amax(dim=-1, keepdim=True).clamp_min(0).double()
     # Widen before subtracting opposite-sign endpoints of the float32 range.
     width = upper - lower
     minimum_scale = torch.finfo(torch.float32).tiny
     scales = torch.where(
-        width == 0, 1.0, (width / 255).clamp_min(minimum_scale)
+        width == 0, 1.0, (width / limit).clamp_min(minimum_scale)
     ).float()
     step = scales.double()
     unsigned_zero = torch.where(
-        width == 0, 128.0, (-lower / step).round().clamp(0, 255)
+        width == 0, float(shift), (-lower / step).round().clamp(0, limit)
     )
-    codes = ((values.double() / step).round() + unsigned_zero).clamp(0, 255)
-    return (codes - 128).to(torch.int8), scales, (unsigned_zero - 128).to(torch.int32)
+    codes = ((values.double() / step).round() + unsigned_zero).clamp(0, limit)
+    return (
+        (codes - shift).to(torch.int8),
+        scales,
+        (unsigned_zero - shift).to(torch.int32),
+    )
 
 
 def _activation_parameters(values, geometry, included):
     if geometry.activation_mode == "min-offset":
         return min_offset_codes(
-            values, included, geometry.bits, geometry.activation_dtype
+            values, included, geometry.activation_bits, geometry.activation_dtype
         )
-    codes, scales, zeros = _quantize_activations(values, geometry.activation_mode)
+    codes, scales, zeros = _quantize_activations(
+        values, geometry.activation_mode, geometry.activation_bits
+    )
     return codes, scales, zeros, None
 
 
@@ -388,6 +413,7 @@ class PackedProjection(nn.Module):
         calibration=None,
         activation_mode="symmetric",
         activation_dtype=None,
+        activation_bits=None,
     ):
         """Fit one symmetric weight scale per output and group.
 
@@ -404,6 +430,7 @@ class PackedProjection(nn.Module):
             sparsity,
             activation_mode,
             activation_dtype,
+            activation_bits,
         )
         rows = None
         if sparsity_selection == "activation" and calibration is not None:
@@ -673,7 +700,7 @@ class PackedProjection(nn.Module):
             device,
             geometry.inputs,
             geometry.group_size,
-            geometry.bits if geometry.activation_mode == "min-offset" else 8,
+            geometry.activation_bits,
             geometry.activation_mode,
             geometry.activation_dtype,
             columns,

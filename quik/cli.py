@@ -59,6 +59,7 @@ def _pack(args):
         sparsity=args.sparsity,
         sparsity_selection=args.sparsity_selection,
         activation_mode=args.activation_mode,
+        activation_bits=args.activation_bits,
         activation_dtype=args.activation_dtype,
     )
     if args.fit_scales or use_feedback:
@@ -145,6 +146,7 @@ def _inspect(args):
             "group_size": layer.shape.group_size,
             "sparsity": layer.shape.sparsity,
             "activation_mode": layer.shape.activation_mode,
+            "activation_bits": layer.shape.activation_bits,
             "packed_bytes": layer.codes.numel() + mask_bytes,
             "mask_bytes": mask_bytes,
             "residual_columns": layer.residual_columns.tolist(),
@@ -205,7 +207,13 @@ def main(argv=None):
         "--activation-mode",
         choices=("symmetric", "affine", "min-offset"),
         default="symmetric",
-        help="Choose symmetric INT8, zero-anchored affine INT8, or minimum-offset activations.",
+        help="Choose symmetric, zero-anchored affine, or minimum-offset activations.",
+    )
+    pack.add_argument(
+        "--activation-bits",
+        type=int,
+        choices=(4, 8),
+        help="Activation code width (default: 8, or the weight width in minimum-offset mode).",
     )
     pack.add_argument(
         "--activation-dtype",

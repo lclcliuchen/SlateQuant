@@ -8,6 +8,7 @@ import pytest
 import torch
 
 from quik import PackedProjection, calibrate_projection, load_bundle, save_bundle
+from quik.cli import main
 
 
 def test_bundle_round_trips_mixed_operators_and_keeps_integer_payload_packed(tmp_path):
@@ -108,11 +109,58 @@ def test_module_cli_packs_runs_and_inspects_a_projection(tmp_path):
     )
     details = json.loads(quik("inspect", bundle))["projection"]
     assert details["packed_bytes"] == 2
+    assert details["activation_bits"] == 8
     assert details["residual_columns"] == [1]
     quik("run", bundle, activations, output)
     np.testing.assert_array_equal(
         np.load(output, allow_pickle=False), np.array([[20893.0]], dtype=np.float32)
     )
+
+
+def test_cli_packs_w8a4_and_reports_the_effective_width(tmp_path, capsys):
+    weights = tmp_path / "weights.npy"
+    inputs = tmp_path / "inputs.npy"
+    bundle = tmp_path / "w8a4.quik"
+    np.save(weights, np.array([[1.0, 2.0, 3.0, 4.0]], dtype=np.float32))
+    np.save(inputs, np.array([[2.0, 4.0, 3.0, 1.0]], dtype=np.float32))
+
+    assert (
+        main(
+            [
+                "pack",
+                str(weights),
+                str(bundle),
+                "--bits",
+                "8",
+                "--group-size",
+                "4",
+                "--activation-mode",
+                "affine",
+                "--activation-bits",
+                "4",
+            ]
+        )
+        == 0
+    )
+    assert main(["inspect", str(bundle)]) == 0
+    shape = json.loads(capsys.readouterr().out)["projection"]
+    assert (shape["bits"], shape["activation_bits"]) == (8, 4)
+    assert (
+        main(
+            [
+                "evaluate",
+                str(bundle),
+                str(weights),
+                str(inputs),
+                "--workload",
+                "a4-cli",
+            ]
+        )
+        == 0
+    )
+    report = json.loads(capsys.readouterr().out)
+    assert report["projection"]["activation_bits"] == 4
+    assert report["output_values"] == 1
 
 
 def test_module_cli_fits_weight_scales_and_saves_the_selected_projection(tmp_path):

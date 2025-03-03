@@ -2,6 +2,13 @@
 
 from .archive import load_bundle, save_bundle
 from .calibration import CalibrationResult, calibrate_projection
+from .causal import (
+    CausalDocument,
+    CausalWindow,
+    evaluate_calibrated_causal_lm,
+    evaluate_causal_lm,
+    iter_causal_windows,
+)
 from .evaluation import evaluate_projection
 from .model import LinearBinding, ProjectionBindingPlan, plan_projection_bindings
 from .model_calibration import (
@@ -17,6 +24,8 @@ from .projection import PackedProjection, ProjectionShape, rank_residual_columns
 __version__ = "2.0.0"
 __all__ = [
     "CalibrationResult",
+    "CausalDocument",
+    "CausalWindow",
     "LayerCalibrationOptions",
     "LayerCalibrationReport",
     "LinearBinding",
@@ -27,8 +36,11 @@ __all__ = [
     "ProjectionShape",
     "calibrate_model",
     "calibrate_projection",
+    "evaluate_calibrated_causal_lm",
     "evaluate_calibrated_model",
+    "evaluate_causal_lm",
     "evaluate_projection",
+    "iter_causal_windows",
     "load_bundle",
     "plan_projection_bindings",
     "rank_residual_columns",

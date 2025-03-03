@@ -60,6 +60,7 @@ def calibrate_projection(
     sparsity_selection="magnitude",
     activation_mode="symmetric",
     activation_dtype=None,
+    activation_bits=None,
     weight_method="clip",
     gptq_block_size=_DEFAULT_BLOCK_SIZE,
     gptq_damping=_DEFAULT_DAMPING,
@@ -86,6 +87,7 @@ def calibrate_projection(
         sparsity,
         activation_mode,
         activation_dtype,
+        activation_bits,
     )
     gptq_block_size, gptq_damping = _weight_method_options(
         weight_method,
