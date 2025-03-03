@@ -22,8 +22,11 @@ def _nibbles(codes):
 def signed_codes(codes, bits):
     if bits == 8:
         return codes.contiguous().view(torch.int8)
-    nibbles = _nibbles(codes).to(torch.int8)
-    return torch.where(nibbles < 8, nibbles, nibbles - 16)
+    signed = codes.view(torch.int8)
+    # Bring the low nibble's sign to bit seven before the arithmetic shift.
+    low = (signed << 4) >> 4
+    high = signed >> 4
+    return torch.stack((low, high), dim=-1).flatten(-2)
 
 
 def pack_codes(signed, bits):

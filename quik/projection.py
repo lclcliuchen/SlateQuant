@@ -220,6 +220,13 @@ def _grouped_activation_codes(rows, geometry, included=None):
     return codes.contiguous(), scales.squeeze(-1).contiguous(), zeros, offsets
 
 
+def _packed_activation_groups(rows, geometry, included):
+    codes, scales, zeros, offsets = _grouped_activation_codes(rows, geometry, included)
+    if geometry.activation_bits == 4:
+        codes = pack_codes(codes, 4)
+    return codes, scales, zeros, offsets
+
+
 def _matching_input_rows(weight, inputs, label):
     activation = _finite_float(inputs, f"{label} activations")
     if weight.ndim != 2 or min(weight.shape) < 1:
@@ -571,6 +578,10 @@ class PackedProjection(nn.Module):
             else:
                 codes, scales, zeros, offsets = prepared_groups
                 activation_codes = codes[:, group]
+                if geometry.activation_bits == 4:
+                    activation_codes = signed_codes(activation_codes, 4)[
+                        :, : geometry.stored_width
+                    ]
                 activation_scales = scales[:, group, None]
                 zero_points = zeros[:, group, None] if zeros is not None else None
                 minimums = offsets[:, group, None] if offsets is not None else None
@@ -713,7 +724,7 @@ class PackedProjection(nn.Module):
         layout = self._prepared_layout(device)
         source_rows, input_shape = self._activation_rows(activations, device)
         rows, included = self._quantization_inputs(source_rows)
-        groups = _grouped_activation_codes(rows, self.shape, included)
+        groups = _packed_activation_groups(rows, self.shape, included)
         residual = None
         if layout.residual_columns:
             residual = source_rows.index_select(1, self.residual_columns)
@@ -768,7 +779,7 @@ class PackedProjection(nn.Module):
         if device.type == "cuda":
             groups = prepared_groups
             if groups is None:
-                groups = _grouped_activation_codes(rows, geometry, included)
+                groups = _packed_activation_groups(rows, geometry, included)
             codes, scales, zero_points, minimums = groups
             output = _cuda_grouped_projection(
                 codes,
@@ -776,6 +787,8 @@ class PackedProjection(nn.Module):
                 self.codes.contiguous(),
                 self.scales.contiguous(),
                 geometry.bits,
+                activation_bits=geometry.activation_bits,
+                activation_width=geometry.stored_width,
                 masks=self.masks,
                 zero_points=zero_points,
                 minimums=minimums,

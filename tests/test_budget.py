@@ -1,0 +1,322 @@
+from copy import deepcopy
+from itertools import chain, product
+
+import numpy as np
+import pytest
+import torch
+from torch import nn
+
+from quik import (
+    LayerCalibrationOptions,
+    load_bundle,
+    plan_projection_bindings,
+    save_bundle,
+)
+from quik.budget import (
+    PrecisionCandidate,
+    _bounded_batches,
+    _pareto_frontier,
+    plan_precision_budget,
+)
+
+
+def _candidate(label, size, error):
+    return PrecisionCandidate(label, ("unused",), size, error, None)
+
+
+def _brute_force(groups, fixed, budget):
+    explicit = []
+    for choice in product(*groups):
+        size = fixed + sum(item.tensor_bytes for item in choice)
+        if size <= budget:
+            explicit.append(
+                (
+                    size,
+                    sum(item.isolated_ranking_mse for item in choice),
+                    tuple(item.option for item in choice),
+                )
+            )
+    minimal = {}
+    for size, error, labels in explicit:
+        minimal[size] = min(minimal.get(size, (float("inf"), ())), (error, labels))
+    frontier = [
+        (size, score, labels)
+        for size, (score, labels) in minimal.items()
+        if not any(
+            other_size < size and other_score <= score
+            for other_size, (other_score, _) in minimal.items()
+        )
+    ]
+    return sorted(frontier, key=lambda item: (item[1], item[0], item[2]))
+
+
+@pytest.mark.parametrize("budget", range(2, 19))
+def test_exact_pareto_frontier_matches_independent_cartesian_search(budget):
+    groups = [
+        [_candidate("a", 2, 6), _candidate("b", 4, 4), _candidate("c", 7, 0)],
+        [_candidate("a", 1, 6), _candidate("b", 3, 2), _candidate("c", 3, 2)],
+        [_candidate("a", 2, 7), _candidate("b", 5, 3), _candidate("c", 6, 0)],
+    ]
+    result = _pareto_frontier(groups, fixed_bytes=2, budget=budget, limit=128)
+    assert [
+        (state.bytes, state.score, state.picks) for state in result
+    ] == _brute_force(
+        groups,
+        2,
+        budget,
+    )
+
+
+def test_frontier_cap_fails_instead_of_approximating_the_reported_optimum():
+    groups = [
+        [
+            _candidate("small", 1, 2),
+            _candidate("medium", 2, 1),
+            _candidate("large", 3, 0),
+        ]
+    ]
+    with pytest.raises(ValueError, match="Pareto frontier exceeded 2 states"):
+        _pareto_frontier(groups, fixed_bytes=0, budget=3, limit=2)
+
+
+class TinyBudgetBlock(nn.Module):
+    def __init__(self, seed=1010):
+        super().__init__()
+        self.first = nn.Linear(8, 8)
+        self.alias = self.first
+        self.second = nn.Linear(8, 4)
+        self.skip = nn.Linear(8, 4, bias=False)
+        self.other_skip = nn.Linear(8, 4, bias=False)
+        self.other_skip.weight = self.skip.weight
+        rng = torch.Generator().manual_seed(seed)
+        with torch.no_grad():
+            for parameter in self.parameters():
+                parameter.uniform_(-0.4, 0.4, generator=rng)
+
+    def forward(self, inputs):
+        active = (self.first(inputs) + self.alias(input=inputs * 0.25)).tanh()
+        return {
+            "prediction": self.second(active)
+            + 0.1 * self.skip(inputs)
+            + 0.05 * self.other_skip(inputs)
+        }
+
+
+def _fixtures():
+    rng = torch.Generator().manual_seed(20)
+    fit, rank, held = [[torch.randn(7, 8, generator=rng)] for _ in range(3)]
+    groups = {
+        name: {
+            "w4a8": LayerCalibrationOptions(group_size=8),
+            "w8a4": LayerCalibrationOptions(bits=8, group_size=8, activation_bits=4),
+        }
+        for name in ("first", "second")
+    }
+    return groups, fit, rank, held
+
+
+def _tensor_bytes(model):
+    tensors = {
+        id(tensor): tensor for tensor in chain(model.parameters(), model.buffers())
+    }
+    return sum(tensor.numel() * tensor.element_size() for tensor in tensors.values())
+
+
+def _prediction(result):
+    return result["prediction"]
+
+
+def test_real_budget_allocation_counts_aliases_and_unselected_ties_once(tmp_path):
+    model = TinyBudgetBlock()
+    model.alias.eval()
+    modes = [module.training for module in model.modules()]
+    snapshot = {
+        name: tensor.detach().clone() for name, tensor in model.state_dict().items()
+    }
+    groups, fit, rank, held = _fixtures()
+    result = plan_precision_budget(
+        model,
+        groups,
+        fit,
+        rank,
+        max_model_bytes=304,
+        workload="tiny",
+        held_out_batches=held,
+        output=_prediction,
+        seed=55,
+    )
+    assert result.feasible and result.status == "selected"
+    assert result.minimum_model_bytes == 272
+    assert result.fixed_model_bytes == 128
+    assert result.measured_model_bytes == _tensor_bytes(result.model) <= 304
+    assert result.original_model_bytes == _tensor_bytes(model)
+    assert result.model.first is result.model.alias
+    assert result.model.skip.weight is result.model.other_skip.weight
+    assert result.candidates["first"][0].paths == ("alias", "first")
+    assert (
+        min(trial.model_ranking_mse for trial in result.trials)
+        == result.ranking_report["error"]["mean_squared_error"]
+    )
+    assert [module.training for module in model.modules()] == modes
+    assert isinstance(model.first, nn.Linear)
+    for name, tensor in model.state_dict().items():
+        torch.testing.assert_close(tensor, snapshot[name], atol=0, rtol=0)
+
+    path = tmp_path / "budget.quik"
+    save_bundle(path, result.projections)
+    restored = load_bundle(path)
+    bound = deepcopy(model).eval()
+    plan_projection_bindings(bound, restored).apply()
+    assert _tensor_bytes(bound) == result.measured_model_bytes
+    with torch.no_grad():
+        expected = _prediction(model(held[0])).numpy().astype(np.float64)
+        actual = _prediction(bound(held[0])).numpy().astype(np.float64)
+        torch.testing.assert_close(
+            _prediction(bound(held[0])), _prediction(result.model(held[0]))
+        )
+    assert result.held_out_report["error"]["mean_squared_error"] == pytest.approx(
+        np.square(actual - expected).mean()
+    )
+
+
+def test_budget_oracle_impossible_without_reading_data_and_gate_withholds_model():
+    groups, fit, rank, held = _fixtures()
+    model = TinyBudgetBlock()
+
+    def invalid_stream():
+        raise AssertionError(
+            "A known impossible budget should never consume this stream"
+        )
+        yield
+
+    impossible = plan_precision_budget(
+        model,
+        groups,
+        invalid_stream(),
+        invalid_stream(),
+        max_model_bytes=271,
+        workload="tiny",
+        output=_prediction,
+    )
+    assert impossible.status == "infeasible" and impossible.feasible is False
+    assert (
+        impossible.minimum_model_bytes == 272
+        and impossible.measured_model_bytes is None
+    )
+    assert (
+        impossible.model is None
+        and not impossible.projections
+        and not impossible.trials
+    )
+
+    rejected = plan_precision_budget(
+        model,
+        groups,
+        fit,
+        rank,
+        max_model_bytes=304,
+        workload="tiny",
+        held_out_batches=held,
+        max_held_out_mse=0.0,
+        output=_prediction,
+    )
+    assert rejected.status == "held_out_rejected" and rejected.feasible
+    assert rejected.held_out_report["error"]["mean_squared_error"] > 0.0
+    assert rejected.measured_model_bytes <= 304
+    assert rejected.model is None and not rejected.projections
+
+
+def test_retained_dense_option_and_fit_rank_held_out_use_distinct_bounded_streams():
+    model = TinyBudgetBlock()
+    groups, fit, rank, held = _fixtures()
+    pinned = {"first": {"retain": None}, "second": {"retain": None}}
+
+    def exactly_one(items):
+        yield items[0]
+        raise AssertionError("A bounded stream should end after one batch")
+
+    result = plan_precision_budget(
+        model,
+        pinned,
+        exactly_one(fit),
+        exactly_one(rank),
+        max_model_bytes=_tensor_bytes(model),
+        max_batches=1,
+        workload="retained",
+        held_out_batches=exactly_one(held),
+        output=_prediction,
+    )
+    assert result.allocation == {"first": "retain", "second": "retain"}
+    assert result.measured_model_bytes == result.original_model_bytes
+    assert result.model is not model and not result.projections
+    assert result.held_out_report["output_values"] == 7 * 4
+    assert result.held_out_report["error"]["mean_squared_error"] == 0.0
+
+    with pytest.raises(ValueError, match="separate streams"):
+        plan_precision_budget(
+            model, groups, fit, fit, max_model_bytes=999, workload="same"
+        )
+
+
+def test_shared_layer_and_parameter_conflicts_are_rejected_before_any_forward():
+    model = TinyBudgetBlock()
+    groups, fit, rank, _ = _fixtures()
+    with pytest.raises(ValueError, match="tied module"):
+        plan_precision_budget(
+            model,
+            {**groups, "alias": groups["first"]},
+            fit,
+            rank,
+            max_model_bytes=500,
+            workload="duplicate",
+        )
+    with pytest.raises(ValueError, match="shares a parameter"):
+        plan_precision_budget(
+            model,
+            {"skip": groups["first"]},
+            fit,
+            rank,
+            max_model_bytes=500,
+            workload="tied weight",
+        )
+    model.register_buffer("mirrored_selected_weight", model.first.weight)
+    with pytest.raises(ValueError, match="shares a registered tensor"):
+        plan_precision_budget(
+            model,
+            groups,
+            fit,
+            rank,
+            max_model_bytes=500,
+            workload="registered alias",
+        )
+
+
+class AliasedDeepcopy(TinyBudgetBlock):
+    def __deepcopy__(self, memo):
+        return self
+
+
+def test_model_copy_that_weakens_isolation_is_rejected():
+    model = AliasedDeepcopy()
+    groups, fit, rank, _ = _fixtures()
+    with pytest.raises(ValueError, match="isolate registered tensors"):
+        plan_precision_budget(
+            model, groups, fit, rank, max_model_bytes=500, workload="aliased copy"
+        )
+    assert model.training and isinstance(model.first, nn.Linear)
+
+
+def test_stream_snapshots_recycled_batches_and_rejects_non_cpu_values():
+    reusable = torch.zeros(1, 8)
+
+    def rows():
+        for value in (1, 2):
+            reusable.fill_(value)
+            yield {"features": reusable}
+
+    first, second = _bounded_batches(rows(), 2, "fit")
+    torch.testing.assert_close(first["features"], torch.ones_like(reusable))
+    torch.testing.assert_close(second["features"], torch.full_like(reusable, 2))
+    assert first["features"].data_ptr() != reusable.data_ptr()
+    with pytest.raises(ValueError, match="ranking batch 1 must use CPU tensors"):
+        _bounded_batches([{"nested": [torch.ones(1, device="meta")]}], 1, "ranking")

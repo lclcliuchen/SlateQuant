@@ -56,6 +56,21 @@ class PreparedActivations:
         """Return the device of the captured activation buffers."""
         return self._layout.device
 
+    @property
+    def code_bytes(self):
+        """Return the stored bytes of the quantized activation codes."""
+        codes = self._groups[0]
+        return codes.numel() * codes.element_size()
+
+    @property
+    def payload_bytes(self):
+        """Return the tensor bytes for codes, metadata, and residuals."""
+        return sum(
+            tensor.numel() * tensor.element_size()
+            for tensor in (*self._groups, self._residual)
+            if tensor is not None
+        )
+
     def _wait_for_producer(self):
         if self._ready is not None:
             consumer = torch.cuda.current_stream(self.device)

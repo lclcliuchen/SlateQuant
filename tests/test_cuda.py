@@ -95,7 +95,10 @@ def test_cuda_device_selection_checks_index_and_capability_before_dispatch(
 
 
 @pytest.mark.parametrize("gathered", [False, True])
-def test_fused_launch_uses_outlier_rows_and_one_fp32_result(monkeypatch, gathered):
+@pytest.mark.parametrize("activation_bits", [4, 8])
+def test_fused_launch_uses_outlier_rows_and_one_fp32_result(
+    monkeypatch, gathered, activation_bits
+):
     calls = []
     recorded = []
     stream = SimpleNamespace(cuda_stream=17)
@@ -129,9 +132,17 @@ def test_fused_launch_uses_outlier_rows_and_one_fp32_result(monkeypatch, gathere
         "record_stream",
         lambda self, value: recorded.append((self, value)),
     )
-    codes = torch.zeros(3, 2, 4, dtype=torch.int8)
+    pack_a4 = activation_bits == 4
+    width = 5 if pack_a4 else 4
+    weight_bytes = (width + 1) // 2
+    codes = torch.zeros(
+        3,
+        2,
+        weight_bytes if pack_a4 else width,
+        dtype=torch.uint8 if pack_a4 else torch.int8,
+    )
     steps = torch.ones(3, 2)
-    weights = torch.zeros(2, 2, 2, dtype=torch.uint8)
+    weights = torch.zeros(2, 2, weight_bytes, dtype=torch.uint8)
     scales = torch.ones(2, 2)
     source = torch.arange(42, dtype=torch.float32).reshape(3, 14)[:, 1::2]
     indices = torch.tensor([1, 6], dtype=torch.int64)
@@ -145,6 +156,8 @@ def test_fused_launch_uses_outlier_rows_and_one_fp32_result(monkeypatch, gathere
         weights,
         scales,
         4,
+        activation_bits=activation_bits,
+        activation_width=width,
         residual_source=source,
         residual_columns=indices,
         residual_weight=residual,
@@ -163,9 +176,48 @@ def test_fused_launch_uses_outlier_rows_and_one_fp32_result(monkeypatch, gathere
     for index, tensor in ((8, source), (9, indices), (10, residual)):
         if tensor is not None:
             assert arguments[index].tensor.data_ptr() == tensor.data_ptr()
-    assert arguments[12:] == (3, 2, 2, 4, 2, 4, *source.stride(), 2)
+    assert arguments[0].tensor.data_ptr() == codes.data_ptr()
+    assert arguments[12:] == (
+        3,
+        2,
+        2,
+        width,
+        weight_bytes,
+        4,
+        activation_bits,
+        *source.stride(),
+        2,
+    )
     assert len(recorded) == (7 if gathered else 8)
     assert all(value is stream for _, value in recorded)
+
+
+@pytest.mark.parametrize(
+    ("options", "dtype", "message"),
+    [
+        ({"activation_bits": 4}, torch.uint8, "logical group width"),
+        (
+            {"activation_bits": 4, "activation_width": 5},
+            torch.int8,
+            "payload does not match",
+        ),
+        (
+            {"activation_bits": 4, "activation_width": 7},
+            torch.uint8,
+            "payload does not match",
+        ),
+        (
+            {"activation_bits": 6, "activation_width": 5},
+            torch.uint8,
+            "activation precision",
+        ),
+    ],
+)
+def test_cuda_dispatch_validates_packed_activation_payload(options, dtype, message):
+    codes = torch.zeros(1, 2, 3, dtype=dtype)
+    scales = torch.ones(1, 2)
+    with pytest.raises(ValueError, match=message):
+        cuda_backend.grouped_projection(codes, scales, codes, scales, 4, **options)
 
 
 def test_fused_epilogue_request_on_cpu_uses_the_existing_projection():
@@ -467,6 +519,33 @@ def test_cuda_bound_model_runs_on_the_current_torch_stream(cuda_device):
 
     assert output.device == cuda_device
     torch.testing.assert_close(output.cpu(), expected, atol=2e-5, rtol=2e-5)
+
+
+@pytest.mark.cuda
+@pytest.mark.parametrize("mode", ["symmetric", "affine", "min-offset"])
+@pytest.mark.parametrize("sparsity", ["dense", "2:4"])
+def test_cuda_a4_uses_packed_nibbles_at_odd_width(cuda_device, mode, sparsity):
+    rows = torch.tensor([[1.0, -7.0, 108.0, 7.5, 8.0], [-4.0, -0.5, -105.0, 3.5, 1.0]])
+    weight = torch.tensor([[7.0, -3.0, 2.0, -6.0, 1.0], [-5.0, 7.0, 3.0, 2.0, -4.0]])
+    layer = PackedProjection.from_weight(
+        weight,
+        bits=4 if mode == "min-offset" else 8,
+        group_size=8,
+        sparsity=sparsity,
+        activation_bits=4,
+        activation_mode=mode,
+        residual_columns=(2,),
+        bias=torch.tensor([0.25, -0.5]),
+    )
+    expected = layer(rows)
+    layer.to(cuda_device)
+    inputs = rows.to(cuda_device)
+    prepared = layer.prepare_activations(inputs)
+    assert prepared.code_bytes == 6
+    regular = layer(inputs)
+    fused = layer(prepared, fuse_cuda_epilogue=True)
+    torch.testing.assert_close(regular, fused, atol=0, rtol=0)
+    torch.testing.assert_close(regular.cpu(), expected, atol=2e-5, rtol=2e-5)
 
 
 @pytest.mark.cuda

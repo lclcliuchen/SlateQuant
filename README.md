@@ -96,8 +96,8 @@ quik evaluate affine.quik weights.npy heldout.npy --workload affine-held-out
 
 `PackedProjection.from_weight`, `PackedProjection.from_linear`, and
 `calibrate_projection` all accept `activation_mode="affine"`. Symmetric
-activations remain the default. Affine activations use signed INT8 storage
-with either weight bit width. Each row and group gets a float32 scale from
+activations remain the default. Affine activations default to signed INT8
+codes with either weight bit width. Each row and group gets a float32 scale from
 its range including zero and a signed integer zero point. Inference
 subtracts the zero point times the signed weight-code sum from the raw dot
 in int64. The corrected product is then rescaled in float64. Padding and
@@ -132,9 +132,11 @@ quik inspect w8a4.quik
 quik evaluate w8a4.quik weights.npy heldout.npy --workload affine-w8a4-held-out
 ```
 
-This setting changes the quantizer's code range. Prepared activations still use
-one signed byte per code and can be shared only across compatible layouts with
-the same activation width. Benchmark held-out accuracy before choosing a width.
+This setting changes the quantizer's code range. Prepared A4 activations and
+CUDA inputs store two signed codes per byte, with the first code in the low
+nibble. A group with an odd input width has a zero high nibble in its last byte.
+Compatible projections share the same activation width. Benchmark held-out
+accuracy before choosing a width.
 
 ## Minimum-offset activations
 
@@ -356,6 +358,44 @@ copies of the same batches. The helpers restore training flags when they finish.
 For models with multiple inputs, pass `forward(model, batch)`. Use `output(result)`
 to select the output tensor from a structured model response.
 
+## Select mixed precision under a byte budget
+
+Provide named calibration options for each eligible `nn.Linear` layer. Use
+separate fit, ranking, and held-out batches. The planner measures isolated
+option errors, constructs the bounded exact additive frontier, then ranks up
+to `max_trials` complete models on ranking inputs.
+
+```python
+from quik import LayerCalibrationOptions, plan_precision_budget
+
+result = plan_precision_budget(
+    model,
+    {
+        "encoder": {
+            "w4": LayerCalibrationOptions(bits=4, group_size=32),
+            "w8": LayerCalibrationOptions(bits=8, group_size=32),
+            "dense": None,
+        },
+        "head": {
+            "w4": LayerCalibrationOptions(bits=4, group_size=32),
+            "w8": LayerCalibrationOptions(bits=8, group_size=32),
+        },
+    },
+    fit_batches,
+    ranking_batches,
+    max_model_bytes=64000,
+    workload="representative-segments",
+    held_out_batches=held_out_batches,
+)
+```
+
+`result.status` reports whether the byte budget and any specified
+`max_held_out_mse` gate passed. The result includes isolated and model-level
+errors, selected options, and the measured tensor payload. Successful plans
+provide a separate CPU model and its packed projections. Shared module aliases
+have one allocation. The budget counts registered tensor bytes across the
+whole model, including layers outside the requested options.
+
 ## Reuse activations across projections
 
 Prepare the group codes and residual columns once when several compatible layers use the same input. Compatibility requires the same device, input width, group size, activation quantization and residual column indices. The projections may have different output widths and dense or 2:4 storage.
@@ -366,6 +406,9 @@ query_output = query(prepared)
 key_output = key(prepared)
 value_output = value(prepared)
 ```
+
+`prepared.code_bytes` counts quantized codes, and `prepared.payload_bytes`
+also includes activation metadata and retained residual inputs.
 
 ```sh
 quik run-many attention.quik activations.npy outputs.npz --name query --name key --name value

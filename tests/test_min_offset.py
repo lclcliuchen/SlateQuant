@@ -143,6 +143,10 @@ def test_minimum_offset_matches_indexed_cuda_emulator(bits, sparsity, precision)
     np.testing.assert_array_equal(
         layer(values).numpy(), expected_outputs.astype(np.float32)
     )
+    prepared = layer.prepare_activations(values)
+    np.testing.assert_array_equal(
+        layer(prepared).numpy(), expected_outputs.astype(np.float32)
+    )
 
 
 def test_minimum_offset_preserves_ties_and_selected_dtype():

@@ -1,6 +1,12 @@
 """CPU and CUDA mixed-precision inference with physically packed weights."""
 
 from .archive import load_bundle, save_bundle
+from .budget import (
+    PrecisionBudgetResult,
+    PrecisionCandidate,
+    PrecisionTrial,
+    plan_precision_budget,
+)
 from .calibration import CalibrationResult, calibrate_projection
 from .causal import (
     CausalDocument,
@@ -31,6 +37,9 @@ __all__ = [
     "LinearBinding",
     "ModelCalibrationResult",
     "PackedProjection",
+    "PrecisionBudgetResult",
+    "PrecisionCandidate",
+    "PrecisionTrial",
     "PreparedActivations",
     "ProjectionBindingPlan",
     "ProjectionShape",
@@ -42,6 +51,7 @@ __all__ = [
     "evaluate_projection",
     "iter_causal_windows",
     "load_bundle",
+    "plan_precision_budget",
     "plan_projection_bindings",
     "rank_residual_columns",
     "save_bundle",

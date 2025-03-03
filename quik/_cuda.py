@@ -57,6 +57,8 @@ def grouped_projection(
     weight_scales,
     bits,
     *,
+    activation_bits=8,
+    activation_width=None,
     masks=None,
     zero_points=None,
     minimums=None,
@@ -69,8 +71,22 @@ def grouped_projection(
     if minimums is not None and zero_points is None:
         raise ValueError("Minimum offsets require signed shifts")
     device = activations.device
-    rows, groups, width = activations.shape
+    rows, groups, activation_bytes = activations.shape
     outputs, _, packed_width = weights.shape
+    if type(activation_bits) is not int or activation_bits not in (4, 8):
+        raise ValueError("CUDA activation precision must be 4 or 8 bits")
+    if activation_width is None and activation_bits == 8:
+        activation_width = activation_bytes
+    if type(activation_width) is not int or not 1 <= activation_width <= 131072:
+        raise ValueError("CUDA activations require a valid logical group width")
+    expected_bytes = (activation_width * activation_bits + 7) // 8
+    supported_dtypes = (
+        (torch.uint8,) if activation_bits == 4 else (torch.uint8, torch.int8)
+    )
+    if activation_bytes != expected_bytes or activations.dtype not in supported_dtypes:
+        raise ValueError(
+            "CUDA activation payload does not match its precision and width"
+        )
     fused = residual_source is not None or bias is not None
     dtype = torch.float32 if fused else torch.float64
     result = torch.empty((rows, outputs), dtype=dtype, device=device)
@@ -99,9 +115,10 @@ def grouped_projection(
         np.int64(rows),
         np.int64(outputs),
         np.int64(groups),
-        np.int32(width),
+        np.int32(activation_width),
         np.int32(packed_width),
         np.int32(bits),
+        np.int32(activation_bits),
     )
     if fused:
         residual_count = 0
