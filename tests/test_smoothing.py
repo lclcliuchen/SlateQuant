@@ -1,4 +1,5 @@
 import json
+from io import BytesIO
 from zipfile import ZIP_DEFLATED, ZipFile
 
 import numpy as np
@@ -6,7 +7,7 @@ import pytest
 import torch
 from torch import nn
 
-from quik import LayerCalibrationOptions, PackedProjection
+from quik import LayerCalibrationOptions, PackedProjection, save_bundle
 from quik.smoothing import (
     SmoothedProjection,
     calibrate_smoothed_projection,
@@ -72,6 +73,34 @@ def test_scale_bound_handles_large_and_subnormal_nonzero_values():
 def test_factor_hyperparameters_are_checked(kwargs, message):
     with pytest.raises(ValueError, match=message):
         smoothing_factors(torch.ones(1, 2), torch.ones(2, 2), **kwargs)
+
+
+@pytest.mark.parametrize(
+    ("factors", "message"),
+    [
+        (torch.ones(1), "match the packed input width"),
+        (torch.ones(1, 2), "match the packed input width"),
+        (torch.tensor([1, 2]), "real floating-point tensor"),
+        (torch.tensor([1.0, 257.0]), "outside"),
+        (torch.tensor([1.0, 1 / 512]), "outside"),
+    ],
+)
+def test_constructor_rejects_invalid_caller_factor_vectors(factors, message):
+    packed = PackedProjection.from_weight(torch.ones(1, 2))
+    with pytest.raises(ValueError, match=message):
+        SmoothedProjection(packed, factors)
+
+
+def test_wrapper_rejects_non_cpu_projection_and_unrepresentable_runtime_input():
+    packed = PackedProjection.from_weight(torch.ones(1, 2))
+    wrapped = SmoothedProjection(packed, torch.full((2,), 2.0))
+    smallest = torch.finfo(torch.float32).tiny * torch.finfo(torch.float32).eps
+    with pytest.raises(ValueError, match="underflowed nonzero values"):
+        wrapped(torch.tensor([[smallest, 0.0]]))
+    with pytest.raises(ValueError, match="trailing width of 2"):
+        wrapped(torch.ones(1, 3))
+    with pytest.raises(ValueError, match="requires a CPU packed projection"):
+        SmoothedProjection(packed.to("meta"), torch.ones(2))
 
 
 def _outlier_fixture():
@@ -213,7 +242,8 @@ def _entries(path):
 
 
 @pytest.mark.parametrize(
-    "fault", ["nan", "zero", "width", "schema", "member", "compressed"]
+    "fault",
+    ["nan", "zero", "width", "schema", "dtype", "oversized", "member", "compressed"],
 )
 def test_smoothing_archive_validates_schema_factors_and_members(fault, tmp_path):
     projection = PackedProjection.from_weight(torch.ones(1, 2))
@@ -231,6 +261,12 @@ def test_smoothing_archive_validates_schema_factors_and_members(fault, tmp_path)
         manifest = json.loads(entries["manifest.json"])
         manifest.update({"inputs": 3} if fault == "width" else {"schema": "invalid"})
         entries["manifest.json"] = json.dumps(manifest).encode()
+    if fault == "dtype":
+        manifest = json.loads(entries["manifest.json"])
+        manifest["factor_dtype"] = ">f4"
+        entries["manifest.json"] = json.dumps(manifest).encode()
+    if fault == "oversized":
+        entries["manifest.json"] = b" " * 4097
     if fault == "member":
         del entries["projection.quik"]
     invalid = tmp_path / "invalid.quik"
@@ -240,6 +276,58 @@ def test_smoothing_archive_validates_schema_factors_and_members(fault, tmp_path)
         for name, value in entries.items():
             sink.writestr(name, value)
     with pytest.raises(ValueError, match=f"(?i){expected}"):
+        load_smoothed_projection(invalid)
+
+
+@pytest.mark.parametrize(
+    ("fault", "message"),
+    [
+        ("name", "does not match the native packed projection"),
+        ("width", "does not match the native packed projection"),
+        ("schema", "Unsupported QUIK bundle schema"),
+        ("codes", "Invalid size for packed tensor"),
+        ("compression", "Nested packed entries must use uncompressed storage"),
+    ],
+)
+def test_smoothing_archive_validates_the_native_bundle_independently(
+    fault, message, tmp_path
+):
+    packed = PackedProjection.from_weight(torch.ones(1, 2))
+    original = tmp_path / "valid.quik"
+    save_smoothed_projection(original, SmoothedProjection(packed, torch.ones(2)))
+    outer = _entries(original)
+    if fault in {"name", "width"}:
+        native = tmp_path / "foreign.quik"
+        name = "other" if fault == "name" else "projection"
+        replacement = (
+            PackedProjection.from_weight(torch.ones(1, 3))
+            if fault == "width"
+            else packed
+        )
+        save_bundle(native, {name: replacement})
+        outer["projection.quik"] = native.read_bytes()
+    else:
+        entries = _entries(BytesIO(outer["projection.quik"]))
+        if fault == "schema":
+            manifest = json.loads(entries["manifest.json"])
+            manifest["schema"] = "invalid"
+            entries["manifest.json"] = json.dumps(manifest).encode()
+        if fault == "codes":
+            entries["projections/0/codes.bin"] = b""
+        rewritten = BytesIO()
+        with ZipFile(
+            rewritten,
+            "w",
+            **({"compression": ZIP_DEFLATED} if fault == "compression" else {}),
+        ) as inner:
+            for name, value in entries.items():
+                inner.writestr(name, value)
+        outer["projection.quik"] = rewritten.getvalue()
+    invalid = tmp_path / "invalid.quik"
+    with ZipFile(invalid, "w") as archive:
+        for name, value in outer.items():
+            archive.writestr(name, value)
+    with pytest.raises(ValueError, match=message):
         load_smoothed_projection(invalid)
 
 

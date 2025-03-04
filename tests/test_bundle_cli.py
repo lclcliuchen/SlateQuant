@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 import torch
 
+import quik.cli as cli
 from quik import PackedProjection, calibrate_projection, load_bundle, save_bundle
 from quik.cli import main
 
@@ -280,6 +281,128 @@ def test_run_many_reuses_input_and_keeps_previous_output_on_incompatible_layer(
         in incompatible.stderr
     )
     assert output.read_bytes() == previous
+
+
+@pytest.mark.parametrize(
+    ("selected", "limit", "joint"),
+    [
+        (("key", "query/context"), 30, True),
+        (("key", "query/context"), 29, False),
+        (("key",), 30, False),
+    ],
+)
+def test_run_many_routes_bounded_outputs_and_preserves_selected_order(
+    tmp_path, monkeypatch, selected, limit, joint
+):
+    options = {
+        "group_size": 8,
+        "activation_bits": 4,
+        "activation_mode": "affine",
+        "residual_columns": (1, 7),
+    }
+    layers = {
+        "query/context": PackedProjection.from_weight(
+            torch.arange(16.0).reshape(2, 8), **options
+        ),
+        "key": PackedProjection.from_weight(
+            torch.arange(24.0).reshape(3, 8) - 11,
+            bits=8,
+            sparsity="2:4",
+            bias=torch.tensor([0.25, -0.5, 0.0]),
+            **options,
+        ),
+    }
+    inputs = torch.arange(48.0).reshape(2, 3, 8) - 23
+    expected = [layers[name](inputs).numpy() for name in selected]
+    bundle, values, target = (
+        tmp_path / name for name in ("model.quik", "inputs.npy", "outputs.npz")
+    )
+    save_bundle(bundle, layers)
+    np.save(values, inputs.numpy())
+    joint_calls, snapshots, projection_inputs = [], [], []
+    run = cli.run_projections
+    prepare = PackedProjection.prepare_activations
+    forward = PackedProjection.forward
+
+    def record_joint(projections, activations, *, fuse_cuda_epilogue):
+        assert fuse_cuda_epilogue
+        joint_calls.append(tuple(projections))
+        return run(projections, activations, fuse_cuda_epilogue=fuse_cuda_epilogue)
+
+    def record_snapshot(layer, activations):
+        snapshot = prepare(layer, activations)
+        snapshots.append(snapshot)
+        return snapshot
+
+    def record_projection(layer, activations, *, fuse_cuda_epilogue):
+        assert fuse_cuda_epilogue
+        projection_inputs.append(activations)
+        return forward(layer, activations, fuse_cuda_epilogue=fuse_cuda_epilogue)
+
+    monkeypatch.setattr(cli, "_MAX_JOINT_OUTPUT_VALUES", limit)
+    monkeypatch.setattr(cli, "run_projections", record_joint)
+    monkeypatch.setattr(PackedProjection, "prepare_activations", record_snapshot)
+    monkeypatch.setattr(PackedProjection, "forward", record_projection)
+    args = ["run-many", str(bundle), str(values), str(target), "--fuse-cuda-epilogue"]
+    for name in selected:
+        args.extend(("--name", name))
+    assert main(args) == 0
+
+    if joint:
+        assert joint_calls == [selected]
+        assert not snapshots and not projection_inputs
+    else:
+        assert not joint_calls and len(snapshots) == 1
+        assert len(projection_inputs) == len(selected)
+        assert all(activations is snapshots[0] for activations in projection_inputs)
+    with np.load(target, allow_pickle=False) as archive:
+        assert archive.files == [
+            "names",
+            *(f"output_{i}" for i in range(len(selected))),
+        ]
+        assert archive["names"].tolist() == list(selected)
+        for index, result in enumerate(expected):
+            np.testing.assert_array_equal(archive[f"output_{index}"], result)
+
+
+def test_run_many_streamed_failure_discards_an_already_written_projection(
+    tmp_path, monkeypatch, capsys
+):
+    weights = torch.arange(16.0).reshape(2, 8)
+    bundle, values, target = (
+        tmp_path / name for name in ("model.quik", "inputs.npy", "outputs.npz")
+    )
+    save_bundle(
+        bundle,
+        {
+            "query": PackedProjection.from_weight(weights, group_size=4),
+            "incompatible": PackedProjection.from_weight(weights, group_size=8),
+        },
+    )
+    np.save(values, np.arange(8, dtype=np.float32))
+    np.savez(target, previous=np.array([24.0], dtype=np.float32))
+    previous = target.read_bytes()
+    entries = []
+    open_entry = ZipFile.open
+
+    def track_entry(archive, name, mode="r", *args, **kwargs):
+        entry = open_entry(archive, name, mode, *args, **kwargs)
+        if mode == "w":
+            entries.append(name)
+        return entry
+
+    monkeypatch.setattr(cli, "_MAX_JOINT_OUTPUT_VALUES", 0)
+    monkeypatch.setattr(ZipFile, "open", track_entry)
+    with pytest.raises(SystemExit) as error:
+        main(["run-many", str(bundle), str(values), str(target)])
+    assert error.value.code == 2
+    assert (
+        "Projection 'incompatible': Prepared activation layout does not match"
+        in capsys.readouterr().err
+    )
+    assert entries == ["names.npy", "output_0.npy"]
+    assert target.read_bytes() == previous
+    assert not list(tmp_path.glob(".quik-*"))
 
 
 def test_evaluation_cli_emits_json_and_enforces_requested_tolerance(tmp_path):
