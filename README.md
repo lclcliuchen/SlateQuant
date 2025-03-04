@@ -407,6 +407,21 @@ key_output = key(prepared)
 value_output = value(prepared)
 ```
 
+For several compatible CPU projections, `run_projections` also shares each
+group's quantization or A4 decode before running the individual products.
+It accepts either raw values or a prepared snapshot and returns outputs in
+mapping order.
+
+```python
+from quik import run_projections
+
+outputs = run_projections({"query": query, "key": key, "value": value}, values)
+```
+
+`quik run-many` uses the joint CPU path for bounded output sizes and streams
+one projection at a time for larger outputs or CUDA. It writes the same named
+NumPy entries in either path.
+
 `prepared.code_bytes` counts quantized codes, and `prepared.payload_bytes`
 also includes activation metadata and retained residual inputs.
 
@@ -415,6 +430,36 @@ quik run-many attention.quik activations.npy outputs.npz --name query --name key
 ```
 
 The NumPy archive contains the array `names` and one array per projection named `output_0`, `output_1`, and so on in the selected order. Omit `--name` to use the bundle's projection order. A mismatched layout leaves any prior output file intact.
+
+## Calibrate with channel smoothing
+
+Fit positive channel factors that reparameterize a projection as `W * scale`
+and `input / scale`. `calibrate_smoothed_projection` tries candidate `alpha`
+values and an identity candidate on the same selection inputs. Use distinct
+fit, selection, and held-out batches so each measurement has a defined role.
+
+```python
+from quik import (
+    LayerCalibrationOptions,
+    calibrate_smoothed_projection,
+    evaluate_smoothed_projection,
+    save_smoothed_projection,
+)
+
+result = calibrate_smoothed_projection(
+    weight, fit_inputs, selection_inputs,
+    options=LayerCalibrationOptions(bits=4, activation_bits=8),
+)
+save_smoothed_projection("smoothed.quik", result.projection)
+report = evaluate_smoothed_projection(
+    result.projection, weight, held_out_inputs, workload="held-out"
+)
+```
+
+`load_smoothed_projection` restores the validated factors and the embedded
+packed projection. The resulting `nn.Module` scales its input before the
+normal packed forward pass. Use the held-out report to check whether smoothing
+helps the intended workload and how it behaves on shifted inputs.
 
 ## Evaluate on held-out inputs
 

@@ -1,5 +1,6 @@
 """Group quantization and packed CPU and CUDA projections."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from numbers import Integral, Real
 
@@ -20,6 +21,7 @@ from ._packing import (
 from .prepared import PreparedActivations, _ActivationLayout
 
 _CPU = torch.device("cpu")
+_CPU_ACTIVATION_TILE_ELEMENTS = 1 << 18
 _SPARSE_TILE_ELEMENTS = 1 << 18
 
 
@@ -225,6 +227,77 @@ def _packed_activation_groups(rows, geometry, included):
     if geometry.activation_bits == 4:
         codes = pack_codes(codes, 4)
     return codes, scales, zeros, offsets
+
+
+def _cpu_activation_groups(geometry, rows, included, prepared_groups, *, batch_raw):
+    grouped = (
+        _grouped_activation_codes(rows, geometry, included)
+        if batch_raw
+        else prepared_groups
+    )
+    if grouped is None:
+        for group in range(geometry.groups):
+            span = geometry.span(group)
+            group_mask = included[span] if included is not None else None
+            yield _activation_parameters(rows[:, span], geometry, group_mask)
+        return
+
+    codes, scales, zeros, offsets = grouped
+    decode_a4 = prepared_groups is not None and geometry.activation_bits == 4
+    for group in range(geometry.groups):
+        span = geometry.span(group)
+        width = span.stop - span.start
+        activation = codes[:, group]
+        if decode_a4:
+            activation = signed_codes(activation, 4)
+        yield (
+            activation[:, :width],
+            scales[:, group, None],
+            zeros[:, group, None] if zeros is not None else None,
+            offsets[:, group, None] if offsets is not None else None,
+        )
+
+
+def _cpu_group_products(projections, rows, included, prepared_groups):
+    geometry = projections[0].shape
+    row_count = (
+        rows.shape[0] if prepared_groups is None else prepared_groups[0].shape[0]
+    )
+    outputs = [
+        torch.zeros((row_count, layer.shape.outputs), dtype=torch.float64, device=_CPU)
+        for layer in projections
+    ]
+    if not row_count:
+        return outputs
+
+    has_dense = any(layer.masks is None for layer in projections)
+    has_sparse = any(layer.masks is not None for layer in projections)
+    pairs = tuple(zip(projections, outputs, strict=True))
+    batch_raw = (
+        prepared_groups is None
+        and len(projections) > 1
+        and geometry.groups > 1
+        and row_count * geometry.groups * geometry.stored_width
+        <= _CPU_ACTIVATION_TILE_ELEMENTS
+    )
+    groups = _cpu_activation_groups(
+        geometry, rows, included, prepared_groups, batch_raw=batch_raw
+    )
+    for group, (codes, scales, zeros, offsets) in enumerate(groups):
+        dense = codes.to(torch.int32) if has_dense else None
+        sparse = codes
+        if has_sparse and codes.shape[1] < 4 * geometry.blocks:
+            sparse = F.pad(codes, (0, 4 * geometry.blocks - codes.shape[1]))
+        for layer, output in pairs:
+            if layer.masks is None:
+                layer._accumulate_dense_group(
+                    output, dense, scales, zeros, offsets, group
+                )
+            else:
+                layer._accumulate_sparse_group(
+                    output, sparse, scales, zeros, offsets, group
+                )
+    return outputs
 
 
 def _matching_input_rows(weight, inputs, label):
@@ -551,75 +624,24 @@ class PackedProjection(nn.Module):
             weight[:, self.residual_columns] = self.residual_weight
         return weight
 
-    def _cpu_group_products(self, rows, included, prepared_groups):
-        geometry = self.shape
-        row_count = (
-            rows.shape[0] if prepared_groups is None else prepared_groups[0].shape[0]
+    def _accumulate_dense_group(
+        self, output, activations, activation_scales, zero_points, minimums, group
+    ):
+        weights = self._integer_weights(group, activations.shape[1]).to(torch.int32)
+        dot = activations @ weights.T
+        sums = (
+            weights.sum(dim=-1, dtype=torch.int64) if zero_points is not None else None
         )
-        output = torch.zeros(
-            (row_count, geometry.outputs), dtype=torch.float64, device=self.codes.device
+        output.add_(
+            _rescale_products(
+                dot,
+                activation_scales,
+                self.scales[:, group],
+                zero_points,
+                sums,
+                minimums,
+            )
         )
-        if not row_count:
-            return output
-        for group in range(geometry.groups):
-            span = geometry.span(group)
-            width = span.stop - span.start
-            if prepared_groups is None:
-                group_input = rows[:, span]
-                group_included = included[span] if included is not None else None
-                if self.masks is not None:
-                    padding = (0, 4 * geometry.blocks - width)
-                    group_input = F.pad(group_input, padding)
-                    if group_included is not None:
-                        group_included = F.pad(group_included, padding)
-                activation_codes, activation_scales, zero_points, minimums = (
-                    _activation_parameters(group_input, geometry, group_included)
-                )
-            else:
-                codes, scales, zeros, offsets = prepared_groups
-                activation_codes = codes[:, group]
-                if geometry.activation_bits == 4:
-                    activation_codes = signed_codes(activation_codes, 4)[
-                        :, : geometry.stored_width
-                    ]
-                activation_scales = scales[:, group, None]
-                zero_points = zeros[:, group, None] if zeros is not None else None
-                minimums = offsets[:, group, None] if offsets is not None else None
-                if self.masks is None:
-                    activation_codes = activation_codes[:, :width]
-                elif geometry.stored_width < 4 * geometry.blocks:
-                    activation_codes = F.pad(
-                        activation_codes,
-                        (0, 4 * geometry.blocks - geometry.stored_width),
-                    )
-            if self.masks is not None:
-                self._accumulate_sparse_group(
-                    output,
-                    activation_codes,
-                    activation_scales,
-                    zero_points,
-                    minimums,
-                    group,
-                )
-                continue
-            weights = self._integer_weights(group, width).to(torch.int32)
-            dot = activation_codes.to(torch.int32) @ weights.T
-            sums = (
-                weights.sum(dim=-1, dtype=torch.int64)
-                if zero_points is not None
-                else None
-            )
-            output.add_(
-                _rescale_products(
-                    dot,
-                    activation_scales,
-                    self.scales[:, group],
-                    zero_points,
-                    sums,
-                    minimums,
-                )
-            )
-        return output
 
     def _accumulate_sparse_group(
         self, output, activations, activation_scales, zero_points, minimums, group
@@ -660,6 +682,14 @@ class PackedProjection(nn.Module):
                         offsets,
                     )
                 )
+
+    def _finish_output(self, output, input_shape, residual_fp64, *, fused=False):
+        if not fused:
+            if residual_fp64 is not None:
+                output.add_(F.linear(residual_fp64, self.residual_weight.double()))
+            if self.bias is not None:
+                output.add_(self.bias)
+        return output.float().reshape(*input_shape[:-1], self.shape.outputs)
 
     def _execution_device(self, *, validate_cpu=False):
         device = self.codes.device
@@ -798,11 +828,79 @@ class PackedProjection(nn.Module):
                 bias=self.bias if fused else None,
             )
         else:
-            output = self._cpu_group_products(rows, included, prepared_groups)
-        if residual_input is not None and not fused_residual:
-            output.add_(
-                F.linear(residual_input.double(), self.residual_weight.double())
-            )
-        if self.bias is not None and not fused:
-            output.add_(self.bias)
-        return output.float().reshape(*input_shape[:-1], geometry.outputs)
+            (output,) = _cpu_group_products((self,), rows, included, prepared_groups)
+        residual_fp64 = (
+            residual_input.double()
+            if residual_input is not None and not fused
+            else None
+        )
+        return self._finish_output(output, input_shape, residual_fp64, fused=fused)
+
+
+@torch.no_grad()
+def run_projections(projections, activations, *, fuse_cuda_epilogue=False):
+    """Run a named mapping of compatible packed projections on one input.
+
+    Results follow the input mapping's order. CPU execution shares activation
+    groups, quantizing small raw inputs together and streaming large inputs.
+    CUDA shares one prepared input between the existing individual launches.
+    """
+    if not isinstance(projections, Mapping) or not projections:
+        raise ValueError(
+            "Expected a nonempty mapping of named PackedProjection operators"
+        )
+    if not isinstance(fuse_cuda_epilogue, bool):
+        raise TypeError("fuse_cuda_epilogue must be a boolean")
+
+    entries = tuple(projections.items())
+    prepared = isinstance(activations, PreparedActivations)
+    layout = activations._layout if prepared else None
+    for name, layer in entries:
+        if not isinstance(name, str) or not name:
+            raise ValueError("Projection names must be nonempty strings")
+        if not isinstance(layer, PackedProjection):
+            raise TypeError(f"Projection {name!r} must be a PackedProjection")
+        try:
+            device = layer._execution_device(validate_cpu=True)
+            if layout is not None and device != layout.device:
+                raise ValueError(
+                    "Prepared activations must be on the projection device"
+                )
+            layer_layout = layer._prepared_layout(device)
+            if layout is None:
+                layout = layer_layout
+            elif layer_layout != layout:
+                raise ValueError(
+                    "Prepared activation layout does not match this projection"
+                )
+        except ValueError as error:
+            raise ValueError(f"Projection {name!r}: {error}") from error
+
+    first = entries[0][1]
+    if layout.device.type == "cuda":
+        snapshot = activations if prepared else first.prepare_activations(activations)
+        return {
+            name: layer(snapshot, fuse_cuda_epilogue=fuse_cuda_epilogue)
+            for name, layer in entries
+        }
+
+    if prepared:
+        input_shape = activations.shape
+        groups, residual = activations._groups, activations._residual
+        rows, included = None, None
+    else:
+        source, input_shape = first._activation_rows(activations, layout.device)
+        rows, included = first._quantization_inputs(source)
+        groups = None
+        residual = (
+            source.index_select(1, first.residual_columns)
+            if layout.residual_columns
+            else None
+        )
+    residual_fp64 = residual.double() if residual is not None else None
+    layers = tuple(layer for _, layer in entries)
+    outputs = _cpu_group_products(layers, rows, included, groups)
+    return {
+        name: layer._finish_output(output, input_shape, residual_fp64)
+        for (name, layer), output in zip(entries, outputs, strict=True)
+    }

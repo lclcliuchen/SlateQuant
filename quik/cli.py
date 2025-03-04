@@ -2,6 +2,7 @@
 
 import argparse
 import json
+from math import prod
 from pathlib import Path
 from zipfile import BadZipFile, ZipFile
 
@@ -13,7 +14,10 @@ from ._cuda import require_cuda_device
 from .archive import atomic_output, load_bundle, save_bundle
 from .calibration import calibrate_projection
 from .evaluation import evaluate_projection
-from .projection import PackedProjection, rank_residual_columns
+from .projection import PackedProjection, rank_residual_columns, run_projections
+
+# Larger outputs use the existing serial streaming path to bound host workspace.
+_MAX_JOINT_OUTPUT_VALUES = 1 << 20
 
 
 def _array(path):
@@ -106,6 +110,28 @@ def _run(args):
         np.save(stream, output.cpu().numpy(), allow_pickle=False)
 
 
+def _many_outputs(bundle, names, inputs, device, fuse):
+    if device.type == "cpu" and inputs.ndim and len(names) > 1:
+        count = prod(inputs.shape[:-1]) * sum(
+            bundle[name].shape.outputs for name in names
+        )
+        if count <= _MAX_JOINT_OUTPUT_VALUES:
+            selected = {name: bundle[name] for name in names}
+            yield from run_projections(
+                selected, inputs, fuse_cuda_epilogue=fuse
+            ).values()
+            return
+    prepared = bundle[names[0]].to(device).prepare_activations(inputs)
+    for name in names:
+        layer = bundle.pop(name).to(device)
+        try:
+            output = layer(prepared, fuse_cuda_epilogue=fuse).cpu()
+        except ValueError as error:
+            raise ValueError(f"Projection {name!r}: {error}") from error
+        del layer
+        yield output
+
+
 def _run_many(args):
     if args.output.resolve() in {args.bundle.resolve(), args.inputs.resolve()}:
         raise ValueError("Projection output must differ from the bundle and inputs")
@@ -116,21 +142,12 @@ def _run_many(args):
             "Each selected projection must be distinct and present in the bundle"
         )
     device = _execution_device(args.device)
-    prepared = (
-        bundle[names[0]].to(device).prepare_activations(_array(args.inputs).to(device))
-    )
+    inputs = _array(args.inputs).to(device)
     with atomic_output(args.output) as stream, ZipFile(stream, "w") as archive:
         with archive.open("names.npy", "w") as entry:
             np.save(entry, np.asarray(names, dtype=str), allow_pickle=False)
-        for index, name in enumerate(names):
-            layer = bundle.pop(name).to(device)
-            try:
-                values = layer(
-                    prepared, fuse_cuda_epilogue=args.fuse_cuda_epilogue
-                ).cpu()
-            except ValueError as error:
-                raise ValueError(f"Projection {name!r}: {error}") from error
-            del layer
+        outputs = _many_outputs(bundle, names, inputs, device, args.fuse_cuda_epilogue)
+        for index, values in enumerate(outputs):
             with archive.open(f"output_{index}.npy", "w", force_zip64=True) as entry:
                 np.save(entry, values.numpy(), allow_pickle=False)
 

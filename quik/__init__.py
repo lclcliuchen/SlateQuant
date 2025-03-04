@@ -25,7 +25,22 @@ from .model_calibration import (
     evaluate_calibrated_model,
 )
 from .prepared import PreparedActivations
-from .projection import PackedProjection, ProjectionShape, rank_residual_columns
+from .projection import (
+    PackedProjection,
+    ProjectionShape,
+    rank_residual_columns,
+    run_projections,
+)
+from .smoothing import (
+    SmoothedProjection,
+    SmoothingCalibrationResult,
+    SmoothingTrial,
+    calibrate_smoothed_projection,
+    evaluate_smoothed_projection,
+    load_smoothed_projection,
+    save_smoothed_projection,
+    smoothing_factors,
+)
 
 __version__ = "2.0.0"
 __all__ = [
@@ -43,16 +58,25 @@ __all__ = [
     "PreparedActivations",
     "ProjectionBindingPlan",
     "ProjectionShape",
+    "SmoothedProjection",
+    "SmoothingCalibrationResult",
+    "SmoothingTrial",
     "calibrate_model",
     "calibrate_projection",
+    "calibrate_smoothed_projection",
     "evaluate_calibrated_causal_lm",
     "evaluate_calibrated_model",
     "evaluate_causal_lm",
     "evaluate_projection",
+    "evaluate_smoothed_projection",
     "iter_causal_windows",
     "load_bundle",
+    "load_smoothed_projection",
     "plan_precision_budget",
     "plan_projection_bindings",
     "rank_residual_columns",
+    "run_projections",
     "save_bundle",
+    "save_smoothed_projection",
+    "smoothing_factors",
 ]
