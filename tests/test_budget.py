@@ -320,3 +320,80 @@ def test_stream_snapshots_recycled_batches_and_rejects_non_cpu_values():
     assert first["features"].data_ptr() != reusable.data_ptr()
     with pytest.raises(ValueError, match="ranking batch 1 must use CPU tensors"):
         _bounded_batches([{"nested": [torch.ones(1, device="meta")]}], 1, "ranking")
+
+
+def test_sparse_budget_counts_masks_scales_codes_and_bias():
+    random = torch.Generator().manual_seed(928)
+    model = nn.Sequential(nn.Linear(8, 4))
+    fit, rank, held = ([torch.randn(6, 8, generator=random)] for _ in range(3))
+    options = LayerCalibrationOptions(bits=4, group_size=8, sparsity="2:4")
+    result = plan_precision_budget(
+        model,
+        {"0": {"2:4": options}},
+        fit,
+        rank,
+        max_model_bytes=44,
+        workload="sparse accounting",
+        held_out_batches=held,
+    )
+    assert result.status == "selected"
+    assert result.measured_model_bytes == result.minimum_model_bytes == 44
+    assert result.model is not None
+    assert _tensor_bytes(result.model) == 44
+    assert result.held_out_report["output_values"] == 24
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message", "expected"),
+    [
+        ({"max_model_bytes": -1}, "budget must be nonnegative", ValueError),
+        ({"max_held_out_mse": 0.1}, "gate requires held-out inputs", ValueError),
+        ({"output": "output"}, "adapters must be callable", TypeError),
+        ({"seed": -1}, "seed must be nonnegative", ValueError),
+    ],
+)
+def test_budget_configuration_errors_precede_calibration(overrides, message, expected):
+    model = nn.Sequential(nn.Linear(8, 4))
+
+    def never_read():
+        raise AssertionError("invalid configurations must not consume input batches")
+        yield
+
+    arguments = {"max_model_bytes": 100, "workload": "validation", **overrides}
+    with pytest.raises(expected, match=message):
+        plan_precision_budget(
+            model, {"0": {"dense": None}}, never_read(), never_read(), **arguments
+        )
+
+
+class SharedStatelessModule(nn.Identity):
+    def __deepcopy__(self, memo):
+        return self
+
+
+class SharedParameterStorage(nn.Sequential):
+    def __deepcopy__(self, memo):
+        layer = nn.Linear(8, 4)
+        layer.weight = nn.Parameter(self[0].weight.detach())
+        return nn.Sequential(layer)
+
+
+@pytest.mark.parametrize(
+    ("model", "resource"),
+    [
+        (nn.Sequential(nn.Linear(8, 4), SharedStatelessModule()), "registered modules"),
+        (SharedParameterStorage(nn.Linear(8, 4)), "tensor storage"),
+    ],
+)
+def test_budget_rejects_shared_state_between_original_and_its_copy(model, resource):
+    was_training = tuple(module.training for module in model.modules())
+    with pytest.raises(ValueError, match=f"must isolate {resource}"):
+        plan_precision_budget(
+            model,
+            {"0": {"dense": None}},
+            [],
+            [],
+            max_model_bytes=1024,
+            workload="copy isolation",
+        )
+    assert tuple(module.training for module in model.modules()) == was_training
