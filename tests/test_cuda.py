@@ -228,8 +228,11 @@ def test_cuda_dispatch_validates_packed_activation_payload(options, dtype, messa
         (3, 35, 65, "symmetric", True, "quik_grouped_projection"),
         (5, 31, 65, "symmetric", True, "quik_grouped_projection"),
         (5, 35, 31, "symmetric", True, "quik_grouped_projection"),
-        (5, 35, 65, "sparse", True, "quik_sparse_24_projection"),
-        (5, 35, 65, "fused", True, "quik_fused_grouped_projection"),
+        (5, 35, 65, "sparse", True, "quik_tiled_sparse_projection"),
+        (5, 35, 65, "fused", True, "quik_tiled_dense_fused_projection"),
+        (5, 35, 65, "sparse-fused", True, "quik_tiled_sparse_fused_projection"),
+        (5, 35, 65, "sparse", False, "quik_sparse_24_projection"),
+        (5, 31, 65, "sparse-fused", True, "quik_fused_grouped_projection"),
         (5, 35, 65, "symmetric", False, "quik_grouped_projection"),
     ],
 )
@@ -258,13 +261,21 @@ def test_tiled_cuda_dispatch_preserves_packed_abi_and_fallback(
     monkeypatch.setattr(cuda_backend, "_cuda_kernel", kernel)
     monkeypatch.setattr(torch.cuda, "current_stream", lambda _: stream)
     monkeypatch.setattr(torch.Tensor, "record_stream", lambda self, value: None)
-    packed_width = (width + 1) // 2
-    codes = torch.zeros(rows, 2, packed_width, dtype=torch.uint8)
+    sparse = kind in ("sparse", "sparse-fused")
+    fused = kind in ("fused", "sparse-fused")
+    uses_minimum = kind in ("min-offset", "sparse-fused")
+    activation_bytes = (width + 1) // 2
+    packed_width = (width + 3) // 4 if sparse else activation_bytes
+    codes = torch.zeros(rows, 2, activation_bytes, dtype=torch.uint8)
     weights = torch.zeros(outputs, 2, packed_width, dtype=torch.uint8)
-    offsets = (
-        torch.full((rows, 2), -8, dtype=torch.int32) if kind == "min-offset" else None
+    offsets = torch.full((rows, 2), -8, dtype=torch.int32) if uses_minimum else None
+    minimums = torch.full((rows, 2), 1.25) if uses_minimum else None
+    masks = (
+        torch.zeros(outputs, 2, (width + 7) // 8, dtype=torch.uint8) if sparse else None
     )
-    minimums = torch.full((rows, 2), 1.25) if kind == "min-offset" else None
+    bias = torch.zeros(outputs) if fused else None
+    residual_source = torch.ones(rows, 1) if kind == "sparse-fused" else None
+    residual_weight = torch.ones(outputs, 1) if residual_source is not None else None
     result = cuda_backend.grouped_projection(
         codes,
         torch.ones(rows, 2),
@@ -275,25 +286,32 @@ def test_tiled_cuda_dispatch_preserves_packed_abi_and_fallback(
         activation_width=width,
         zero_points=offsets,
         minimums=minimums,
-        masks=torch.zeros(outputs, 2, (width + 7) // 8, dtype=torch.uint8)
-        if kind == "sparse"
-        else None,
-        bias=torch.zeros(outputs) if kind == "fused" else None,
+        masks=masks,
+        residual_source=residual_source,
+        residual_weight=residual_weight,
+        bias=bias,
         tiled=requested,
     )
     assert result.shape == (rows, outputs)
-    assert result.dtype == (torch.float32 if kind == "fused" else torch.float64)
+    assert result.dtype == (torch.float32 if fused else torch.float64)
     ((name, grid, block, args),) = launches
     assert name == selected and block == (128,)
-    if selected == "quik_tiled_dense_projection":
+    if selected.startswith("quik_tiled_"):
         assert grid == (4,)
         assert args[0].data.ptr == codes.data_ptr()
-        for pointer, tensor in zip(args[5:7], (offsets, minimums), strict=True):
+        metadata = (
+            (masks, offsets, minimums) if sparse or fused else (offsets, minimums)
+        )
+        dimensions = (rows, outputs, 2, width, packed_width, 4, 4)
+        if fused:
+            metadata += (residual_source, None, residual_weight, bias)
+            dimensions += (1, 1, 1) if residual_source is not None else (0, 0, 0)
+        for pointer, tensor in zip(args[5 : 5 + len(metadata)], metadata, strict=True):
             if tensor is None:
                 assert isinstance(pointer, np.uint64) and pointer == 0
             else:
                 assert pointer.data.ptr == tensor.data_ptr()
-        assert args[7:] == (rows, outputs, 2, width, packed_width, 4, 4)
+        assert args[5 + len(metadata) :] == dimensions
 
 
 def test_tiled_grid_covers_partial_tiles_and_caps_large_grid():
@@ -380,11 +398,71 @@ def test_cuda_tiled_projection_matches_odd_width_warp_and_cpu(
     actual = layer(inputs, cuda_tiled=True)
     prepared = layer.prepare_activations(inputs)
     reused = layer(prepared, cuda_tiled=True)
+    baseline_fused = layer(inputs, fuse_cuda_epilogue=True)
+    tiled_fused = layer(prepared, cuda_tiled=True, fuse_cuda_epilogue=True)
     assert names[0] != "quik_tiled_dense_projection"
-    assert names[1:] == ["quik_tiled_dense_projection"] * 2
+    assert names[1:] == [
+        "quik_tiled_dense_projection",
+        "quik_tiled_dense_projection",
+        "quik_fused_grouped_projection",
+        "quik_tiled_dense_fused_projection",
+    ]
     torch.testing.assert_close(actual, baseline, rtol=0, atol=0)
     torch.testing.assert_close(reused, baseline, rtol=0, atol=0)
+    torch.testing.assert_close(tiled_fused, baseline_fused, rtol=0, atol=0)
     torch.testing.assert_close(actual.cpu(), expected, rtol=2e-5, atol=2e-5)
+
+
+@pytest.mark.cuda
+@pytest.mark.parametrize(
+    ("mode", "activation_bits", "weight_bits", "precision"),
+    [
+        ("affine", 4, 8, None),
+        ("symmetric", 8, 4, None),
+        ("min-offset", 4, 4, "bfloat16"),
+    ],
+)
+def test_cuda_tiled_sparse_fusion_matches_odd_block_warp_paths(
+    cuda_device, monkeypatch, mode, activation_bits, weight_bits, precision
+):
+    generator = torch.Generator().manual_seed(217)
+    weight = torch.randn(35, 67, generator=generator)
+    inputs = torch.randn(2, 3, 134, generator=generator)[..., ::2] + 7.0
+    inputs[0, 0].neg_()
+    layer = PackedProjection.from_weight(
+        weight,
+        bits=weight_bits,
+        group_size=36,
+        sparsity="2:4",
+        activation_bits=activation_bits,
+        activation_mode=mode,
+        activation_dtype=precision,
+        residual_columns=(0, 16, 33, 66),
+        bias=torch.randn(35, generator=generator),
+    ).to(cuda_device)
+    inputs = inputs.to(cuda_device)
+    prepared = layer.prepare_activations(inputs)
+    names = []
+    load_kernel = cuda_backend._cuda_kernel
+
+    def record(name):
+        names.append(name)
+        return load_kernel(name)
+
+    monkeypatch.setattr(cuda_backend, "_cuda_kernel", record)
+    plain = layer(inputs)
+    fused = layer(inputs, fuse_cuda_epilogue=True)
+    tiled = layer(inputs, cuda_tiled=True)
+    tiled_indexed = layer(inputs, cuda_tiled=True, fuse_cuda_epilogue=True)
+    tiled_gathered = layer(prepared, cuda_tiled=True, fuse_cuda_epilogue=True)
+    assert names[-3:] == [
+        "quik_tiled_sparse_projection",
+        "quik_tiled_sparse_fused_projection",
+        "quik_tiled_sparse_fused_projection",
+    ]
+    torch.testing.assert_close(tiled, plain, rtol=0, atol=0)
+    torch.testing.assert_close(tiled_indexed, fused, rtol=0, atol=0)
+    torch.testing.assert_close(tiled_gathered, fused, rtol=0, atol=0)
 
 
 @pytest.mark.cuda

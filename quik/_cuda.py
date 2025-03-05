@@ -21,6 +21,12 @@ _KERNEL_NAMES = {
     (False, "min-offset"): "quik_min_offset_grouped_projection",
     (True, "min-offset"): "quik_min_offset_sparse_24_projection",
 }
+_TILED_KERNEL_NAMES = {
+    (False, False): "quik_tiled_dense_projection",
+    (True, False): "quik_tiled_sparse_projection",
+    (False, True): "quik_tiled_dense_fused_projection",
+    (True, True): "quik_tiled_sparse_fused_projection",
+}
 
 
 def require_cuda_device(device):
@@ -39,7 +45,7 @@ def require_cuda_device(device):
     return index
 
 
-@lru_cache(maxsize=8)
+@lru_cache(maxsize=11)
 def _cuda_kernel(name):
     try:
         import cupy
@@ -109,14 +115,12 @@ def grouped_projection(
         mode = "min-offset"
     use_tiles = (
         tiled
-        and not fused
-        and masks is None
         and rows >= _TILE_ROWS
         and outputs >= _TILE_COLUMNS
         and activation_width >= _TILE_MIN_WIDTH
     )
     if use_tiles:
-        name = "quik_tiled_dense_projection"
+        name = _TILED_KERNEL_NAMES[masks is not None, fused]
         blocks = _tiled_blocks(rows, outputs)
     else:
         name = (
@@ -164,7 +168,7 @@ def grouped_projection(
             np.int32(residual_count),
         )
     elif use_tiles:
-        arrays += (zero_points, minimums)
+        arrays += packed_metadata if masks is not None else (zero_points, minimums)
     else:
         arrays += tuple(tensor for tensor in packed_metadata if tensor is not None)
     with (

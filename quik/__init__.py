@@ -15,6 +15,7 @@ from .causal import (
     evaluate_causal_lm,
     iter_causal_windows,
 )
+from .checkpoint import load_model_checkpoint, save_model_checkpoint
 from .evaluation import evaluate_projection
 from .model import LinearBinding, ProjectionBindingPlan, plan_projection_bindings
 from .model_calibration import (
@@ -81,12 +82,14 @@ __all__ = [
     "evaluate_smoothed_projection",
     "iter_causal_windows",
     "load_bundle",
+    "load_model_checkpoint",
     "load_smoothed_projection",
     "plan_precision_budget",
     "plan_projection_bindings",
     "rank_residual_columns",
     "run_projections",
     "save_bundle",
+    "save_model_checkpoint",
     "save_smoothed_projection",
     "smoothing_factors",
 ]

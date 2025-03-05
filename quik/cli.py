@@ -302,7 +302,7 @@ def main(argv=None):
         command.add_argument(
             "--cuda-tiled",
             action="store_true",
-            help="Use the shared-memory CUDA kernel for eligible dense projections.",
+            help="Use shared-memory CUDA kernels for eligible packed projections.",
         )
 
     inspect = commands.add_parser(

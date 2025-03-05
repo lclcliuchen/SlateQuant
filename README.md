@@ -37,18 +37,19 @@ and caches the result. The CLI defaults to CPU and writes the same NumPy
 output format on either device.
 [CUDA integer intrinsics](https://docs.nvidia.com/cuda/cuda-math-api/cuda_math_api/group__CUDA__MATH__INTRINSIC__INT.html)
 
-### Tile dense CUDA batches
+### Tile CUDA batches
 
 ```sh
 quik run attention.quik activations.npy query.npy --name query --device cuda --cuda-tiled
 ```
 
-The opt-in tiled kernel shares packed activation and weight decoding inside a
-block of up to four input rows and 32 output channels. It supports dense W4/W8
-and A4/A8 projections with at least four rows, 32 outputs, and a logical group
-width of at least 32. Smaller batches, structured sparsity, and requested fused
-epilogues use the existing CUDA route. Use `cuda_tiled=True` when calling a
-`PackedProjection` or `run_projections` from Python.
+The opt-in tiled kernels share packed activation and weight decoding inside a
+block of up to four input rows and 32 output channels. They support dense and
+2:4 W4/W8 and A4/A8 projections with at least four rows, 32 outputs, and a
+logical group width of at least 32. The 2:4 kernel uses the packed masks to
+select four activation bytes for each integer dot across two sparse blocks.
+Smaller shapes use the existing CUDA route. Use `cuda_tiled=True` when
+calling a `PackedProjection` or `run_projections` from Python.
 
 ### Fused CUDA residual and bias
 
@@ -62,6 +63,8 @@ output = projection(activations, fuse_cuda_epilogue=True)
 With up to 128 residual columns or a bias-only epilogue, the grouped
 kernel reads residual features from the source rows, reduces their
 products in float64, adds the bias, and writes the final float32 output.
+It can be combined with `--cuda-tiled`. Each tile hands its integer result
+to the same warp-level residual reduction before writing the output.
 This removes the separate residual matrix multiplication and output
 conversion. Dense and 2:4 layouts work with all three activation modes.
 The CPU, wider residual sets, and layers with neither residuals nor bias
@@ -343,6 +346,33 @@ is also registered by a distinct module.
 The plan copies the packed tensors and checks that the targets and aliases
 still match before replacing anything. Configure the model before starting
 concurrent inference.
+
+### Save and restore a packed model
+
+Use a model checkpoint to save the bound projections together with the
+remaining registered parameters and buffers. Construct the same dense
+architecture, including its configuration and weight ties, before loading.
+
+```python
+from quik.checkpoint import load_model_checkpoint, save_model_checkpoint
+
+save_model_checkpoint("model.qmc", model)
+restored = load_model_checkpoint("model.qmc", build_same_dense_model())
+```
+
+Loading returns an isolated CPU model in evaluation mode. It verifies the
+registered module hierarchy, alias groups, tensor dtypes and shapes, packed
+projection invariants, exact byte count, and payload checksum. Tied tensor
+objects and shared projection paths keep their identities within the restored
+model. The caller's template is untouched on success and failure.
+
+The checkpoint stores a bounded JSON manifest, little-endian tensor bytes,
+and a SHA-256 checksum. Payloads stream in 1 MiB chunks with a configurable
+`max_tensor_bytes` limit. The template supplies architecture code, configuration,
+and any unregistered state. Registered tensors must be contiguous CPU tensors
+with a supported Boolean, integer, or floating-point dtype. Distinct views
+sharing storage require separate tensors before export. Use `save_bundle`
+and `load_bundle` for projection-only files.
 
 ## Calibrate a model in one pass
 
