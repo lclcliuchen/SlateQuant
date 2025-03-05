@@ -220,6 +220,88 @@ def test_cuda_dispatch_validates_packed_activation_payload(options, dtype, messa
         cuda_backend.grouped_projection(codes, scales, codes, scales, 4, **options)
 
 
+@pytest.mark.parametrize(
+    ("rows", "outputs", "width", "kind", "requested", "selected"),
+    [
+        (5, 35, 65, "symmetric", True, "quik_tiled_dense_projection"),
+        (5, 35, 65, "min-offset", True, "quik_tiled_dense_projection"),
+        (3, 35, 65, "symmetric", True, "quik_grouped_projection"),
+        (5, 31, 65, "symmetric", True, "quik_grouped_projection"),
+        (5, 35, 31, "symmetric", True, "quik_grouped_projection"),
+        (5, 35, 65, "sparse", True, "quik_sparse_24_projection"),
+        (5, 35, 65, "fused", True, "quik_fused_grouped_projection"),
+        (5, 35, 65, "symmetric", False, "quik_grouped_projection"),
+    ],
+)
+def test_tiled_cuda_dispatch_preserves_packed_abi_and_fallback(
+    monkeypatch, rows, outputs, width, kind, requested, selected
+):
+    launches = []
+    stream = SimpleNamespace(cuda_stream=17)
+    cupy = SimpleNamespace(
+        cuda=SimpleNamespace(
+            Device=lambda index: nullcontext(),
+            ExternalStream=lambda pointer, device_id: nullcontext(),
+        ),
+        from_dlpack=lambda tensor: SimpleNamespace(
+            data=SimpleNamespace(ptr=tensor.data_ptr())
+        ),
+    )
+
+    def kernel(name):
+        def launch(grid, block, args):
+            launches.append((name, grid, block, args))
+
+        return cupy, launch
+
+    monkeypatch.setattr(cuda_backend, "require_cuda_device", lambda _: 0)
+    monkeypatch.setattr(cuda_backend, "_cuda_kernel", kernel)
+    monkeypatch.setattr(torch.cuda, "current_stream", lambda _: stream)
+    monkeypatch.setattr(torch.Tensor, "record_stream", lambda self, value: None)
+    packed_width = (width + 1) // 2
+    codes = torch.zeros(rows, 2, packed_width, dtype=torch.uint8)
+    weights = torch.zeros(outputs, 2, packed_width, dtype=torch.uint8)
+    offsets = (
+        torch.full((rows, 2), -8, dtype=torch.int32) if kind == "min-offset" else None
+    )
+    minimums = torch.full((rows, 2), 1.25) if kind == "min-offset" else None
+    result = cuda_backend.grouped_projection(
+        codes,
+        torch.ones(rows, 2),
+        weights,
+        torch.ones(outputs, 2),
+        4,
+        activation_bits=4,
+        activation_width=width,
+        zero_points=offsets,
+        minimums=minimums,
+        masks=torch.zeros(outputs, 2, (width + 7) // 8, dtype=torch.uint8)
+        if kind == "sparse"
+        else None,
+        bias=torch.zeros(outputs) if kind == "fused" else None,
+        tiled=requested,
+    )
+    assert result.shape == (rows, outputs)
+    assert result.dtype == (torch.float32 if kind == "fused" else torch.float64)
+    ((name, grid, block, args),) = launches
+    assert name == selected and block == (128,)
+    if selected == "quik_tiled_dense_projection":
+        assert grid == (4,)
+        assert args[0].data.ptr == codes.data_ptr()
+        for pointer, tensor in zip(args[5:7], (offsets, minimums), strict=True):
+            if tensor is None:
+                assert isinstance(pointer, np.uint64) and pointer == 0
+            else:
+                assert pointer.data.ptr == tensor.data_ptr()
+        assert args[7:] == (rows, outputs, 2, width, packed_width, 4, 4)
+
+
+def test_tiled_grid_covers_partial_tiles_and_caps_large_grid():
+    assert cuda_backend._tiled_blocks(4, 32) == 1
+    assert cuda_backend._tiled_blocks(5, 33) == 4
+    assert cuda_backend._tiled_blocks(65_537, 4097) == 65_535
+
+
 def test_fused_epilogue_request_on_cpu_uses_the_existing_projection():
     layer = PackedProjection.from_weight(
         torch.tensor([[7.0, -6.0, 4.0, 2.0]]),
@@ -233,6 +315,11 @@ def test_fused_epilogue_request_on_cpu_uses_the_existing_projection():
     )
     with pytest.raises(TypeError, match="must be a boolean"):
         layer(rows, fuse_cuda_epilogue="true")
+    torch.testing.assert_close(
+        layer(rows, cuda_tiled=True), layer(rows), rtol=0, atol=0
+    )
+    with pytest.raises(TypeError, match="cuda_tiled must be a boolean"):
+        layer(rows, cuda_tiled="true")
 
 
 @pytest.fixture(scope="module")
@@ -249,6 +336,55 @@ def cuda_device():
             pytest.fail(reason, pytrace=False)
         pytest.skip(reason)
     return torch.device("cuda:0")
+
+
+@pytest.mark.cuda
+@pytest.mark.parametrize(
+    ("mode", "activation_bits", "weight_bits", "precision"),
+    [
+        ("symmetric", 4, 8, None),
+        ("affine", 8, 4, None),
+        ("min-offset", 4, 4, "bfloat16"),
+        ("min-offset", 8, 8, "float16"),
+    ],
+)
+def test_cuda_tiled_projection_matches_odd_width_warp_and_cpu(
+    cuda_device, monkeypatch, mode, activation_bits, weight_bits, precision
+):
+    generator = torch.Generator().manual_seed(9281)
+    weight = torch.randn(35, 129, generator=generator)
+    inputs = torch.randn(2, 3, 258, generator=generator)[..., ::2] + 4.0
+    inputs[0, 0].neg_()
+    layer = PackedProjection.from_weight(
+        weight,
+        bits=weight_bits,
+        group_size=65,
+        activation_bits=activation_bits,
+        activation_mode=mode,
+        activation_dtype=precision,
+        residual_columns=(3, 128),
+        bias=torch.randn(35, generator=generator),
+    )
+    expected = layer(inputs)
+    names = []
+    load_kernel = cuda_backend._cuda_kernel
+
+    def record(name):
+        names.append(name)
+        return load_kernel(name)
+
+    monkeypatch.setattr(cuda_backend, "_cuda_kernel", record)
+    layer.to(cuda_device)
+    inputs = inputs.to(cuda_device)
+    baseline = layer(inputs)
+    actual = layer(inputs, cuda_tiled=True)
+    prepared = layer.prepare_activations(inputs)
+    reused = layer(prepared, cuda_tiled=True)
+    assert names[0] != "quik_tiled_dense_projection"
+    assert names[1:] == ["quik_tiled_dense_projection"] * 2
+    torch.testing.assert_close(actual, baseline, rtol=0, atol=0)
+    torch.testing.assert_close(reused, baseline, rtol=0, atol=0)
+    torch.testing.assert_close(actual.cpu(), expected, rtol=2e-5, atol=2e-5)
 
 
 @pytest.mark.cuda

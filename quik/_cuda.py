@@ -9,6 +9,9 @@ import torch
 _THREADS = 128
 _WARPS_PER_BLOCK = _THREADS // 32
 _MAX_BLOCKS = 65_535
+_TILE_ROWS = 4
+_TILE_COLUMNS = 32
+_TILE_MIN_WIDTH = 32
 MAX_FUSED_RESIDUALS = 128
 _KERNEL_NAMES = {
     (False, "symmetric"): "quik_grouped_projection",
@@ -36,7 +39,7 @@ def require_cuda_device(device):
     return index
 
 
-@lru_cache(maxsize=7)
+@lru_cache(maxsize=8)
 def _cuda_kernel(name):
     try:
         import cupy
@@ -48,6 +51,12 @@ def _cuda_kernel(name):
 
     source = (files("quik") / "_grouped_projection.cu").read_text(encoding="utf-8")
     return cupy, cupy.RawKernel(source, name, options=("--std=c++14", "--fmad=false"))
+
+
+def _tiled_blocks(rows, outputs):
+    row_tiles = (rows + _TILE_ROWS - 1) // _TILE_ROWS
+    column_tiles = (outputs + _TILE_COLUMNS - 1) // _TILE_COLUMNS
+    return min(_MAX_BLOCKS, row_tiles * column_tiles)
 
 
 def grouped_projection(
@@ -66,6 +75,7 @@ def grouped_projection(
     residual_columns=None,
     residual_weight=None,
     bias=None,
+    tiled=False,
 ):
     """Return FP64 group sums or finished FP32 outputs with a fused epilogue."""
     if minimums is not None and zero_points is None:
@@ -97,15 +107,27 @@ def grouped_projection(
     mode = "symmetric" if zero_points is None else "affine"
     if minimums is not None:
         mode = "min-offset"
-    name = (
-        "quik_fused_grouped_projection"
-        if fused
-        else _KERNEL_NAMES[masks is not None, mode]
+    use_tiles = (
+        tiled
+        and not fused
+        and masks is None
+        and rows >= _TILE_ROWS
+        and outputs >= _TILE_COLUMNS
+        and activation_width >= _TILE_MIN_WIDTH
     )
+    if use_tiles:
+        name = "quik_tiled_dense_projection"
+        blocks = _tiled_blocks(rows, outputs)
+    else:
+        name = (
+            "quik_fused_grouped_projection"
+            if fused
+            else _KERNEL_NAMES[masks is not None, mode]
+        )
+        blocks = min(
+            _MAX_BLOCKS, (rows * outputs + _WARPS_PER_BLOCK - 1) // _WARPS_PER_BLOCK
+        )
     cupy, kernel = _cuda_kernel(name)
-    blocks = min(
-        _MAX_BLOCKS, (rows * outputs + _WARPS_PER_BLOCK - 1) // _WARPS_PER_BLOCK
-    )
     stream = torch.cuda.current_stream(device)
     arrays = (activations, activation_scales, weights, weight_scales, result)
     if masks is not None:
@@ -141,6 +163,8 @@ def grouped_projection(
             np.int64(lane_stride),
             np.int32(residual_count),
         )
+    elif use_tiles:
+        arrays += (zero_points, minimums)
     else:
         arrays += tuple(tensor for tensor in packed_metadata if tensor is not None)
     with (

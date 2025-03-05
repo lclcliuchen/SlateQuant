@@ -102,30 +102,36 @@ def _execution_device(value):
 
 def _run(args):
     device = _execution_device(args.device)
+    options = _inference_options(device, args.fuse_cuda_epilogue, args.cuda_tiled)
     projection = _load_projection(args.bundle, args.name).to(device)
-    output = projection(
-        _array(args.inputs).to(device), fuse_cuda_epilogue=args.fuse_cuda_epilogue
-    )
+    output = projection(_array(args.inputs).to(device), **options)
     with atomic_output(args.output) as stream:
         np.save(stream, output.cpu().numpy(), allow_pickle=False)
 
 
-def _many_outputs(bundle, names, inputs, device, fuse):
+def _inference_options(device, fuse, tiled):
+    options = {"fuse_cuda_epilogue": fuse}
+    if tiled:
+        if device.type != "cuda":
+            raise ValueError("--cuda-tiled requires a CUDA execution device")
+        options["cuda_tiled"] = True
+    return options
+
+
+def _many_outputs(bundle, names, inputs, device, options):
     if device.type == "cpu" and inputs.ndim and len(names) > 1:
         count = prod(inputs.shape[:-1]) * sum(
             bundle[name].shape.outputs for name in names
         )
         if count <= _MAX_JOINT_OUTPUT_VALUES:
             selected = {name: bundle[name] for name in names}
-            yield from run_projections(
-                selected, inputs, fuse_cuda_epilogue=fuse
-            ).values()
+            yield from run_projections(selected, inputs, **options).values()
             return
     prepared = bundle[names[0]].to(device).prepare_activations(inputs)
     for name in names:
         layer = bundle.pop(name).to(device)
         try:
-            output = layer(prepared, fuse_cuda_epilogue=fuse).cpu()
+            output = layer(prepared, **options).cpu()
         except ValueError as error:
             raise ValueError(f"Projection {name!r}: {error}") from error
         del layer
@@ -142,11 +148,12 @@ def _run_many(args):
             "Each selected projection must be distinct and present in the bundle"
         )
     device = _execution_device(args.device)
+    options = _inference_options(device, args.fuse_cuda_epilogue, args.cuda_tiled)
     inputs = _array(args.inputs).to(device)
     with atomic_output(args.output) as stream, ZipFile(stream, "w") as archive:
         with archive.open("names.npy", "w") as entry:
             np.save(entry, np.asarray(names, dtype=str), allow_pickle=False)
-        outputs = _many_outputs(bundle, names, inputs, device, args.fuse_cuda_epilogue)
+        outputs = _many_outputs(bundle, names, inputs, device, options)
         for index, values in enumerate(outputs):
             with archive.open(f"output_{index}.npy", "w", force_zip64=True) as entry:
                 np.save(entry, values.numpy(), allow_pickle=False)
@@ -291,6 +298,12 @@ def main(argv=None):
         help="Fuse supported residual and bias additions into the CUDA kernel.",
     )
     many.set_defaults(handler=_run_many)
+    for command in (run, many):
+        command.add_argument(
+            "--cuda-tiled",
+            action="store_true",
+            help="Use the shared-memory CUDA kernel for eligible dense projections.",
+        )
 
     inspect = commands.add_parser(
         "inspect",

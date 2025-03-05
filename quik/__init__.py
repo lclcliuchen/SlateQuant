@@ -25,6 +25,12 @@ from .model_calibration import (
     evaluate_calibrated_model,
 )
 from .prepared import PreparedActivations
+from .progressive import (
+    ActivationDrift,
+    ProgressiveCalibrationResult,
+    ProgressiveStageReport,
+    calibrate_model_progressively,
+)
 from .projection import (
     PackedProjection,
     ProjectionShape,
@@ -44,6 +50,7 @@ from .smoothing import (
 
 __version__ = "2.0.0"
 __all__ = [
+    "ActivationDrift",
     "CalibrationResult",
     "CausalDocument",
     "CausalWindow",
@@ -56,12 +63,15 @@ __all__ = [
     "PrecisionCandidate",
     "PrecisionTrial",
     "PreparedActivations",
+    "ProgressiveCalibrationResult",
+    "ProgressiveStageReport",
     "ProjectionBindingPlan",
     "ProjectionShape",
     "SmoothedProjection",
     "SmoothingCalibrationResult",
     "SmoothingTrial",
     "calibrate_model",
+    "calibrate_model_progressively",
     "calibrate_projection",
     "calibrate_smoothed_projection",
     "evaluate_calibrated_causal_lm",

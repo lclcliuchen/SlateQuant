@@ -149,8 +149,10 @@ def test_run_projections_validates_mapping_residual_indices_and_option():
         run_projections({"query": layer}, values)
 
 
+@pytest.mark.parametrize("request_tiling", [False, True])
 def test_cuda_run_projections_dispatches_one_snapshot_through_existing_calls(
     monkeypatch,
+    request_tiling,
 ):
     layers = _projections(5, 8, "affine", 4)
     values = torch.ones(3, 5)
@@ -162,8 +164,9 @@ def test_cuda_run_projections_dispatches_one_snapshot_through_existing_calls(
         prepared.append((layer, inputs))
         return snapshot
 
-    def forward(layer, activations, *, fuse_cuda_epilogue):
+    def forward(layer, activations, *, fuse_cuda_epilogue, cuda_tiled=False):
         assert activations is snapshot and fuse_cuda_epilogue
+        assert cuda_tiled == request_tiling
         executed.append(layer)
         return torch.zeros(3, layer.shape.outputs)
 
@@ -174,7 +177,9 @@ def test_cuda_run_projections_dispatches_one_snapshot_through_existing_calls(
     )
     monkeypatch.setattr(PackedProjection, "prepare_activations", prepare)
     monkeypatch.setattr(PackedProjection, "forward", forward)
-    result = run_projections(layers, values, fuse_cuda_epilogue=True)
+    result = run_projections(
+        layers, values, fuse_cuda_epilogue=True, cuda_tiled=request_tiling
+    )
     assert len(prepared) == 1 and prepared[0][0] is layers["query"]
     assert prepared[0][1] is values
     assert executed == list(layers.values())

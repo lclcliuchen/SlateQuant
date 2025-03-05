@@ -194,28 +194,7 @@ def _packing_options(binding, options):
     }
 
 
-@torch.no_grad()
-def calibrate_model(
-    model,
-    layers,
-    calibration_batches,
-    *,
-    max_rows=128,
-    max_batches=32,
-    seed=0,
-    batch_rows=256,
-    forward=None,
-):
-    """Fit packed projections using live inputs of one or more CPU linear layers.
-
-    One named path selects a shared module and captures all its calls. Each
-    target uses a deterministic reservoir whose capacity is `max_rows`. The
-    default forward calls `model(batch)`; provide `forward(model, batch)`
-    for multiple arguments. Module training flags and hooks are restored.
-    """
-    if not isinstance(layers, Mapping) or not layers:
-        raise ValueError("Model calibration requires named layer options")
-    layers = dict(layers)
+def _calibration_settings(max_rows, max_batches, seed, batch_rows, forward):
     max_rows = _positive_integer(max_rows, "Sample capacity")
     max_batches = _positive_integer(max_batches, "Calibration batch limit")
     batch_rows = _positive_integer(batch_rows, "Calibration scoring batch size")
@@ -225,7 +204,12 @@ def calibrate_model(
     forward = _forwards if forward is None else forward
     if not callable(forward):
         raise TypeError("Calibration forward must be callable")
+    return max_rows, max_batches, seed, batch_rows, forward
 
+
+def _capture_model_calibration(
+    model, layers, calibration_batches, *, max_rows, max_batches, seed, forward
+):
     with _evaluation_mode(model):
         _, targets = _resolve_targets(model, layers)
         options = {
@@ -268,7 +252,10 @@ def calibrate_model(
         raise ValueError(
             f"No calibration input rows were observed for {', '.join(repr(name) for name in missing)}"
         )
+    return targets, options, capture, count
 
+
+def _fit_model_calibration(targets, options, capture, count, *, seed, batch_rows):
     projections = {}
     reports = {}
     for binding, layer in targets:
@@ -301,6 +288,46 @@ def calibrate_model(
             fitted.sparsegpt_mean_squared_error,
         )
     return ModelCalibrationResult(projections, reports, count, seed)
+
+
+@torch.no_grad()
+def calibrate_model(
+    model,
+    layers,
+    calibration_batches,
+    *,
+    max_rows=128,
+    max_batches=32,
+    seed=0,
+    batch_rows=256,
+    forward=None,
+):
+    """Fit packed projections using live inputs of one or more CPU linear layers.
+
+    One named path selects a shared module and captures all its calls. Each
+    target uses a deterministic reservoir whose capacity is `max_rows`. The
+    default forward calls `model(batch)`; provide `forward(model, batch)`
+    for multiple arguments. Module training flags and hooks are restored.
+    """
+    if not isinstance(layers, Mapping) or not layers:
+        raise ValueError("Model calibration requires named layer options")
+    max_rows, max_batches, seed, batch_rows, forward = _calibration_settings(
+        max_rows,
+        max_batches,
+        seed,
+        batch_rows,
+        forward,
+    )
+    captured = _capture_model_calibration(
+        model,
+        dict(layers),
+        calibration_batches,
+        max_rows=max_rows,
+        max_batches=max_batches,
+        seed=seed,
+        forward=forward,
+    )
+    return _fit_model_calibration(*captured, seed=seed, batch_rows=batch_rows)
 
 
 def _output_tensor(value, label):

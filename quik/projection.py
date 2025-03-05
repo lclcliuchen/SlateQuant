@@ -761,9 +761,18 @@ class PackedProjection(nn.Module):
         return PreparedActivations._create(layout, input_shape, groups, residual)
 
     @torch.no_grad()
-    def forward(self, activations=None, *, input=None, fuse_cuda_epilogue=False):
+    def forward(
+        self,
+        activations=None,
+        *,
+        input=None,
+        fuse_cuda_epilogue=False,
+        cuda_tiled=False,
+    ):
         if not isinstance(fuse_cuda_epilogue, bool):
             raise TypeError("fuse_cuda_epilogue must be a boolean")
+        if not isinstance(cuda_tiled, bool):
+            raise TypeError("cuda_tiled must be a boolean")
         if input is not None:
             if activations is not None:
                 raise TypeError("Pass activations through a single argument")
@@ -826,6 +835,7 @@ class PackedProjection(nn.Module):
                 residual_columns=residual_columns,
                 residual_weight=self.residual_weight if fused_residual else None,
                 bias=self.bias if fused else None,
+                tiled=cuda_tiled,
             )
         else:
             (output,) = _cpu_group_products((self,), rows, included, prepared_groups)
@@ -838,7 +848,9 @@ class PackedProjection(nn.Module):
 
 
 @torch.no_grad()
-def run_projections(projections, activations, *, fuse_cuda_epilogue=False):
+def run_projections(
+    projections, activations, *, fuse_cuda_epilogue=False, cuda_tiled=False
+):
     """Run a named mapping of compatible packed projections on one input.
 
     Results follow the input mapping's order. CPU execution shares activation
@@ -851,6 +863,8 @@ def run_projections(projections, activations, *, fuse_cuda_epilogue=False):
         )
     if not isinstance(fuse_cuda_epilogue, bool):
         raise TypeError("fuse_cuda_epilogue must be a boolean")
+    if not isinstance(cuda_tiled, bool):
+        raise TypeError("cuda_tiled must be a boolean")
 
     entries = tuple(projections.items())
     prepared = isinstance(activations, PreparedActivations)
@@ -879,10 +893,10 @@ def run_projections(projections, activations, *, fuse_cuda_epilogue=False):
     first = entries[0][1]
     if layout.device.type == "cuda":
         snapshot = activations if prepared else first.prepare_activations(activations)
-        return {
-            name: layer(snapshot, fuse_cuda_epilogue=fuse_cuda_epilogue)
-            for name, layer in entries
-        }
+        launch = {"fuse_cuda_epilogue": fuse_cuda_epilogue}
+        if cuda_tiled:
+            launch["cuda_tiled"] = True
+        return {name: layer(snapshot, **launch) for name, layer in entries}
 
     if prepared:
         input_shape = activations.shape

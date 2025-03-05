@@ -37,6 +37,19 @@ and caches the result. The CLI defaults to CPU and writes the same NumPy
 output format on either device.
 [CUDA integer intrinsics](https://docs.nvidia.com/cuda/cuda-math-api/cuda_math_api/group__CUDA__MATH__INTRINSIC__INT.html)
 
+### Tile dense CUDA batches
+
+```sh
+quik run attention.quik activations.npy query.npy --name query --device cuda --cuda-tiled
+```
+
+The opt-in tiled kernel shares packed activation and weight decoding inside a
+block of up to four input rows and 32 output channels. It supports dense W4/W8
+and A4/A8 projections with at least four rows, 32 outputs, and a logical group
+width of at least 32. Smaller batches, structured sparsity, and requested fused
+epilogues use the existing CUDA route. Use `cuda_tiled=True` when calling a
+`PackedProjection` or `run_projections` from Python.
+
 ### Fused CUDA residual and bias
 
 Pass `fuse_cuda_epilogue=True` to a CUDA projection or add
@@ -357,6 +370,23 @@ The held-out check compares the dense model with a packed copy on independent
 copies of the same batches. The helpers restore training flags when they finish.
 For models with multiple inputs, pass `forward(model, batch)`. Use `output(result)`
 to select the output tensor from a structured model response.
+
+### Calibrate layers in forward order
+
+```python
+from quik import calibrate_model_progressively
+
+result = calibrate_model_progressively(
+    model, layer_options, [("attn.query", "attn.key"), ("output",)], calibration_batches
+)
+```
+
+Declare groups in their actual forward order. Members of a group see the same
+already-packed prefix, and the group is installed together. Each subsequent
+group is calibrated on the activations produced by that packed prefix. The
+report includes sampled activation drift against the dense model. Preserve an
+independent held-out set to compare output quality. The calibration uses private
+model copies and returns a calibrated model and its packed projections.
 
 ## Select mixed precision under a byte budget
 

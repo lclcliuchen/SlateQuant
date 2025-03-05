@@ -118,26 +118,20 @@ def _registered_tensors(model):
     return {id(tensor): tensor for tensor in chain(model.parameters(), model.buffers())}
 
 
-def _copy_model(model):
+def _copy_model(model, *, operation="Precision budget"):
     try:
         clone = deepcopy(model)
     except Exception as error:
-        raise ValueError(
-            "Could not isolate the CPU model for precision budgeting"
-        ) from error
+        raise ValueError(f"{operation} could not isolate the CPU model") from error
     original, copied = _registered_tensors(model), _registered_tensors(clone)
     if clone is model or original.keys() & copied.keys():
-        raise ValueError(
-            "Precision budget model copies must isolate registered tensors"
-        )
+        raise ValueError(f"{operation} model copies must isolate registered tensors")
     if {id(module) for module in model.modules()} & {
         id(module) for module in clone.modules()
     }:
-        raise ValueError(
-            "Precision budget model copies must isolate registered modules"
-        )
+        raise ValueError(f"{operation} model copies must isolate registered modules")
     if any(nn.parameter.is_lazy(tensor) for tensor in copied.values()):
-        raise ValueError("Precision budget model copies need materialized tensors")
+        raise ValueError(f"{operation} model copies need materialized tensors")
 
     def storage_addresses(tensors):
         return {
@@ -147,7 +141,7 @@ def _copy_model(model):
         }
 
     if storage_addresses(original) & storage_addresses(copied):
-        raise ValueError("Precision budget model copies must isolate tensor storage")
+        raise ValueError(f"{operation} model copies must isolate tensor storage")
     return clone.eval()
 
 
@@ -204,7 +198,7 @@ def _option_mapping(layer_options):
     return dict(sorted(groups.items()))
 
 
-def _bounded_batches(batches, max_batches, phase):
+def _bounded_batches(batches, max_batches, phase, *, operation="Precision budget"):
     data = []
     for index, batch in enumerate(islice(batches, max_batches), 1):
         # Snapshot each batch before the caller's iterator can recycle its storage.
@@ -218,7 +212,7 @@ def _bounded_batches(batches, max_batches, phase):
             if torch.is_tensor(value):
                 if value.device.type != "cpu":
                     raise ValueError(
-                        f"Precision budget {phase} batch {index} must use CPU tensors"
+                        f"{operation} {phase} batch {index} must use CPU tensors"
                     )
             elif isinstance(value, Mapping):
                 pending.extend(value.values())
@@ -226,7 +220,7 @@ def _bounded_batches(batches, max_batches, phase):
                 pending.extend(value)
         data.append(_copy_evaluation_batch(batch, index))
     if not data:
-        raise ValueError(f"Precision budgeting requires at least one {phase} batch")
+        raise ValueError(f"{operation} requires at least one {phase} batch")
     return tuple(data)
 
 

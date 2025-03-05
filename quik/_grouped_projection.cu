@@ -147,6 +147,144 @@ group_products(const PackedGroups& tiles, const unsigned char* activation,
                                activation, weight, mask, tiles.width);
 }
 
+template <bool affine, bool min_offset>
+__device__ __forceinline__ double scaled_group(const PackedGroups& tiles,
+                                               GroupSums sums,
+                                               long long activation_tile,
+                                               long long weight_tile) {
+  // The raw dot fits int32. The corrected dot can exceed it.
+  const long long dot =
+      affine ? static_cast<long long>(sums.dot) -
+                   static_cast<long long>(tiles.zero_points[activation_tile]) *
+                       sums.weight_sum
+             : sums.dot;
+  double product = static_cast<double>(dot) *
+                   tiles.activation_scales[activation_tile] *
+                   tiles.weight_scales[weight_tile];
+  if (min_offset) {
+    product += static_cast<double>(tiles.minimums[activation_tile]) *
+               sums.weight_sum * tiles.weight_scales[weight_tile];
+  }
+  return product;
+}
+
+constexpr int kDenseRows = 4;
+constexpr int kDenseColumns = 32;
+constexpr int kDenseWords = 16;
+constexpr int kDenseThreads = kDenseRows * kDenseColumns;
+
+struct DenseTile {
+  unsigned int activations[kDenseRows][kDenseWords];
+  // The extra column keeps transposed stores from landing in one bank.
+  unsigned int weights[kDenseWords][kDenseColumns + 1];
+  int weight_sums[kDenseColumns];
+};
+
+static_assert(sizeof(DenseTile) == 2496, "Update the dense tile memory budget");
+
+__device__ __forceinline__ unsigned int read_dense_word(
+    const unsigned char* codes, int first, int width, bool int4) {
+  return int4 ? unpack_nibbles(codes, first, width)
+              : pack_bytes(codes, first, width);
+}
+
+__device__ __forceinline__ void load_dense_tile(
+    const PackedGroups& tiles, DenseTile& shared, long long row_start,
+    long long column_start, long long group, int first_word, int thread) {
+  if (thread < kDenseRows * kDenseWords) {
+    const int row = thread / kDenseWords;
+    const int word = thread % kDenseWords;
+    unsigned int value = 0;
+    if (row_start + row < tiles.rows) {
+      const bool a4 = tiles.activation_bits == 4;
+      const int bytes = a4 ? (tiles.width + 1) / 2 : tiles.width;
+      const long long index = (row_start + row) * tiles.groups + group;
+      value = read_dense_word(tiles.activations + index * bytes,
+                              4 * (first_word + word), tiles.width, a4);
+    }
+    shared.activations[row][word] = value;
+  }
+  for (int slot = thread; slot < kDenseColumns * kDenseWords;
+       slot += kDenseThreads) {
+    const int column = slot / kDenseWords;
+    const int word = slot % kDenseWords;
+    unsigned int value = 0;
+    if (column_start + column < tiles.outputs) {
+      const long long index = (column_start + column) * tiles.groups + group;
+      value = read_dense_word(tiles.weights + index * tiles.packed_width,
+                              4 * (first_word + word), tiles.width,
+                              tiles.bits == 4);
+    }
+    shared.weights[word][column] = value;
+  }
+}
+
+template <bool affine>
+__device__ __forceinline__ void accumulate_dense_tile(const DenseTile& shared,
+                                                      int row, int column,
+                                                      GroupSums& sums) {
+#pragma unroll
+  for (int word = 0; word < kDenseWords; ++word) {
+    const int weight = static_cast<int>(shared.weights[word][column]);
+    sums.dot = __dp4a(static_cast<int>(shared.activations[row][word]), weight,
+                      sums.dot);
+    if (affine && row == 0) {
+      sums.weight_sum = __dp4a(0x01010101, weight, sums.weight_sum);
+    }
+  }
+}
+
+template <bool affine, bool min_offset>
+__device__ __forceinline__ void project_dense_tiles(const PackedGroups& tiles,
+                                                    DenseTile& shared,
+                                                    double* result) {
+  const long long row_tiles = (tiles.rows + kDenseRows - 1) / kDenseRows;
+  const long long column_tiles =
+      (tiles.outputs + kDenseColumns - 1) / kDenseColumns;
+  const int thread = threadIdx.x;
+  const int row = thread / kDenseColumns;
+  const int column = thread % kDenseColumns;
+  const int words = (tiles.width + 3) / 4;
+
+  for (long long tile = blockIdx.x; tile < row_tiles * column_tiles;
+       tile += gridDim.x) {
+    const long long row_start = tile / column_tiles * kDenseRows;
+    const long long column_start = tile % column_tiles * kDenseColumns;
+    const long long result_row = row_start + row;
+    const long long result_column = column_start + column;
+    const bool live = result_row < tiles.rows && result_column < tiles.outputs;
+    double output = 0.0;
+    for (long long group = 0; group < tiles.groups; ++group) {
+      GroupSums sums{0, 0};
+      for (int first = 0; first < words; first += kDenseWords) {
+        load_dense_tile(tiles, shared, row_start, column_start, group, first,
+                        thread);
+        __syncthreads();
+        if (live) {
+          accumulate_dense_tile<affine>(shared, row, column, sums);
+        }
+        __syncthreads();
+      }
+      if (affine) {
+        if (row == 0) {
+          shared.weight_sums[column] = sums.weight_sum;
+        }
+        __syncthreads();
+        sums.weight_sum = shared.weight_sums[column];
+      }
+      if (live) {
+        const long long activation_tile = result_row * tiles.groups + group;
+        const long long weight_tile = result_column * tiles.groups + group;
+        output += scaled_group<affine, min_offset>(tiles, sums, activation_tile,
+                                                   weight_tile);
+      }
+    }
+    if (live) {
+      result[result_row * tiles.outputs + result_column] = output;
+    }
+  }
+}
+
 struct GroupOutput {
   double* result;
 
@@ -227,21 +365,8 @@ __device__ __forceinline__ void project(const PackedGroups& tiles,
       const GroupSums sums =
           group_products<sparse, affine>(tiles, activation, weight, mask);
       if (lane == 0) {
-        // The raw dot fits int32. The corrected dot can exceed it.
-        const long long dot =
-            affine ? static_cast<long long>(sums.dot) -
-                         static_cast<long long>(
-                             tiles.zero_points[activation_tile]) *
-                             sums.weight_sum
-                   : sums.dot;
-        double product = static_cast<double>(dot) *
-                         tiles.activation_scales[activation_tile] *
-                         tiles.weight_scales[weight_tile];
-        if (min_offset) {
-          product += static_cast<double>(tiles.minimums[activation_tile]) *
-                     sums.weight_sum * tiles.weight_scales[weight_tile];
-        }
-        output += product;
+        output += scaled_group<affine, min_offset>(tiles, sums, activation_tile,
+                                                   weight_tile);
       }
     }
     epilogue.store(cell, row, column, lane, output);
@@ -261,6 +386,26 @@ __device__ __forceinline__ void project_fused(const PackedGroups& tiles,
 }
 
 }  // namespace
+
+extern "C" __global__ void quik_tiled_dense_projection(
+    const unsigned char* activations, const float* activation_scales,
+    const unsigned char* weights, const float* weight_scales, double* result,
+    const int* zero_points, const float* minimums, long long rows,
+    long long outputs, long long groups, int width, int packed_width, int bits,
+    int activation_bits) {
+  __shared__ DenseTile shared;
+  const PackedGroups tiles{
+      activations, activation_scales, weights, weight_scales,  nullptr,
+      zero_points, minimums,          rows,    outputs,        groups,
+      width,       packed_width,      bits,    activation_bits};
+  if (minimums != nullptr) {
+    project_dense_tiles<true, true>(tiles, shared, result);
+  } else if (zero_points != nullptr) {
+    project_dense_tiles<true, false>(tiles, shared, result);
+  } else {
+    project_dense_tiles<false, false>(tiles, shared, result);
+  }
+}
 
 extern "C" __global__ void quik_grouped_projection(
     const unsigned char* activations, const float* activation_scales,
