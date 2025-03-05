@@ -274,15 +274,17 @@ def test_run_many_reuses_input_and_keeps_previous_output_on_incompatible_layer(
             results["output_1"], layers["key"](inputs).numpy()
         )
     previous = output.read_bytes()
-    cpu_tiled = subprocess.run(
-        [*command, "--name", "key", "--cuda-tiled"],
-        text=True,
-        capture_output=True,
-        timeout=20,
-    )
-    assert cpu_tiled.returncode == 2
-    assert "--cuda-tiled requires a CUDA execution device" in cpu_tiled.stderr
-    assert output.read_bytes() == previous
+    for flag in ("--cuda-tiled", "--cuda-mma"):
+        invalid_device = subprocess.run(
+            [*command, "--name", "key", flag],
+            text=True,
+            capture_output=True,
+            timeout=20,
+            check=False,
+        )
+        assert invalid_device.returncode == 2
+        assert f"{flag} requires a CUDA execution device" in invalid_device.stderr
+        assert output.read_bytes() == previous
     incompatible = subprocess.run(command, text=True, capture_output=True, timeout=20)
     assert incompatible.returncode == 2
     assert (

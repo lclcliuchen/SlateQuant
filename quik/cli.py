@@ -102,19 +102,23 @@ def _execution_device(value):
 
 def _run(args):
     device = _execution_device(args.device)
-    options = _inference_options(device, args.fuse_cuda_epilogue, args.cuda_tiled)
+    options = _inference_options(device, args)
     projection = _load_projection(args.bundle, args.name).to(device)
     output = projection(_array(args.inputs).to(device), **options)
     with atomic_output(args.output) as stream:
         np.save(stream, output.cpu().numpy(), allow_pickle=False)
 
 
-def _inference_options(device, fuse, tiled):
-    options = {"fuse_cuda_epilogue": fuse}
-    if tiled:
+def _inference_options(device, args):
+    options = {"fuse_cuda_epilogue": args.fuse_cuda_epilogue}
+    if args.cuda_tiled:
         if device.type != "cuda":
             raise ValueError("--cuda-tiled requires a CUDA execution device")
         options["cuda_tiled"] = True
+    if args.cuda_mma:
+        if device.type != "cuda":
+            raise ValueError("--cuda-mma requires a CUDA execution device")
+        options["cuda_mma"] = True
     return options
 
 
@@ -148,7 +152,7 @@ def _run_many(args):
             "Each selected projection must be distinct and present in the bundle"
         )
     device = _execution_device(args.device)
-    options = _inference_options(device, args.fuse_cuda_epilogue, args.cuda_tiled)
+    options = _inference_options(device, args)
     inputs = _array(args.inputs).to(device)
     with atomic_output(args.output) as stream, ZipFile(stream, "w") as archive:
         with archive.open("names.npy", "w") as entry:
@@ -303,6 +307,11 @@ def main(argv=None):
             "--cuda-tiled",
             action="store_true",
             help="Use shared-memory CUDA kernels for eligible packed projections.",
+        )
+        command.add_argument(
+            "--cuda-mma",
+            action="store_true",
+            help="Use CUDA warp MMA for eligible dense symmetric INT4 projections.",
         )
 
     inspect = commands.add_parser(

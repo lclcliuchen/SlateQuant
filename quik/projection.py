@@ -768,11 +768,14 @@ class PackedProjection(nn.Module):
         input=None,
         fuse_cuda_epilogue=False,
         cuda_tiled=False,
+        cuda_mma=False,
     ):
         if not isinstance(fuse_cuda_epilogue, bool):
             raise TypeError("fuse_cuda_epilogue must be a boolean")
         if not isinstance(cuda_tiled, bool):
             raise TypeError("cuda_tiled must be a boolean")
+        if not isinstance(cuda_mma, bool):
+            raise TypeError("cuda_mma must be a boolean")
         if input is not None:
             if activations is not None:
                 raise TypeError("Pass activations through a single argument")
@@ -836,6 +839,7 @@ class PackedProjection(nn.Module):
                 residual_weight=self.residual_weight if fused_residual else None,
                 bias=self.bias if fused else None,
                 tiled=cuda_tiled,
+                mma=cuda_mma,
             )
         else:
             (output,) = _cpu_group_products((self,), rows, included, prepared_groups)
@@ -849,7 +853,12 @@ class PackedProjection(nn.Module):
 
 @torch.no_grad()
 def run_projections(
-    projections, activations, *, fuse_cuda_epilogue=False, cuda_tiled=False
+    projections,
+    activations,
+    *,
+    fuse_cuda_epilogue=False,
+    cuda_tiled=False,
+    cuda_mma=False,
 ):
     """Run a named mapping of compatible packed projections on one input.
 
@@ -865,6 +874,8 @@ def run_projections(
         raise TypeError("fuse_cuda_epilogue must be a boolean")
     if not isinstance(cuda_tiled, bool):
         raise TypeError("cuda_tiled must be a boolean")
+    if not isinstance(cuda_mma, bool):
+        raise TypeError("cuda_mma must be a boolean")
 
     entries = tuple(projections.items())
     prepared = isinstance(activations, PreparedActivations)
@@ -896,6 +907,8 @@ def run_projections(
         launch = {"fuse_cuda_epilogue": fuse_cuda_epilogue}
         if cuda_tiled:
             launch["cuda_tiled"] = True
+        if cuda_mma:
+            launch["cuda_mma"] = True
         return {name: layer(snapshot, **launch) for name, layer in entries}
 
     if prepared:

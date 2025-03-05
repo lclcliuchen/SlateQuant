@@ -12,6 +12,9 @@ _MAX_BLOCKS = 65_535
 _TILE_ROWS = 4
 _TILE_COLUMNS = 32
 _TILE_MIN_WIDTH = 32
+_MMA_ROWS = 16
+_MMA_COLUMNS = 8
+_MMA_MIN_WIDTH = 64
 MAX_FUSED_RESIDUALS = 128
 _KERNEL_NAMES = {
     (False, "symmetric"): "quik_grouped_projection",
@@ -45,7 +48,7 @@ def require_cuda_device(device):
     return index
 
 
-@lru_cache(maxsize=11)
+@lru_cache(maxsize=12)
 def _cuda_kernel(name):
     try:
         import cupy
@@ -65,6 +68,13 @@ def _tiled_blocks(rows, outputs):
     return min(_MAX_BLOCKS, row_tiles * column_tiles)
 
 
+def _mma_blocks(rows, outputs):
+    row_tiles = (rows + _MMA_ROWS - 1) // _MMA_ROWS
+    column_tiles = (outputs + _MMA_COLUMNS - 1) // _MMA_COLUMNS
+    warps = row_tiles * column_tiles
+    return min(_MAX_BLOCKS, (warps + _WARPS_PER_BLOCK - 1) // _WARPS_PER_BLOCK)
+
+
 def grouped_projection(
     activations,
     activation_scales,
@@ -82,6 +92,7 @@ def grouped_projection(
     residual_weight=None,
     bias=None,
     tiled=False,
+    mma=False,
 ):
     """Return FP64 group sums or finished FP32 outputs with a fused epilogue."""
     if minimums is not None and zero_points is None:
@@ -113,13 +124,29 @@ def grouped_projection(
     mode = "symmetric" if zero_points is None else "affine"
     if minimums is not None:
         mode = "min-offset"
+    use_mma = (
+        mma
+        and bits == activation_bits == 4
+        and mode == "symmetric"
+        and masks is None
+        and not fused
+        and packed_width == activation_bytes
+        and rows >= _MMA_ROWS
+        and outputs >= _MMA_COLUMNS
+        and activation_width >= _MMA_MIN_WIDTH
+        and torch.cuda.get_device_capability(index)[0] == 8
+    )
     use_tiles = (
-        tiled
+        not use_mma
+        and tiled
         and rows >= _TILE_ROWS
         and outputs >= _TILE_COLUMNS
         and activation_width >= _TILE_MIN_WIDTH
     )
-    if use_tiles:
+    if use_mma:
+        name = "quik_mma_grouped_projection"
+        blocks = _mma_blocks(rows, outputs)
+    elif use_tiles:
         name = _TILED_KERNEL_NAMES[masks is not None, fused]
         blocks = _tiled_blocks(rows, outputs)
     else:

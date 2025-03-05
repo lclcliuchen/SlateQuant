@@ -246,12 +246,7 @@ def _read_tensor(stream, tensor, digest):
             block[:] = memoryview(_little_endian(block, width)).cast("B")
 
 
-@torch.no_grad()
-def save_model_checkpoint(
-    path, packed_model, *, max_tensor_bytes=_DEFAULT_TENSOR_LIMIT
-):
-    """Atomically save a CPU model with one or more bound PackedProjection children."""
-    maximum = _tensor_limit(max_tensor_bytes)
+def _checkpoint_layout(packed_model, maximum):
     groups = _module_groups(packed_model)
     packed = {
         paths[0]: module
@@ -278,6 +273,22 @@ def save_model_checkpoint(
     )
     if len(encoded) > _MANIFEST_LIMIT:
         raise ValueError("Checkpoint manifest exceeds the supported size")
+    return packed, inventory, encoded, expected
+
+
+def _model_checkpoint_bytes(packed_model):
+    _, _, encoded, payload = _checkpoint_layout(packed_model, _DEFAULT_TENSOR_LIMIT)
+    return len(_MAGIC) + _LENGTH.size + len(encoded) + payload + _CHECKSUM_SIZE
+
+
+@torch.no_grad()
+def save_model_checkpoint(
+    path, packed_model, *, max_tensor_bytes=_DEFAULT_TENSOR_LIMIT
+):
+    """Atomically save a CPU model with one or more bound PackedProjection children."""
+    packed, inventory, encoded, _ = _checkpoint_layout(
+        packed_model, _tensor_limit(max_tensor_bytes)
+    )
     header = _MAGIC + _LENGTH.pack(len(encoded))
     digest = sha256(header + encoded)
     with atomic_output(path) as stream:

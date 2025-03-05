@@ -13,7 +13,7 @@ from torch import nn
 
 from ._gptq import _DEFAULT_BLOCK_SIZE, _DEFAULT_DAMPING, _weight_method_options
 from .calibration import calibrate_projection
-from .evaluation import _tolerance
+from .evaluation import _LogitMetrics, _tolerance
 from .model import LinearBinding, _resolve_targets, plan_projection_bindings
 from .projection import (
     PackedProjection,
@@ -344,6 +344,83 @@ def _copy_evaluation_batch(batch, number):
         raise ValueError(f"Could not copy held-out inputs at batch {number}") from error
 
 
+def _compare_model_outputs(
+    model,
+    packed,
+    batches,
+    *,
+    workload,
+    forward,
+    output,
+    atol=0.0,
+    rtol=0.0,
+    logit_metrics=False,
+):
+    count = values = violations = 0
+    absolute = squared = reference_squared = maximum = 0.0
+    logits = _LogitMetrics() if logit_metrics else None
+    for count, batch in enumerate(batches, 1):
+        dense_result = _run_batch(
+            model,
+            _copy_evaluation_batch(batch, count),
+            forward,
+            "Dense evaluation",
+            count,
+            output,
+        )
+        dense = _output_tensor(dense_result, f"Dense output at batch {count}")
+        packed_result = _run_batch(
+            packed,
+            _copy_evaluation_batch(batch, count),
+            forward,
+            "Packed evaluation",
+            count,
+            output,
+        )
+        actual = _output_tensor(packed_result, f"Packed output at batch {count}")
+        if dense.shape != actual.shape:
+            raise ValueError(
+                f"Model output shapes differ at batch {count}: {dense.shape} and {actual.shape}"
+            )
+        if not dense.numel():
+            continue
+        if logits is not None:
+            logits.update(dense, actual)
+        error = (actual - dense).abs()
+        absolute += error.sum().item()
+        squared += error.square().sum().item()
+        reference_squared += dense.square().sum().item()
+        maximum = max(maximum, error.amax().item())
+        violations += (error > atol + dense.abs() * rtol).sum().item()
+        values += dense.numel()
+
+    if not values:
+        raise ValueError("Held-out evaluation produced no output values")
+    if not all(
+        isfinite(value) for value in (absolute, squared, reference_squared, maximum)
+    ):
+        raise ValueError("Model error metrics exceed float64 range")
+    report = {
+        "workload": workload,
+        "batches": count,
+        "output_values": values,
+        "error": {
+            "mean_absolute_error": absolute / values,
+            "mean_squared_error": squared / values,
+            "max_absolute_error": maximum,
+            "relative_l2_error": (
+                sqrt(squared) / sqrt(reference_squared) if reference_squared else None
+            ),
+            "tolerance": {"atol": atol, "rtol": rtol},
+            "violations": violations,
+            "within_tolerance": violations == 0,
+        },
+    }
+    if logits is not None:
+        report["logits"] = logits.report()
+    return report
+
+
 @torch.no_grad()
 def evaluate_calibrated_model(
     model,
@@ -371,8 +448,6 @@ def evaluate_calibrated_model(
     if not callable(forward) or (output is not None and not callable(output)):
         raise TypeError("Evaluation forward and output adapters must be callable")
 
-    count = values = violations = 0
-    absolute = squared = reference_squared = maximum = 0.0
     with _evaluation_mode(model):
         try:
             packed = deepcopy(model)
@@ -381,58 +456,13 @@ def evaluate_calibrated_model(
                 "Could not copy the dense model for packed evaluation"
             ) from error
         plan_projection_bindings(packed, projections).apply()
-        for count, batch in enumerate(islice(held_out_batches, max_batches), 1):
-            dense_result = _run_batch(
-                model,
-                _copy_evaluation_batch(batch, count),
-                forward,
-                "Dense evaluation",
-                count,
-                output,
-            )
-            dense = _output_tensor(dense_result, f"Dense output at batch {count}")
-            packed_result = _run_batch(
-                packed,
-                _copy_evaluation_batch(batch, count),
-                forward,
-                "Packed evaluation",
-                count,
-                output,
-            )
-            actual = _output_tensor(packed_result, f"Packed output at batch {count}")
-            if dense.shape != actual.shape:
-                raise ValueError(
-                    f"Model output shapes differ at batch {count}: {dense.shape} and {actual.shape}"
-                )
-            if not dense.numel():
-                continue
-            error = (actual - dense).abs()
-            absolute += error.sum().item()
-            squared += error.square().sum().item()
-            reference_squared += dense.square().sum().item()
-            maximum = max(maximum, error.amax().item())
-            violations += (error > atol + dense.abs() * rtol).sum().item()
-            values += dense.numel()
-
-    if not values:
-        raise ValueError("Held-out evaluation produced no output values")
-    if not all(
-        isfinite(value) for value in (absolute, squared, reference_squared, maximum)
-    ):
-        raise ValueError("Model error metrics exceed float64 range")
-    return {
-        "workload": workload,
-        "batches": count,
-        "output_values": values,
-        "error": {
-            "mean_absolute_error": absolute / values,
-            "mean_squared_error": squared / values,
-            "max_absolute_error": maximum,
-            "relative_l2_error": (
-                sqrt(squared) / sqrt(reference_squared) if reference_squared else None
-            ),
-            "tolerance": {"atol": atol, "rtol": rtol},
-            "violations": violations,
-            "within_tolerance": violations == 0,
-        },
-    }
+        return _compare_model_outputs(
+            model,
+            packed,
+            islice(held_out_batches, max_batches),
+            workload=workload,
+            forward=forward,
+            output=output,
+            atol=atol,
+            rtol=rtol,
+        )

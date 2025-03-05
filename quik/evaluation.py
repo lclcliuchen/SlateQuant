@@ -1,7 +1,7 @@
 """Numerical and payload measurements for a named inference workload."""
 
 from dataclasses import asdict
-from math import sqrt
+from math import isfinite, sqrt
 from numbers import Real
 from sys import float_info
 
@@ -11,6 +11,36 @@ from torch.nn import functional as F
 from .projection import PackedProjection, _finite_float, _integer, _matching_input_rows
 
 _TOLERANCE_MULTIPLIERS = (0.25, 0.5, 1.0, 2.0)
+
+
+class _LogitMetrics:
+    def __init__(self):
+        self.rows = self.agreements = 0
+        self.kl = 0.0
+
+    def update(self, dense, actual):
+        if dense.ndim < 1 or dense.shape[-1] < 2:
+            raise ValueError("Logit ranking requires at least two classes per row")
+        expected_log_probabilities = dense.log_softmax(-1)
+        actual_log_probabilities = actual.log_softmax(-1)
+        divergence = F.kl_div(
+            actual_log_probabilities,
+            expected_log_probabilities,
+            reduction="none",
+            log_target=True,
+        )
+        self.kl += divergence.sum(-1).clamp_min_(0.0).sum().item()
+        self.agreements += (dense.argmax(-1) == actual.argmax(-1)).sum().item()
+        self.rows += dense.numel() // dense.shape[-1]
+
+    def report(self):
+        if not self.rows or not isfinite(self.kl):
+            raise ValueError("Logit metrics require finite KL over at least one row")
+        return {
+            "rows": self.rows,
+            "mean_kl_divergence": self.kl / self.rows,
+            "top1_agreement": self.agreements / self.rows,
+        }
 
 
 def _projection_output_batches(projection, rows, weight, bias, batch_rows):

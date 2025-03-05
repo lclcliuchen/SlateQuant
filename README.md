@@ -51,6 +51,29 @@ select four activation bytes for each integer dot across two sparse blocks.
 Smaller shapes use the existing CUDA route. Use `cuda_tiled=True` when
 calling a `PackedProjection` or `run_projections` from Python.
 
+### Run dense INT4 with CUDA warp MMA
+
+```sh
+quik run attention.quik activations.npy query.npy --name query --device cuda --cuda-mma
+```
+
+Use `--cuda-mma` with `run` or `run-many`, or pass `cuda_mma=True` to a
+`PackedProjection` or `run_projections`. The opt-in path selects CUDA devices
+with compute capability 8.x and dense, symmetric W4/A4 projections with at least
+16 input rows, eight outputs, and a logical group width of 64 or more. Each warp
+loads signed nibbles directly from the packed buffers and accumulates a 16 by 8
+output tile in INT32. Partial rows, columns, and K slices are zero padded. The
+projection still applies group scales in float64 and supports a separate residual
+and bias epilogue.
+[NVIDIA INT4 MMA fragment layout](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#warp-level-matrix-fragment-mma-16864)
+
+For other devices, smaller shapes, affine or min-offset activations, 2:4
+weights, or an active fused epilogue, execution uses the regular CUDA kernel.
+Add `--cuda-tiled` or `cuda_tiled=True` to allow the tiled fallback. The register
+mapping and group output have been checked against a CPU oracle. CUDA tests
+compare with the regular kernel on compute capability 8.x. Device throughput
+remains unmeasured.
+
 ### Fused CUDA residual and bias
 
 Pass `fuse_cuda_epilogue=True` to a CUDA projection or add
@@ -455,6 +478,43 @@ errors, selected options, and the measured tensor payload. Successful plans
 provide a separate CPU model and its packed projections. Shared module aliases
 have one allocation. The budget counts registered tensor bytes across the
 whole model, including layers outside the requested options.
+
+### Rank complete assignments on causal logits
+
+Set `search="joint"` to evaluate distinct allocations even when their tensor
+sizes are the same. The search prioritizes the isolated loss estimates and
+scores complete models. With `ranking_metric="logit_kl"`, it minimizes the
+mean KL divergence from the dense model's predictive distributions over the
+ranking rows. Pass an `output` adapter for models that return structured
+responses.
+
+```python
+result = plan_precision_budget(
+    model,
+    layer_options,
+    fit_token_batches,
+    ranking_token_batches,
+    max_model_bytes=64_000,
+    max_checkpoint_bytes=72_000,
+    search="joint",
+    ranking_metric="logit_kl",
+    workload="causal-decode",
+    output=lambda response: response.logits,
+)
+```
+
+The checkpoint cap includes the manifest and checksum. For a successful
+selection, `result.measured_checkpoint_bytes` is the size that
+`save_model_checkpoint` writes. Each joint search considers up to
+`max_trials` assignments, and `search_complete` reports whether it covered
+every tensor-feasible allocation. `frontier_limit` bounds pending states.
+If the cap prevents selection, `checkpoint_infeasible` means the complete
+joint search found no packed checkpoint that fit. `search_exhausted` means
+the examined candidates did not fit.
+
+The rank report includes output MSE, mean logit KL, and top-1 agreement for
+logit ranking. Held-out inputs enter after selection and can assess the chosen
+allocation without reranking candidates.
 
 ## Reuse activations across projections
 

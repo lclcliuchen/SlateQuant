@@ -144,15 +144,20 @@ def test_run_projections_validates_mapping_residual_indices_and_option():
         run_projections({"query": layer, "key": torch.nn.Linear(5, 2)}, values)
     with pytest.raises(TypeError, match="must be a boolean"):
         run_projections({"query": layer}, values, fuse_cuda_epilogue="true")
+    with pytest.raises(TypeError, match="cuda_mma must be a boolean"):
+        run_projections({"query": layer}, values, cuda_mma="true")
     layer.residual_columns.fill_(5)
     with pytest.raises(ValueError, match="Projection 'query': Residual columns"):
         run_projections({"query": layer}, values)
 
 
-@pytest.mark.parametrize("request_tiling", [False, True])
+@pytest.mark.parametrize(
+    ("request_tiling", "request_mma"), [(False, False), (True, False), (True, True)]
+)
 def test_cuda_run_projections_dispatches_one_snapshot_through_existing_calls(
     monkeypatch,
     request_tiling,
+    request_mma,
 ):
     layers = _projections(5, 8, "affine", 4)
     values = torch.ones(3, 5)
@@ -164,9 +169,12 @@ def test_cuda_run_projections_dispatches_one_snapshot_through_existing_calls(
         prepared.append((layer, inputs))
         return snapshot
 
-    def forward(layer, activations, *, fuse_cuda_epilogue, cuda_tiled=False):
+    def forward(
+        layer, activations, *, fuse_cuda_epilogue, cuda_tiled=False, cuda_mma=False
+    ):
         assert activations is snapshot and fuse_cuda_epilogue
         assert cuda_tiled == request_tiling
+        assert cuda_mma == request_mma
         executed.append(layer)
         return torch.zeros(3, layer.shape.outputs)
 
@@ -178,7 +186,11 @@ def test_cuda_run_projections_dispatches_one_snapshot_through_existing_calls(
     monkeypatch.setattr(PackedProjection, "prepare_activations", prepare)
     monkeypatch.setattr(PackedProjection, "forward", forward)
     result = run_projections(
-        layers, values, fuse_cuda_epilogue=True, cuda_tiled=request_tiling
+        layers,
+        values,
+        fuse_cuda_epilogue=True,
+        cuda_tiled=request_tiling,
+        cuda_mma=request_mma,
     )
     assert len(prepared) == 1 and prepared[0][0] is layers["query"]
     assert prepared[0][1] is values

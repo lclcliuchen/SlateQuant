@@ -3,6 +3,7 @@
 from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass, field
+from heapq import heappop, heappush
 from itertools import chain, islice
 from math import isfinite, prod
 
@@ -13,6 +14,7 @@ from .causal import _registered_payload
 from .evaluation import _payload_bytes, _storage_report, _tolerance
 from .model import _resolve_targets, plan_projection_bindings
 from .model_calibration import (
+    _compare_model_outputs,
     _copy_evaluation_batch,
     _forwards,
     _output_tensor,
@@ -40,6 +42,8 @@ class PrecisionTrial:
     estimated_tensor_bytes: int
     additive_ranking_mse: float
     model_ranking_mse: float
+    ranking_score: float | None = None
+    checkpoint_bytes: int | None = None
 
 
 @dataclass(frozen=True)
@@ -59,6 +63,12 @@ class PrecisionBudgetResult:
     held_out_report: dict | None = None
     projections: dict[str, PackedProjection] = field(default_factory=dict)
     model: nn.Module | None = None
+    search: str = "pareto"
+    ranking_metric: str = "mse"
+    search_complete: bool = False
+    allocations_considered: int = 0
+    max_checkpoint_bytes: int | None = None
+    measured_checkpoint_bytes: int | None = None
 
 
 @dataclass(frozen=True)
@@ -112,6 +122,51 @@ def _pareto_frontier(groups, fixed_bytes, budget, limit):
                 f"Precision budget Pareto frontier exceeded {limit} states"
             )
     return sorted(states, key=lambda value: (value.score, value.bytes, value.picks))
+
+
+def _joint_allocations(groups, fixed_bytes, budget, limit):
+    choices = tuple(groups)
+    minimum_bytes = [0] * (len(choices) + 1)
+    minimum_loss = [0.0] * (len(choices) + 1)
+    for index in reversed(range(len(choices))):
+        minimum_bytes[index] = minimum_bytes[index + 1] + min(
+            option.tensor_bytes for option in choices[index]
+        )
+        minimum_loss[index] = minimum_loss[index + 1] + min(
+            option.isolated_ranking_mse for option in choices[index]
+        )
+    if fixed_bytes + minimum_bytes[0] > budget:
+        return
+    if not isfinite(minimum_loss[0]):
+        raise ValueError("Additive precision ranking loss exceeds float64 range")
+    initial = _State(fixed_bytes, 0.0, ())
+    frontier = [(minimum_loss[0], 0, fixed_bytes + minimum_bytes[0], (), initial)]
+    while frontier:
+        *_, state = heappop(frontier)
+        index = len(state.picks)
+        if index == len(choices):
+            yield state
+            continue
+        for choice in choices[index]:
+            size = state.bytes + choice.tensor_bytes
+            best_size = size + minimum_bytes[index + 1]
+            if best_size > budget:
+                continue
+            score = state.score + choice.isolated_ranking_mse
+            best_score = score + minimum_loss[index + 1]
+            if not isfinite(best_score):
+                raise ValueError(
+                    "Additive precision ranking loss exceeds float64 range"
+                )
+            picks = state.picks + (choice.option,)
+            heappush(
+                frontier,
+                (best_score, -len(picks), best_size, picks, _State(size, score, picks)),
+            )
+            if len(frontier) > limit:
+                raise ValueError(
+                    f"Joint precision search frontier exceeded {limit} states"
+                )
 
 
 def _registered_tensors(model):
@@ -301,6 +356,13 @@ def _measure(model, projections, data, workload, forward, output):
     }
 
 
+def _bind_copy(model, projections):
+    bound = _copy_model(model)
+    if projections:
+        plan_projection_bindings(bound, projections).apply()
+    return bound
+
+
 def _ranking_candidates(
     model, targets, groups, estimates, packed, fits, rank, workload, forward, output
 ):
@@ -351,18 +413,34 @@ def plan_precision_budget(
     seed=0,
     forward=None,
     output=None,
+    search="pareto",
+    ranking_metric="mse",
+    max_checkpoint_bytes=None,
 ):
     """Select and bind a CPU precision allocation under a logical tensor budget.
 
     Each named layer maps option labels to LayerCalibrationOptions or `None`
     to retain the dense layer. Isolated ranking losses drive the exact additive
-    Pareto frontier, then a bounded set of combinations is ranked end to end.
+    Pareto frontier by default. Joint search preserves distinct complete
+    allocations, including equal-cost allocations with interacting errors.
+    Use logit KL to rank complete predictive distributions. An optional
+    checkpoint budget limits the exact serialized size of a packed model.
     A separately supplied held-out stream can measure or gate the chosen model.
     """
     if not isinstance(model, nn.Module):
         raise TypeError("Expected a torch.nn.Module")
     if not isinstance(workload, str) or not workload.strip():
         raise ValueError("Workload must be a nonempty name")
+    if search not in ("pareto", "joint"):
+        raise ValueError("Precision search must be 'pareto' or 'joint'")
+    if ranking_metric not in ("mse", "logit_kl"):
+        raise ValueError("Precision ranking metric must be 'mse' or 'logit_kl'")
+    logit_metrics = ranking_metric == "logit_kl"
+    if max_checkpoint_bytes is not None:
+        max_checkpoint_bytes = _integer(max_checkpoint_bytes, "Checkpoint byte budget")
+        if max_checkpoint_bytes < 0:
+            raise ValueError("Checkpoint byte budget must be nonnegative")
+        from .checkpoint import _model_checkpoint_bytes
     if fit_batches is ranking_batches or (
         held_out_batches is not None
         and (held_out_batches is fit_batches or held_out_batches is ranking_batches)
@@ -406,7 +484,16 @@ def plan_precision_budget(
     minimum = fixed + sum(min(choices.values()) for choices in estimates.values())
     if minimum > budget:
         return PrecisionBudgetResult(
-            "infeasible", False, budget, minimum, fixed, original
+            "infeasible",
+            False,
+            budget,
+            minimum,
+            fixed,
+            original,
+            search=search,
+            ranking_metric=ranking_metric,
+            search_complete=True,
+            max_checkpoint_bytes=max_checkpoint_bytes,
         )
 
     fit = _bounded_batches(fit_batches, max_batches, "fit")
@@ -424,34 +511,86 @@ def plan_precision_budget(
         forward,
         output,
     )
-    frontier = _pareto_frontier(list(reports.values()), fixed, budget, frontier_limit)
+    if search == "joint":
+        available = list(
+            islice(
+                _joint_allocations(reports.values(), fixed, budget, frontier_limit),
+                max_trials + 1,
+            )
+        )
+        frontier_size = 0
+        complete = len(available) <= max_trials
+    else:
+        available = _pareto_frontier(
+            list(reports.values()), fixed, budget, frontier_limit
+        )
+        frontier_size = len(available)
+        complete = False
 
     trials = []
     selected = None
     best_key = None
-    for state in frontier[:max_trials]:
+    considered = available[:max_trials]
+    for state in considered:
         allocation = dict(zip(reports, state.picks, strict=True))
         projections = {
             name: packed[name][label]
             for name, label in allocation.items()
             if label in packed[name]
         }
-        ranking = _measure(
-            reference, projections, rank, f"{workload} ranking", forward, output
-        )
+        candidate = None
+        checkpoint_bytes = None
+        if max_checkpoint_bytes is not None:
+            if not projections:
+                continue
+            candidate = _bind_copy(reference, projections)
+            checkpoint_bytes = _model_checkpoint_bytes(candidate)
+            if checkpoint_bytes > max_checkpoint_bytes:
+                continue
+        if candidate is not None or logit_metrics:
+            if candidate is None:
+                candidate = _bind_copy(reference, projections)
+            ranking = _compare_model_outputs(
+                _copy_model(reference),
+                candidate,
+                rank,
+                workload=f"{workload} ranking",
+                forward=forward,
+                output=output,
+                logit_metrics=logit_metrics,
+            )
+        else:
+            ranking = _measure(
+                reference, projections, rank, f"{workload} ranking", forward, output
+            )
         loss = ranking["error"]["mean_squared_error"]
-        trials.append(PrecisionTrial(allocation, state.bytes, state.score, loss))
-        key = (loss, state.bytes, state.picks)
+        score = ranking["logits"]["mean_kl_divergence"] if logit_metrics else loss
+        trials.append(
+            PrecisionTrial(
+                allocation, state.bytes, state.score, loss, score, checkpoint_bytes
+            )
+        )
+        key = (score, state.bytes, checkpoint_bytes or 0, state.picks)
         if best_key is None or key < best_key:
             best_key = key
-            selected = (state, allocation, projections, ranking)
+            selected = (state, allocation, projections, ranking, checkpoint_bytes)
 
+    selection_report = {
+        "search": search,
+        "ranking_metric": ranking_metric,
+        "search_complete": complete,
+        "allocations_considered": len(considered),
+        "max_checkpoint_bytes": max_checkpoint_bytes,
+        "frontier_size": frontier_size,
+        "candidates": reports,
+    }
     if selected is None:
-        raise RuntimeError("No precision allocation remained under the checked budget")
-    state, allocation, projections, ranking = selected
-    bound = _copy_model(reference)
-    if projections:
-        plan_projection_bindings(bound, projections).apply()
+        status = "checkpoint_infeasible" if complete else "search_exhausted"
+        return PrecisionBudgetResult(
+            status, False, budget, minimum, fixed, original, **selection_report
+        )
+    state, allocation, projections, ranking, checkpoint_bytes = selected
+    bound = _bind_copy(reference, projections)
     actual = _registered_payload(bound)
     if (
         actual["uninitialized_tensors"]
@@ -461,14 +600,32 @@ def plan_precision_budget(
         raise RuntimeError(
             "The bound model did not match the checked tensor byte budget"
         )
+    if (
+        checkpoint_bytes is not None
+        and _model_checkpoint_bytes(bound) != checkpoint_bytes
+    ):
+        raise RuntimeError(
+            "The bound model did not match the checked checkpoint byte budget"
+        )
 
     held_out = None
     status = "selected"
     if held_out_batches is not None:
         data = _bounded_batches(held_out_batches, max_batches, "held-out")
-        held_out = _measure(
-            reference, projections, data, f"{workload} held-out", forward, output
-        )
+        if logit_metrics:
+            held_out = _compare_model_outputs(
+                _copy_model(reference),
+                _bind_copy(reference, projections),
+                data,
+                workload=f"{workload} held-out",
+                forward=forward,
+                output=output,
+                logit_metrics=True,
+            )
+        else:
+            held_out = _measure(
+                reference, projections, data, f"{workload} held-out", forward, output
+            )
         if (
             max_held_out_mse is not None
             and held_out["error"]["mean_squared_error"] > max_held_out_mse
@@ -485,11 +642,11 @@ def plan_precision_budget(
         original_model_bytes=original,
         measured_model_bytes=actual["logical_tensor_bytes"],
         allocation=allocation,
-        candidates=reports,
         trials=tuple(trials),
-        frontier_size=len(frontier),
         ranking_report=ranking,
         held_out_report=held_out,
         projections=projections,
         model=bound,
+        measured_checkpoint_bytes=checkpoint_bytes,
+        **selection_report,
     )

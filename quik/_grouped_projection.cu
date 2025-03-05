@@ -1,5 +1,4 @@
-// Packed INT4 or INT8 activations and weights. Each warp computes one output
-// at a time.
+// Grouped projection over packed INT4 or INT8 activations and weights.
 
 namespace {
 
@@ -483,6 +482,120 @@ __device__ __forceinline__ void project(const PackedGroups& tiles,
   }
 }
 
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800 && __CUDA_ARCH__ < 900
+constexpr int kMmaRows = 16;
+constexpr int kMmaColumns = 8;
+constexpr int kMmaDepth = 64;
+
+__device__ __forceinline__ unsigned int mma_fragment(const unsigned char* codes,
+                                                     int first, int width) {
+  const int lanes = width - first;
+  if (codes == nullptr || lanes <= 0) {
+    return 0;
+  }
+  const int byte = first / 2;
+  if (lanes >= 8) {
+    // A group can have an odd byte stride, so load without a word alignment
+    // requirement. The low nibble represents the first element.
+    return pack_bytes(codes, byte, byte + 4);
+  }
+  return pack_bytes(codes, byte, (width + 1) / 2) &
+         (0xffffffffu >> (32 - 4 * lanes));
+}
+
+struct MmaFragments {
+  unsigned int activation[4];
+  unsigned int weight[2];
+};
+
+__device__ __forceinline__ MmaFragments
+mma_fragments(const unsigned char* upper, const unsigned char* lower,
+              const unsigned char* weight, int first, int width, int lane) {
+  // The PTX m16n8k64 fragment assigns two rows of A, one column of B,
+  // and two K slices to each lane of a four-lane group.
+  const int k = first + (lane % 4) * 8;
+  return {
+      {mma_fragment(upper, k, width), mma_fragment(lower, k, width),
+       mma_fragment(upper, k + 32, width), mma_fragment(lower, k + 32, width)},
+      {mma_fragment(weight, k, width), mma_fragment(weight, k + 32, width)}};
+}
+
+__device__ __forceinline__ void mma_accumulate(const MmaFragments& fragments,
+                                               int (&dots)[4]) {
+  asm volatile(
+      "mma.sync.aligned.m16n8k64.row.col.s32.s4.s4.s32 "
+      "{%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, "
+      "{%0, %1, %2, %3};"
+      : "+r"(dots[0]), "+r"(dots[1]), "+r"(dots[2]), "+r"(dots[3])
+      : "r"(fragments.activation[0]), "r"(fragments.activation[1]),
+        "r"(fragments.activation[2]), "r"(fragments.activation[3]),
+        "r"(fragments.weight[0]), "r"(fragments.weight[1]));
+}
+
+__device__ __forceinline__ const unsigned char* mma_group(
+    const unsigned char* codes, long long item, long long items,
+    long long group, const PackedGroups& tiles) {
+  return item < items
+             ? codes + (item * tiles.groups + group) * tiles.packed_width
+             : nullptr;
+}
+
+__device__ __forceinline__ void project_mma(const PackedGroups& tiles,
+                                            double* result) {
+  const int lane = threadIdx.x % warpSize;
+  const int warps = blockDim.x / warpSize;
+  const long long start =
+      static_cast<long long>(blockIdx.x) * warps + threadIdx.x / warpSize;
+  const long long stride = static_cast<long long>(gridDim.x) * warps;
+  const long long row_tiles = (tiles.rows + kMmaRows - 1) / kMmaRows;
+  const long long column_tiles =
+      (tiles.outputs + kMmaColumns - 1) / kMmaColumns;
+
+  for (long long tile = start; tile < row_tiles * column_tiles;
+       tile += stride) {
+    const long long first_row = tile / column_tiles * kMmaRows + lane / 4;
+    const long long first_column = tile % column_tiles * kMmaColumns;
+    const long long weight_column = first_column + lane / 4;
+    const long long result_column = first_column + 2 * (lane % 4);
+    double outputs[4]{};
+    for (long long group = 0; group < tiles.groups; ++group) {
+      const auto* upper =
+          mma_group(tiles.activations, first_row, tiles.rows, group, tiles);
+      const auto* lower =
+          mma_group(tiles.activations, first_row + 8, tiles.rows, group, tiles);
+      const auto* weight =
+          mma_group(tiles.weights, weight_column, tiles.outputs, group, tiles);
+      int dots[4]{};
+      // Even the lanes of a partial tile participate in every warp MMA.
+      // INT32 is sufficient for a full group (at most 131072 * 64).
+      for (int k = 0; k < tiles.width; k += kMmaDepth) {
+        const auto fragments =
+            mma_fragments(upper, lower, weight, k, tiles.width, lane);
+        mma_accumulate(fragments, dots);
+      }
+#pragma unroll
+      for (int cell = 0; cell < 4; ++cell) {
+        const long long row = first_row + (cell / 2) * 8;
+        const long long column = result_column + cell % 2;
+        if (row < tiles.rows && column < tiles.outputs) {
+          outputs[cell] += scaled_group<false, false>(
+              tiles, {dots[cell], 0}, row * tiles.groups + group,
+              column * tiles.groups + group);
+        }
+      }
+    }
+#pragma unroll
+    for (int cell = 0; cell < 4; ++cell) {
+      const long long row = first_row + (cell / 2) * 8;
+      const long long column = result_column + cell % 2;
+      if (row < tiles.rows && column < tiles.outputs) {
+        result[row * tiles.outputs + column] = outputs[cell];
+      }
+    }
+  }
+}
+#endif
+
 template <bool sparse>
 __device__ __forceinline__ void project_fused(const PackedGroups& tiles,
                                               const FusedOutput& epilogue) {
@@ -576,6 +689,22 @@ extern "C" __global__ void quik_grouped_projection(
                          nullptr, nullptr, nullptr, rows, outputs, groups,
                          width, packed_width, bits, activation_bits},
                         GroupOutput{result});
+}
+
+extern "C" __global__ void quik_mma_grouped_projection(
+    const unsigned char* activations, const float* activation_scales,
+    const unsigned char* weights, const float* weight_scales, double* result,
+    long long rows, long long outputs, long long groups, int width,
+    int packed_width, int bits, int activation_bits) {
+  const PackedGroups tiles{
+      activations, activation_scales, weights, weight_scales,  nullptr,
+      nullptr,     nullptr,           rows,    outputs,        groups,
+      width,       packed_width,      bits,    activation_bits};
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800 && __CUDA_ARCH__ < 900
+  project_mma(tiles, result);
+#else
+  project<false, false>(tiles, GroupOutput{result});
+#endif
 }
 
 extern "C" __global__ void quik_sparse_24_projection(
