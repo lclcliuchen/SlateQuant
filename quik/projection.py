@@ -591,10 +591,18 @@ class PackedProjection(nn.Module):
 
     @classmethod
     def from_linear(cls, module, **options):
-        """Replace a CPU nn.Linear without keeping its dense weight."""
-        if not isinstance(module, nn.Linear):
-            raise TypeError("Expected a torch.nn.Linear module")
-        return cls.from_weight(module.weight, bias=module.bias, **options)
+        """Pack a CPU nn.Linear or a stock Transformers Conv1D projection."""
+        if isinstance(module, nn.Linear):
+            return cls.from_weight(module.weight, bias=module.bias, **options)
+        from .model import _projection_dimensions, _projection_kind, _projection_weight
+
+        kind = _projection_kind(module, "Source projection")
+        _projection_dimensions(module, "Source projection", kind)
+        packed = cls.from_weight(
+            _projection_weight(module, kind), bias=module.bias, **options
+        )
+        packed._source_projection_kind = kind
+        return packed
 
     def _integer_weights(self, group, width):
         signed = signed_codes(self.codes[:, group], self.shape.bits)
@@ -766,6 +774,7 @@ class PackedProjection(nn.Module):
         activations=None,
         *,
         input=None,
+        x=None,
         fuse_cuda_epilogue=False,
         cuda_tiled=False,
         cuda_mma=False,
@@ -776,10 +785,10 @@ class PackedProjection(nn.Module):
             raise TypeError("cuda_tiled must be a boolean")
         if not isinstance(cuda_mma, bool):
             raise TypeError("cuda_mma must be a boolean")
-        if input is not None:
-            if activations is not None:
+        if input is not None or x is not None:
+            if activations is not None or (input is not None and x is not None):
                 raise TypeError("Pass activations through a single argument")
-            activations = input
+            activations = input if input is not None else x
         geometry = self.shape
         prepared = isinstance(activations, PreparedActivations)
         device = self._execution_device(validate_cpu=prepared)

@@ -21,7 +21,12 @@ from .archive import (
     atomic_output,
 )
 from .budget import _copy_model
-from .model import _resolve_targets, plan_projection_bindings
+from .model import (
+    _LINEAR_KIND,
+    _SOURCE_TYPES,
+    _resolve_targets,
+    plan_projection_bindings,
+)
 from .projection import PackedProjection
 
 _MAGIC = b"QUIKMC01"
@@ -69,14 +74,19 @@ def _module_groups(model):
 
 
 def _topology(groups, packed=()):
-    return [
-        {
-            "paths": list(paths),
-            "type": f"{kind.__module__}.{kind.__qualname__}",
-        }
-        for paths, module in groups
-        for kind in (nn.Linear if paths[0] in packed else type(module),)
-    ]
+    records = []
+    for paths, module in groups:
+        if paths[0] in packed:
+            kind = getattr(module, "_source_projection_kind", _LINEAR_KIND)
+            if not isinstance(kind, str) or kind not in _SOURCE_TYPES:
+                raise ValueError(
+                    f"Unknown checkpoint source projection kind at {paths[0]!r}"
+                )
+            qualified = _SOURCE_TYPES[kind]
+        else:
+            qualified = f"{type(module).__module__}.{type(module).__qualname__}"
+        records.append({"paths": list(paths), "type": qualified})
+    return records
 
 
 def _check_storage(tensors):

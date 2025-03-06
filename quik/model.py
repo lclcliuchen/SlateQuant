@@ -2,12 +2,21 @@
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from sys import modules
 from weakref import ReferenceType, ref
 
 import torch
 from torch import nn
 
 from .projection import PackedProjection
+
+_LINEAR_KIND = "linear"
+_CONV1D_KIND = "conv1d"
+_HF_PROJECTION_MODULE = "transformers.pytorch_utils"
+_SOURCE_TYPES = {
+    _LINEAR_KIND: f"{nn.Linear.__module__}.{nn.Linear.__qualname__}",
+    _CONV1D_KIND: f"{_HF_PROJECTION_MODULE}.Conv1D",
+}
 
 
 @dataclass(frozen=True)
@@ -19,6 +28,7 @@ class LinearBinding:
     inputs: int
     outputs: int
     has_bias: bool
+    source_kind: str = _LINEAR_KIND
 
 
 @dataclass(frozen=True)
@@ -28,9 +38,67 @@ class _PlannedBinding:
     packed: PackedProjection
 
 
-def _check_linear(layer, name):
-    if type(layer) is not nn.Linear:
-        raise TypeError(f"{name!r} must be a plain torch.nn.Linear")
+def _projection_kind(layer, name):
+    if type(layer) is nn.Linear:
+        return _LINEAR_KIND
+    # An instance of the optional provider's class already has its module loaded.
+    provider = modules.get(_HF_PROJECTION_MODULE)
+    if provider is not None and type(layer) is vars(provider).get("Conv1D"):
+        return _CONV1D_KIND
+    raise TypeError(
+        f"{name!r} must be a plain torch.nn.Linear or transformers.pytorch_utils.Conv1D"
+    )
+
+
+def _projection_dimensions(layer, name, kind):
+    weight, bias = layer.weight, layer.bias
+    if (
+        weight is None
+        or nn.parameter.is_lazy(weight)
+        or weight.layout != torch.strided
+        or weight.dtype != torch.float32
+        or weight.ndim != 2
+        or not min(weight.shape)
+    ):
+        raise ValueError(f"{name!r} must have a dense float32 {kind} weight")
+    if kind == _CONV1D_KIND:
+        inputs, outputs = weight.shape
+        declared = (getattr(layer, "nx", inputs), getattr(layer, "nf", None))
+    else:
+        outputs, inputs = weight.shape
+        declared = (layer.in_features, layer.out_features)
+    if (inputs, outputs) != declared:
+        raise ValueError(
+            f"{name!r} must have a dense float32 {kind} weight of the declared shape"
+        )
+    if bias is None and kind == _CONV1D_KIND:
+        raise ValueError(f"{name!r} requires a dense float32 Conv1D bias")
+    if bias is not None and (
+        nn.parameter.is_lazy(bias)
+        or bias.layout != torch.strided
+        or bias.dtype != torch.float32
+        or bias.shape != (outputs,)
+    ):
+        raise ValueError(
+            f"{name!r} must have a dense float32 bias of the declared shape"
+        )
+    return inputs, outputs
+
+
+def _projection_weight(layer, kind):
+    return layer.weight.T if kind == _CONV1D_KIND else layer.weight
+
+
+def _projection_input(args, kwargs):
+    return (
+        args[0]
+        if args
+        else kwargs.get("input", kwargs.get("x", kwargs.get("activations")))
+    )
+
+
+def _check_projection(layer, name):
+    kind = _projection_kind(layer, name)
     if layer.training:
         raise ValueError(f"{name!r} must be in evaluation mode")
     if (
@@ -53,26 +121,7 @@ def _check_linear(layer, name):
         )
     ):
         raise ValueError(f"{name!r} has registered hooks")
-    weight, bias = layer.weight, layer.bias
-    if (
-        weight is None
-        or nn.parameter.is_lazy(weight)
-        or weight.layout != torch.strided
-        or weight.dtype != torch.float32
-        or weight.shape != (layer.out_features, layer.in_features)
-    ):
-        raise ValueError(
-            f"{name!r} must have a dense float32 linear weight of the declared shape"
-        )
-    if bias is not None and (
-        nn.parameter.is_lazy(bias)
-        or bias.layout != torch.strided
-        or bias.dtype != torch.float32
-        or bias.shape != (layer.out_features,)
-    ):
-        raise ValueError(
-            f"{name!r} must have a dense float32 bias of the declared shape"
-        )
+    return kind, _projection_dimensions(layer, name, kind)
 
 
 def _resolve_targets(model, names):
@@ -106,7 +155,7 @@ def _resolve_targets(model, names):
         if not isinstance(name, str) or not name or name not in paths:
             raise ValueError(f"Unknown registered child layer {name!r}")
         target = paths[name]
-        _check_linear(target, name)
+        kind, (inputs, outputs) = _check_projection(target, name)
         if id(target) in targets:
             raise ValueError(
                 f"Name {name!r} refers to a tied module that already has a projection"
@@ -119,9 +168,10 @@ def _resolve_targets(model, names):
         binding = LinearBinding(
             name,
             tuple(sorted(aliases[id(target)])),
-            target.in_features,
-            target.out_features,
+            inputs,
+            outputs,
             target.bias is not None,
+            kind,
         )
         targets[id(target)] = (binding, target)
     return paths, tuple(targets.values())
@@ -151,7 +201,9 @@ def _copy_projection(source, binding):
     *copies, masks = [
         tensor.detach().clone() if tensor is not None else None for tensor in buffers
     ]
-    return PackedProjection(source.shape, *copies, masks=masks).eval()
+    packed = PackedProjection(source.shape, *copies, masks=masks).eval()
+    packed._source_projection_kind = binding.source_kind
+    return packed
 
 
 class ProjectionBindingPlan:

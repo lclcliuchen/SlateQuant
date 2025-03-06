@@ -14,7 +14,13 @@ from torch import nn
 from ._gptq import _DEFAULT_BLOCK_SIZE, _DEFAULT_DAMPING, _weight_method_options
 from .calibration import calibrate_projection
 from .evaluation import _LogitMetrics, _tolerance
-from .model import LinearBinding, _resolve_targets, plan_projection_bindings
+from .model import (
+    LinearBinding,
+    _projection_input,
+    _projection_weight,
+    _resolve_targets,
+    plan_projection_bindings,
+)
 from .projection import (
     PackedProjection,
     ProjectionShape,
@@ -112,7 +118,7 @@ class _ActivationReservoir:
         self.calls = 0
 
     def capture(self, module, args, kwargs):
-        value = args[0] if args else kwargs.get("input")
+        value = _projection_input(args, kwargs)
         label = f"Activation for {self.binding.name!r}"
         tensor = _dense_tensor(value, label, _CPU)
         if (
@@ -263,9 +269,10 @@ def _fit_model_calibration(targets, options, capture, count, *, seed, batch_rows
         keep, packing = options[name]
         sample = capture[name]
         rows = sample.samples()
-        residual = rank_residual_columns(layer.weight, rows, keep) if keep else ()
+        weight = _projection_weight(layer, binding.source_kind)
+        residual = rank_residual_columns(weight, rows, keep) if keep else ()
         fitted = calibrate_projection(
-            layer.weight,
+            weight,
             rows,
             bias=layer.bias,
             residual_columns=residual,

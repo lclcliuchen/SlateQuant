@@ -342,8 +342,10 @@ def test_tiled_cuda_dispatch_preserves_packed_abi_and_fallback(
         ((17, 35, 63), (8, 0), "dense", True, True, "quik_tiled_dense_projection"),
         ((17, 35, 65), (8, 0), "a8", True, True, "quik_tiled_dense_projection"),
         ((17, 35, 65), (8, 0), "w8", True, True, "quik_tiled_dense_projection"),
-        ((17, 35, 65), (8, 0), "affine", False, True, "quik_affine_grouped_projection"),
-        ((17, 35, 65), (8, 0), "min-offset", True, True, "quik_tiled_dense_projection"),
+        ((17, 35, 65), (8, 0), "affine", False, True, "quik_mma_grouped_projection"),
+        ((17, 35, 65), (8, 0), "min-offset", True, True, "quik_mma_grouped_projection"),
+        ((17, 35, 65), (9, 0), "affine", False, True, "quik_affine_grouped_projection"),
+        ((17, 35, 65), (9, 0), "min-offset", True, True, "quik_tiled_dense_projection"),
         ((17, 35, 65), (8, 0), "sparse", True, True, "quik_tiled_sparse_projection"),
         (
             (17, 35, 65),
@@ -372,11 +374,11 @@ def test_mma_dispatch_limits_precision_layout_and_device(
     activation_scales = torch.ones((rows, 2))
     weight_scales = torch.ones((outputs, 2))
     offsets = (
-        torch.zeros((rows, 2), dtype=torch.int32)
+        torch.full((rows, 2), -8 if kind == "min-offset" else 3, dtype=torch.int32)
         if kind in ("affine", "min-offset")
         else None
     )
-    minimums = torch.zeros((rows, 2)) if kind == "min-offset" else None
+    minimums = torch.full((rows, 2), 4.25) if kind == "min-offset" else None
     bias = torch.ones(outputs) if kind == "fused" else None
     capability_queries = []
 
@@ -411,7 +413,12 @@ def test_mma_dispatch_limits_precision_layout_and_device(
         assert result.dtype == torch.float64
         buffers = (codes, activation_scales, weights, weight_scales, result)
         assert [view.data.ptr for view in args[:5]] == [t.data_ptr() for t in buffers]
-        assert args[5:] == (rows, outputs, 2, width, packed_width, 4, 4)
+        for pointer, metadata in zip(args[5:7], (offsets, minimums), strict=True):
+            if metadata is None:
+                assert isinstance(pointer, np.uint64) and pointer == 0
+            else:
+                assert pointer.data.ptr == metadata.data_ptr()
+        assert args[7:] == (rows, outputs, 2, width, packed_width, 4, 4)
 
 
 def test_tiled_grid_covers_partial_tiles_and_caps_large_grid():
@@ -467,22 +474,35 @@ def cuda_device():
 
 @pytest.mark.cuda
 @pytest.mark.parametrize(
-    ("row_shape", "outputs", "features", "group_size"),
-    [((16,), 8, 128, 64), ((2, 9), 35, 195, 129)],
+    ("row_shape", "outputs", "features", "group_size", "mode", "precision"),
+    [
+        ((16,), 8, 128, 64, "symmetric", None),
+        ((2, 9), 35, 195, 129, "symmetric", None),
+        ((17,), 11, 179, 67, "affine", None),
+        ((2, 9), 35, 195, 129, "min-offset", "float16"),
+        ((2, 9), 35, 195, 129, "min-offset", "bfloat16"),
+    ],
 )
 def test_cuda_mma_matches_warp_for_raw_prepared_and_partial_tiles(
-    cuda_device, monkeypatch, row_shape, outputs, features, group_size
+    cuda_device, monkeypatch, row_shape, outputs, features, group_size, mode, precision
 ):
     if torch.cuda.get_device_capability(cuda_device)[0] != 8:
         pytest.skip("Warp INT4 MMA tests require CUDA compute capability 8.x")
     generator = torch.Generator().manual_seed(4180)
     weight = torch.randn(outputs, features, generator=generator)
     cpu_inputs = torch.randn(*row_shape, features * 2, generator=generator)[..., ::2]
+    if mode != "symmetric":
+        # Shift most rows and force both quantized extrema in the first row.
+        cpu_inputs.add_(5.0)
+        cpu_inputs[0, ..., 5] = -125.0
+        cpu_inputs[0, ..., 15] = 121.0
     layer = PackedProjection.from_weight(
         weight,
         bits=4,
         group_size=group_size,
         activation_bits=4,
+        activation_mode=mode,
+        activation_dtype=precision,
         residual_columns=(3, features - 1),
         bias=torch.randn(outputs, generator=generator),
     )

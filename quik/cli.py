@@ -311,7 +311,7 @@ def main(argv=None):
         command.add_argument(
             "--cuda-mma",
             action="store_true",
-            help="Use CUDA warp MMA for eligible dense symmetric INT4 projections.",
+            help="Use CUDA warp MMA for eligible dense INT4 projections.",
         )
 
     inspect = commands.add_parser(

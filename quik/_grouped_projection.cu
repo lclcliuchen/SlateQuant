@@ -532,6 +532,12 @@ __device__ __forceinline__ void mma_accumulate(const MmaFragments& fragments,
         "r"(fragments.weight[0]), "r"(fragments.weight[1]));
 }
 
+__device__ __forceinline__ unsigned int biased_nibble_pairs(unsigned int word) {
+  constexpr unsigned int low_nibbles = 0x0f0f0f0fu;
+  const unsigned int biased = word ^ 0x88888888u;
+  return (biased & low_nibbles) + ((biased >> 4) & low_nibbles);
+}
+
 __device__ __forceinline__ const unsigned char* mma_group(
     const unsigned char* codes, long long item, long long items,
     long long group, const PackedGroups& tiles) {
@@ -540,6 +546,7 @@ __device__ __forceinline__ const unsigned char* mma_group(
              : nullptr;
 }
 
+template <bool affine, bool min_offset = false>
 __device__ __forceinline__ void project_mma(const PackedGroups& tiles,
                                             double* result) {
   const int lane = threadIdx.x % warpSize;
@@ -566,21 +573,41 @@ __device__ __forceinline__ void project_mma(const PackedGroups& tiles,
       const auto* weight =
           mma_group(tiles.weights, weight_column, tiles.outputs, group, tiles);
       int dots[4]{};
+      int weight_sum = 0;
       // Even the lanes of a partial tile participate in every warp MMA.
       // INT32 is sufficient for a full group (at most 131072 * 64).
       for (int k = 0; k < tiles.width; k += kMmaDepth) {
         const auto fragments =
             mma_fragments(upper, lower, weight, k, tiles.width, lane);
         mma_accumulate(fragments, dots);
+        if (affine) {
+          // Each byte holds four biased nibbles whose sum is at most 60.
+          // Subtract the bias for all sixteen codes, including zero padding.
+          const unsigned int biased_weights =
+              biased_nibble_pairs(fragments.weight[0]) +
+              biased_nibble_pairs(fragments.weight[1]);
+          weight_sum = __dp4a(0x01010101, static_cast<int>(biased_weights),
+                              weight_sum - 128);
+        }
+      }
+      int weight_sums[2]{};
+      if (affine) {
+        // A quartet owns one B column. The two C columns owned by this
+        // lane obtain their sums from the corresponding B quartets.
+        weight_sum += __shfl_xor_sync(0xffffffffu, weight_sum, 1);
+        weight_sum += __shfl_xor_sync(0xffffffffu, weight_sum, 2);
+        const int first_source = 8 * (lane % 4);
+        weight_sums[0] = __shfl_sync(0xffffffffu, weight_sum, first_source);
+        weight_sums[1] = __shfl_sync(0xffffffffu, weight_sum, first_source + 4);
       }
 #pragma unroll
       for (int cell = 0; cell < 4; ++cell) {
         const long long row = first_row + (cell / 2) * 8;
         const long long column = result_column + cell % 2;
         if (row < tiles.rows && column < tiles.outputs) {
-          outputs[cell] += scaled_group<false, false>(
-              tiles, {dots[cell], 0}, row * tiles.groups + group,
-              column * tiles.groups + group);
+          outputs[cell] += scaled_group<affine, min_offset>(
+              tiles, {dots[cell], weight_sums[cell % 2]},
+              row * tiles.groups + group, column * tiles.groups + group);
         }
       }
     }
@@ -596,9 +623,9 @@ __device__ __forceinline__ void project_mma(const PackedGroups& tiles,
 }
 #endif
 
-template <bool sparse>
-__device__ __forceinline__ void project_fused(const PackedGroups& tiles,
-                                              const FusedOutput& epilogue) {
+template <bool sparse, typename Output>
+__device__ __forceinline__ void dispatch_grouped(const PackedGroups& tiles,
+                                                 const Output& epilogue) {
   if (tiles.minimums != nullptr) {
     project<sparse, true, true>(tiles, epilogue);
   } else if (tiles.zero_points != nullptr) {
@@ -694,16 +721,23 @@ extern "C" __global__ void quik_grouped_projection(
 extern "C" __global__ void quik_mma_grouped_projection(
     const unsigned char* activations, const float* activation_scales,
     const unsigned char* weights, const float* weight_scales, double* result,
-    long long rows, long long outputs, long long groups, int width,
-    int packed_width, int bits, int activation_bits) {
+    const int* zero_points, const float* minimums, long long rows,
+    long long outputs, long long groups, int width, int packed_width, int bits,
+    int activation_bits) {
   const PackedGroups tiles{
       activations, activation_scales, weights, weight_scales,  nullptr,
-      nullptr,     nullptr,           rows,    outputs,        groups,
+      zero_points, minimums,          rows,    outputs,        groups,
       width,       packed_width,      bits,    activation_bits};
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800 && __CUDA_ARCH__ < 900
-  project_mma(tiles, result);
+  if (minimums != nullptr) {
+    project_mma<true, true>(tiles, result);
+  } else if (zero_points != nullptr) {
+    project_mma<true>(tiles, result);
+  } else {
+    project_mma<false>(tiles, result);
+  }
 #else
-  project<false, false>(tiles, GroupOutput{result});
+  dispatch_grouped<false>(tiles, GroupOutput{result});
 #endif
 }
 
@@ -785,8 +819,8 @@ extern "C" __global__ void quik_fused_grouped_projection(
       result, residual_source, residual_columns, residual_weight,
       bias,   row_stride,      lane_stride,      residual_count};
   if (masks != nullptr) {
-    project_fused<true>(tiles, epilogue);
+    dispatch_grouped<true>(tiles, epilogue);
   } else {
-    project_fused<false>(tiles, epilogue);
+    dispatch_grouped<false>(tiles, epilogue);
   }
 }

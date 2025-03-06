@@ -10,7 +10,7 @@ from torch import nn
 
 from .budget import _bounded_batches, _copy_model
 from .causal import _registered_payload
-from .model import _resolve_targets, plan_projection_bindings
+from .model import _projection_input, _resolve_targets, plan_projection_bindings
 from .model_calibration import (
     LayerCalibrationReport,
     _calibration_settings,
@@ -100,9 +100,7 @@ def _traced_forward(forward, stages, records, expected=None):
                         f"Progressive groups execute out of order: {name!r} ran after {previous[1]!r}"
                     )
                 previous = current, name
-                value = (
-                    args[0] if args else kwargs.get("input", kwargs.get("activations"))
-                )
+                value = _projection_input(args, kwargs)
                 shape = tuple(value.shape) if torch.is_tensor(value) else None
                 fingerprint.update(repr((name, shape)).encode("utf-8") + b"\0")
 

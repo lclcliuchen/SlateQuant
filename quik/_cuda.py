@@ -127,7 +127,6 @@ def grouped_projection(
     use_mma = (
         mma
         and bits == activation_bits == 4
-        and mode == "symmetric"
         and masks is None
         and not fused
         and packed_width == activation_bytes
@@ -194,7 +193,7 @@ def grouped_projection(
             np.int64(lane_stride),
             np.int32(residual_count),
         )
-    elif use_tiles:
+    elif use_tiles or use_mma:
         arrays += packed_metadata if masks is not None else (zero_points, minimums)
     else:
         arrays += tuple(tensor for tensor in packed_metadata if tensor is not None)

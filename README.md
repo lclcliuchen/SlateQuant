@@ -59,16 +59,17 @@ quik run attention.quik activations.npy query.npy --name query --device cuda --c
 
 Use `--cuda-mma` with `run` or `run-many`, or pass `cuda_mma=True` to a
 `PackedProjection` or `run_projections`. The opt-in path selects CUDA devices
-with compute capability 8.x and dense, symmetric W4/A4 projections with at least
-16 input rows, eight outputs, and a logical group width of 64 or more. Each warp
-loads signed nibbles directly from the packed buffers and accumulates a 16 by 8
-output tile in INT32. Partial rows, columns, and K slices are zero padded. The
-projection still applies group scales in float64 and supports a separate residual
-and bias epilogue.
+with compute capability 8.x and dense W4/A4 projections with at least 16 input
+rows, eight outputs, and a logical group width of 64 or more. Each warp loads
+signed nibbles directly from the packed buffers and accumulates a 16 by 8 output
+tile in INT32. Partial rows, columns, and K slices are zero padded. For affine
+and min-offset activations, the warp sums the same packed weights to apply the
+integer zero-point correction and, when present, the real minimum. Group scaling
+and the separate residual and bias epilogue still use float64.
 [NVIDIA INT4 MMA fragment layout](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#warp-level-matrix-fragment-mma-16864)
 
-For other devices, smaller shapes, affine or min-offset activations, 2:4
-weights, or an active fused epilogue, execution uses the regular CUDA kernel.
+For other devices, smaller shapes, A8/W8, 2:4 weights, or an active fused
+epilogue, execution uses the regular CUDA kernel.
 Add `--cuda-tiled` or `cuda_tiled=True` to allow the tiled fallback. The register
 mapping and group output have been checked against a CPU oracle. CUDA tests
 compare with the regular kernel on compute capability 8.x. Device throughput
@@ -357,9 +358,10 @@ for binding in plan.bindings:
 plan.apply()
 ```
 
-Targets must be plain, unhooked FP32 `torch.nn.Linear` layers in a CPU
-model. Packed shapes and bias presence must match. Applying the plan sets
-the registered children in place, leaving untouched children as they are.
+Targets must be plain, unhooked FP32 `torch.nn.Linear` or stock
+`transformers.pytorch_utils.Conv1D` projections in a CPU model. Packed
+shapes and bias presence must match. Applying the plan sets the registered
+children in place, leaving untouched children as they are.
 Use the model on the CPU or move the entire bound model and inputs to the
 same CUDA device for inference.
 
@@ -369,6 +371,28 @@ is also registered by a distinct module.
 The plan copies the packed tensors and checks that the targets and aliases
 still match before replacing anything. Configure the model before starting
 concurrent inference.
+
+### Pack stock GPT-2 projections
+
+Stock GPT-2 stores Conv1D weights in input-by-output order. The binding
+and calibration APIs handle that orientation using the original model
+paths. Install Transformers separately to work with GPT-2.
+
+```python
+from quik import LayerCalibrationOptions, calibrate_model, plan_projection_bindings
+
+path = "transformer.h.0.attn.c_attn"
+result = calibrate_model(
+    gpt2,
+    {path: LayerCalibrationOptions(bits=4, activation_bits=8, group_size=64)},
+    fit_token_batches,
+)
+plan_projection_bindings(gpt2.eval(), result.projections).apply()
+```
+
+This also works with progressive calibration, causal evaluation and
+mixed-precision budget selection. To pack a projection without a fit
+stream, pass the stock layer to `PackedProjection.from_linear`.
 
 ### Save and restore a packed model
 
@@ -387,7 +411,9 @@ Loading returns an isolated CPU model in evaluation mode. It verifies the
 registered module hierarchy, alias groups, tensor dtypes and shapes, packed
 projection invariants, exact byte count, and payload checksum. Tied tensor
 objects and shared projection paths keep their identities within the restored
-model. The caller's template is untouched on success and failure.
+model. A checkpoint made from stock Conv1D targets loads against the
+same Conv1D architecture. The caller's template is untouched on success
+and failure.
 
 The checkpoint stores a bounded JSON manifest, little-endian tensor bytes,
 and a SHA-256 checksum. Payloads stream in 1 MiB chunks with a configurable
