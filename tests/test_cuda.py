@@ -105,9 +105,9 @@ def test_cuda_device_selection_checks_index_and_capability_before_dispatch(
 
 
 @pytest.mark.parametrize("gathered", [False, True])
-@pytest.mark.parametrize("activation_bits", [4, 8])
+@pytest.mark.parametrize("activation_bits,mma", [(4, False), (8, False), (4, True)])
 def test_fused_launch_uses_outlier_rows_and_one_fp32_result(
-    monkeypatch, gathered, activation_bits
+    monkeypatch, gathered, activation_bits, mma
 ):
     calls = []
     recorded = []
@@ -118,8 +118,8 @@ def test_fused_launch_uses_outlier_rows_and_one_fp32_result(
             tensor=tensor, data=SimpleNamespace(ptr=tensor.data_ptr())
         )
 
-    def kernel(grid, block, arguments):
-        calls.append((grid, block, arguments))
+    def kernel(grid, block, arguments, *, shared_mem=0):
+        calls.append((grid, block, arguments, shared_mem))
         arguments[4].tensor.fill_(5)
 
     cupy = SimpleNamespace(
@@ -131,32 +131,37 @@ def test_fused_launch_uses_outlier_rows_and_one_fp32_result(
     )
 
     def select(name):
-        assert name == "quik_fused_grouped_projection"
+        assert name == (
+            "quik_mma_fused_grouped_projection"
+            if mma
+            else "quik_fused_grouped_projection"
+        )
         return cupy, kernel
 
     monkeypatch.setattr(cuda_backend, "require_cuda_device", lambda _: 0)
     monkeypatch.setattr(cuda_backend, "_cuda_kernel", select)
     monkeypatch.setattr(torch.cuda, "current_stream", lambda _: stream)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda _: (8, 0))
     monkeypatch.setattr(
         torch.Tensor,
         "record_stream",
         lambda self, value: recorded.append((self, value)),
     )
     pack_a4 = activation_bits == 4
-    width = 5 if pack_a4 else 4
+    rows, outputs, width = (17, 9, 65) if mma else (3, 2, 5 if pack_a4 else 4)
     weight_bytes = (width + 1) // 2
     codes = torch.zeros(
-        3,
+        rows,
         2,
         weight_bytes if pack_a4 else width,
         dtype=torch.uint8 if pack_a4 else torch.int8,
     )
-    steps = torch.ones(3, 2)
-    weights = torch.zeros(2, 2, weight_bytes, dtype=torch.uint8)
-    scales = torch.ones(2, 2)
-    source = torch.arange(42, dtype=torch.float32).reshape(3, 14)[:, 1::2]
+    steps = torch.ones(rows, 2)
+    weights = torch.zeros(outputs, 2, weight_bytes, dtype=torch.uint8)
+    scales = torch.ones(outputs, 2)
+    source = torch.arange(rows * 14, dtype=torch.float32).reshape(rows, 14)[:, 1::2]
     indices = torch.tensor([1, 6], dtype=torch.int64)
-    residual = torch.ones(2, 2)
+    residual = torch.ones(outputs, 2)
     if gathered:
         source = source.index_select(1, indices)
         indices = None
@@ -171,13 +176,15 @@ def test_fused_launch_uses_outlier_rows_and_one_fp32_result(
         residual_source=source,
         residual_columns=indices,
         residual_weight=residual,
+        mma=mma,
     )
 
     assert result.dtype == torch.float32
-    torch.testing.assert_close(result, torch.full((3, 2), 5.0), rtol=0, atol=0)
+    torch.testing.assert_close(result, torch.full((rows, outputs), 5.0), rtol=0, atol=0)
     assert len(calls) == 1
-    grid, block, arguments = calls[0]
-    assert (grid, block) == ((2,), (128,))
+    grid, block, arguments, shared_mem = calls[0]
+    assert (grid, block) == ((1 if mma else 2,), (128,))
+    assert shared_mem == (4096 if mma else 0)
     null_pointers = (5, 6, 7, 9, 11) if gathered else (5, 6, 7, 11)
     assert all(
         isinstance(arguments[index], np.uint64) and arguments[index] == 0
@@ -188,8 +195,8 @@ def test_fused_launch_uses_outlier_rows_and_one_fp32_result(
             assert arguments[index].tensor.data_ptr() == tensor.data_ptr()
     assert arguments[0].tensor.data_ptr() == codes.data_ptr()
     assert arguments[12:] == (
-        3,
-        2,
+        rows,
+        outputs,
         2,
         width,
         weight_bytes,
@@ -353,7 +360,23 @@ def test_tiled_cuda_dispatch_preserves_packed_abi_and_fallback(
             "fused",
             True,
             True,
+            "quik_mma_fused_grouped_projection",
+        ),
+        (
+            (17, 35, 65),
+            (9, 0),
+            "fused",
+            True,
+            True,
             "quik_tiled_dense_fused_projection",
+        ),
+        (
+            (17, 35, 65),
+            (8, 0),
+            "sparse-fused",
+            True,
+            True,
+            "quik_tiled_sparse_fused_projection",
         ),
     ],
 )
@@ -366,7 +389,7 @@ def test_mma_dispatch_limits_precision_layout_and_device(
     activation_bytes = (width * activation_bits + 7) // 8
     packed_width = (width * bits + 7) // 8
     masks = None
-    if kind == "sparse":
+    if kind in ("sparse", "sparse-fused"):
         packed_width = (width + 3) // 4
         masks = torch.full((outputs, 2, (width + 7) // 8), 0x33, dtype=torch.uint8)
     codes = torch.zeros((rows, 2, activation_bytes), dtype=torch.uint8)
@@ -379,7 +402,7 @@ def test_mma_dispatch_limits_precision_layout_and_device(
         else None
     )
     minimums = torch.full((rows, 2), 4.25) if kind == "min-offset" else None
-    bias = torch.ones(outputs) if kind == "fused" else None
+    bias = torch.ones(outputs) if kind in ("fused", "sparse-fused") else None
     capability_queries = []
 
     def get_capability(index):
@@ -407,18 +430,27 @@ def test_mma_dispatch_limits_precision_layout_and_device(
     assert result.shape == (rows, outputs)
     if not mma:
         assert not capability_queries
-    if name == "quik_mma_grouped_projection":
+    if name.startswith("quik_mma_"):
         assert capability_queries == [0]
         assert grid == ((1,) if rows == 16 else (3,))
-        assert result.dtype == torch.float64
         buffers = (codes, activation_scales, weights, weight_scales, result)
         assert [view.data.ptr for view in args[:5]] == [t.data_ptr() for t in buffers]
-        for pointer, metadata in zip(args[5:7], (offsets, minimums), strict=True):
+        if bias is not None:
+            assert result.dtype == torch.float32
+            pointers = (None, offsets, minimums, None, None, None, bias)
+            dimensions = (rows, outputs, 2, width, packed_width, 4, 4, 0, 0, 0)
+        else:
+            assert result.dtype == torch.float64
+            pointers = (offsets, minimums)
+            dimensions = (rows, outputs, 2, width, packed_width, 4, 4)
+        for pointer, metadata in zip(
+            args[5 : 5 + len(pointers)], pointers, strict=True
+        ):
             if metadata is None:
                 assert isinstance(pointer, np.uint64) and pointer == 0
             else:
                 assert pointer.data.ptr == metadata.data_ptr()
-        assert args[7:] == (rows, outputs, 2, width, packed_width, 4, 4)
+        assert args[5 + len(pointers) :] == dimensions
 
 
 def test_tiled_grid_covers_partial_tiles_and_caps_large_grid():
@@ -496,6 +528,11 @@ def test_cuda_mma_matches_warp_for_raw_prepared_and_partial_tiles(
         cpu_inputs.add_(5.0)
         cpu_inputs[0, ..., 5] = -125.0
         cpu_inputs[0, ..., 15] = 121.0
+    residuals = (3, features - 1)
+    if row_shape == (16,):
+        residuals = ()
+    elif precision == "bfloat16":
+        residuals = tuple(range(20, 57))
     layer = PackedProjection.from_weight(
         weight,
         bits=4,
@@ -503,13 +540,14 @@ def test_cuda_mma_matches_warp_for_raw_prepared_and_partial_tiles(
         activation_bits=4,
         activation_mode=mode,
         activation_dtype=precision,
-        residual_columns=(3, features - 1),
-        bias=torch.randn(outputs, generator=generator),
+        residual_columns=residuals,
+        bias=torch.randn(outputs, generator=generator) if mode != "affine" else None,
     )
     expected = layer(cpu_inputs)
     layer.to(cuda_device)
     inputs = cpu_inputs.to(cuda_device)
     baseline = layer(inputs)
+    baseline_fused = layer(inputs, fuse_cuda_epilogue=True)
     prepared = layer.prepare_activations(inputs)
     names = []
     load_kernel = cuda_backend._cuda_kernel
@@ -521,10 +559,18 @@ def test_cuda_mma_matches_warp_for_raw_prepared_and_partial_tiles(
     monkeypatch.setattr(cuda_backend, "_cuda_kernel", record)
     result = layer(inputs, cuda_mma=True, cuda_tiled=True)
     reused = layer(prepared, cuda_mma=True)
-    assert names == ["quik_mma_grouped_projection", "quik_mma_grouped_projection"]
+    fused = layer(inputs, cuda_mma=True, cuda_tiled=True, fuse_cuda_epilogue=True)
+    reused_fused = layer(prepared, cuda_mma=True, fuse_cuda_epilogue=True)
+    assert (
+        names
+        == ["quik_mma_grouped_projection"] * 2
+        + ["quik_mma_fused_grouped_projection"] * 2
+    )
     torch.testing.assert_close(result, baseline, rtol=0, atol=0)
     torch.testing.assert_close(reused, baseline, rtol=0, atol=0)
     torch.testing.assert_close(result.cpu(), expected, rtol=2e-5, atol=2e-5)
+    torch.testing.assert_close(fused, baseline_fused, rtol=0, atol=0)
+    torch.testing.assert_close(reused_fused, baseline_fused, rtol=0, atol=0)
 
 
 @pytest.mark.cuda

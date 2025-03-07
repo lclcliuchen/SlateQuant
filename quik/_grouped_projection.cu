@@ -486,6 +486,7 @@ __device__ __forceinline__ void project(const PackedGroups& tiles,
 constexpr int kMmaRows = 16;
 constexpr int kMmaColumns = 8;
 constexpr int kMmaDepth = 64;
+constexpr int kMmaCells = kMmaRows * kMmaColumns;
 
 __device__ __forceinline__ unsigned int mma_fragment(const unsigned char* codes,
                                                      int first, int width) {
@@ -546,9 +547,10 @@ __device__ __forceinline__ const unsigned char* mma_group(
              : nullptr;
 }
 
-template <bool affine, bool min_offset = false>
-__device__ __forceinline__ void project_mma(const PackedGroups& tiles,
-                                            double* result) {
+template <bool affine, bool min_offset = false, bool fused = false>
+__device__ __forceinline__ void project_mma(
+    const PackedGroups& tiles, double* result,
+    const FusedOutput* epilogue = nullptr, double* tile_results = nullptr) {
   const int lane = threadIdx.x % warpSize;
   const int warps = blockDim.x / warpSize;
   const long long start =
@@ -560,7 +562,8 @@ __device__ __forceinline__ void project_mma(const PackedGroups& tiles,
 
   for (long long tile = start; tile < row_tiles * column_tiles;
        tile += stride) {
-    const long long first_row = tile / column_tiles * kMmaRows + lane / 4;
+    const long long row_start = tile / column_tiles * kMmaRows;
+    const long long first_row = row_start + lane / 4;
     const long long first_column = tile % column_tiles * kMmaColumns;
     const long long weight_column = first_column + lane / 4;
     const long long result_column = first_column + 2 * (lane % 4);
@@ -616,9 +619,51 @@ __device__ __forceinline__ void project_mma(const PackedGroups& tiles,
       const long long row = first_row + (cell / 2) * 8;
       const long long column = result_column + cell % 2;
       if (row < tiles.rows && column < tiles.outputs) {
-        result[row * tiles.outputs + column] = outputs[cell];
+        if (!fused) {
+          result[row * tiles.outputs + column] = outputs[cell];
+        } else if (tile_results == nullptr) {
+          epilogue->store(row * tiles.outputs + column, row, column, 0,
+                          outputs[cell]);
+        } else {
+          tile_results[(row - row_start) * kMmaColumns + column -
+                       first_column] = outputs[cell];
+        }
       }
     }
+    if (fused && tile_results != nullptr) {
+      // The warp owns its scratch slice. Switch from four cells per lane to
+      // one cell per warp so the residual sum keeps the usual reduction order.
+      __syncwarp();
+      for (int out_row = 0;
+           out_row < kMmaRows && row_start + out_row < tiles.rows; ++out_row) {
+        const long long row = row_start + out_row;
+        for (int out_column = 0; out_column < kMmaColumns &&
+                                 first_column + out_column < tiles.outputs;
+             ++out_column) {
+          const long long column = first_column + out_column;
+          const double value =
+              lane == 0 ? tile_results[out_row * kMmaColumns + out_column]
+                        : 0.0;
+          epilogue->store(row * tiles.outputs + column, row, column, lane,
+                          value);
+        }
+      }
+      __syncwarp();
+    }
+  }
+}
+
+template <bool fused>
+__device__ __forceinline__ void dispatch_mma(const PackedGroups& tiles,
+                                             double* result,
+                                             const FusedOutput* epilogue,
+                                             double* tile_results) {
+  if (tiles.minimums != nullptr) {
+    project_mma<true, true, fused>(tiles, result, epilogue, tile_results);
+  } else if (tiles.zero_points != nullptr) {
+    project_mma<true, false, fused>(tiles, result, epilogue, tile_results);
+  } else {
+    project_mma<false, false, fused>(tiles, result, epilogue, tile_results);
   }
 }
 #endif
@@ -729,13 +774,7 @@ extern "C" __global__ void quik_mma_grouped_projection(
       zero_points, minimums,          rows,    outputs,        groups,
       width,       packed_width,      bits,    activation_bits};
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800 && __CUDA_ARCH__ < 900
-  if (minimums != nullptr) {
-    project_mma<true, true>(tiles, result);
-  } else if (zero_points != nullptr) {
-    project_mma<true>(tiles, result);
-  } else {
-    project_mma<false>(tiles, result);
-  }
+  dispatch_mma<false>(tiles, result, nullptr, nullptr);
 #else
   dispatch_grouped<false>(tiles, GroupOutput{result});
 #endif
@@ -823,4 +862,31 @@ extern "C" __global__ void quik_fused_grouped_projection(
   } else {
     dispatch_grouped<false>(tiles, epilogue);
   }
+}
+
+extern "C" __global__ void quik_mma_fused_grouped_projection(
+    const unsigned char* activations, const float* activation_scales,
+    const unsigned char* weights, const float* weight_scales, float* result,
+    const unsigned char* masks, const int* zero_points, const float* minimums,
+    const float* residual_source, const long long* residual_columns,
+    const float* residual_weight, const float* bias, long long rows,
+    long long outputs, long long groups, int width, int packed_width, int bits,
+    int activation_bits, long long row_stride, long long lane_stride,
+    int residual_count) {
+  const PackedGroups tiles{
+      activations, activation_scales, weights, weight_scales,  masks,
+      zero_points, minimums,          rows,    outputs,        groups,
+      width,       packed_width,      bits,    activation_bits};
+  const FusedOutput epilogue{
+      result, residual_source, residual_columns, residual_weight,
+      bias,   row_stride,      lane_stride,      residual_count};
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800 && __CUDA_ARCH__ < 900
+  extern __shared__ double scratch[];
+  double* tile_results = residual_count != 0
+                             ? scratch + (threadIdx.x / warpSize) * kMmaCells
+                             : nullptr;
+  dispatch_mma<true>(tiles, nullptr, &epilogue, tile_results);
+#else
+  dispatch_grouped<false>(tiles, epilogue);
+#endif
 }

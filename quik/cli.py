@@ -34,9 +34,9 @@ def _array(path):
 def _pack(args):
     weight = _array(args.weight)
     bias = _array(args.bias) if args.bias is not None else None
-    if args.calibration is None and args.keep:
+    if args.calibration is None and (args.keep or args.keep_fraction):
         raise ValueError(
-            "--keep requires representative input rows supplied with --calibration"
+            "--keep and --keep-fraction require representative rows supplied with --calibration"
         )
     if args.calibration is None and args.fit_scales:
         raise ValueError(
@@ -53,7 +53,15 @@ def _pack(args):
         raise ValueError("Hessian options require --weight-method gptq or sparsegpt")
     samples = _array(args.calibration) if args.calibration is not None else None
     residual = (
-        rank_residual_columns(weight, samples, args.keep) if samples is not None else ()
+        rank_residual_columns(
+            weight,
+            samples,
+            args.keep,
+            fraction=args.keep_fraction,
+            method=args.residual_selection,
+        )
+        if samples is not None
+        else ()
     )
     options = dict(
         bits=args.bits,
@@ -250,7 +258,21 @@ def main(argv=None):
     )
     pack.add_argument("--bias", type=Path)
     pack.add_argument("--calibration", type=Path)
-    pack.add_argument("--keep", type=int, default=0)
+    pack.add_argument(
+        "--keep", type=int, default=0, help="Minimum floating input feature count."
+    )
+    pack.add_argument(
+        "--keep-fraction",
+        type=float,
+        default=0.0,
+        help="Keep at least floor(input width × fraction) floating input features.",
+    )
+    pack.add_argument(
+        "--residual-selection",
+        choices=("weighted-peak", "activation-peak"),
+        default="weighted-peak",
+        help="Rank floating features by weighted peaks or activation peaks alone.",
+    )
     pack.add_argument(
         "--fit-scales",
         action="store_true",

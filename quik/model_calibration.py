@@ -26,6 +26,8 @@ from .projection import (
     ProjectionShape,
     _dense_tensor,
     _integer,
+    _residual_count,
+    _select_residual_columns,
     rank_residual_columns,
 )
 
@@ -47,6 +49,8 @@ class LayerCalibrationOptions:
     gptq_block_size: int = _DEFAULT_BLOCK_SIZE
     gptq_damping: float = _DEFAULT_DAMPING
     activation_bits: int | None = None
+    keep_fraction: float = 0.0
+    residual_selection: str = "weighted-peak"
 
 
 @dataclass(frozen=True)
@@ -63,6 +67,8 @@ class LayerCalibrationReport:
     clip_mean_squared_error: float | None = None
     gptq_mean_squared_error: float | None = None
     sparsegpt_mean_squared_error: float | None = None
+    residual_selection: str = "weighted-peak"
+    peak_profile_rows: int = 0
 
 
 @dataclass(frozen=True)
@@ -106,8 +112,20 @@ def _run_batch(model, batch, forward, phase, number, output=None):
         raise RuntimeError(f"{phase} forward failed at batch {number}") from error
 
 
+def _gather_activation_rows(tensor, row_ids):
+    if tensor.ndim == 1:
+        return tensor.unsqueeze(0)
+    if tensor.is_contiguous():
+        return tensor.view(-1, tensor.shape[-1])[row_ids]
+    indices = []
+    for size in reversed(tensor.shape[:-1]):
+        indices.append(row_ids % size)
+        row_ids = row_ids // size
+    return tensor[tuple(reversed(indices))]
+
+
 class _ActivationReservoir:
-    def __init__(self, binding, limit, seed):
+    def __init__(self, binding, limit, seed, *, track_peaks=False):
         self.binding = binding
         self.limit = limit
         self.rng = Random(f"{seed}:{binding.paths[0]}")
@@ -116,6 +134,30 @@ class _ActivationReservoir:
         )
         self.observed = 0
         self.calls = 0
+        self.peaks = (
+            torch.zeros(binding.inputs, device=_CPU, dtype=torch.float32)
+            if track_peaks
+            else None
+        )
+
+    def _update_peaks(self, tensor, count, label):
+        # Limit temporary activation storage even when a forward has many tokens.
+        chunk_rows = max(1, (1 << 18) // self.binding.inputs)
+        matrix = (
+            tensor.view(-1, self.binding.inputs) if tensor.is_contiguous() else None
+        )
+        for start in range(0, count, chunk_rows):
+            stop = min(start + chunk_rows, count)
+            if matrix is None:
+                block = _gather_activation_rows(
+                    tensor, torch.arange(start, stop, device=_CPU, dtype=torch.long)
+                )
+            else:
+                block = matrix[start:stop]
+            peaks = block.abs().amax(0)
+            if not torch.isfinite(peaks).all():
+                raise ValueError(f"{label} contains a non-finite peak profile value")
+            torch.maximum(self.peaks, peaks, out=self.peaks)
 
     def capture(self, module, args, kwargs):
         value = _projection_input(args, kwargs)
@@ -131,6 +173,8 @@ class _ActivationReservoir:
             )
         self.calls += 1
         count = tensor.numel() // self.binding.inputs
+        if self.peaks is not None:
+            self._update_peaks(tensor, count, label)
         selected = {}
         # Draw a slot for each new row. Gather only the surviving rows from this call.
         for index in range(count):
@@ -142,17 +186,8 @@ class _ActivationReservoir:
                 selected[slot] = index
         if not selected:
             return
-        if tensor.ndim == 1:
-            rows = tensor.unsqueeze(0)
-        else:
-            row_ids = torch.tensor(
-                list(selected.values()), device=_CPU, dtype=torch.long
-            )
-            indices = []
-            for size in reversed(tensor.shape[:-1]):
-                indices.append(row_ids % size)
-                row_ids = row_ids // size
-            rows = tensor[tuple(reversed(indices))]
+        row_ids = torch.tensor(list(selected.values()), device=_CPU, dtype=torch.long)
+        rows = _gather_activation_rows(tensor, row_ids)
         if not torch.isfinite(rows).all():
             raise ValueError(f"{label} contains a non-finite sampled value")
         self.values[list(selected)] = rows
@@ -175,11 +210,13 @@ def _packing_options(binding, options):
     if options.activation_bits is not None:
         layout["activation_bits"] = options.activation_bits
     ProjectionShape(binding.inputs, binding.outputs, **layout)
-    keep = _integer(options.keep, f"Residual feature count for {binding.name!r}")
-    if not 0 <= keep <= binding.inputs:
-        raise ValueError(
-            f"Residual feature count for {binding.name!r} must fit the input width"
-        )
+    keep = _residual_count(
+        binding.inputs,
+        options.keep,
+        options.keep_fraction,
+        options.residual_selection,
+        label=f"Residual feature count for {binding.name!r}",
+    )
     selection = options.sparsity_selection
     if selection not in ("magnitude", "activation") or (
         selection == "activation" and options.sparsity != "2:4"
@@ -197,6 +234,7 @@ def _packing_options(binding, options):
         "weight_method": options.weight_method,
         "gptq_block_size": block_size,
         "gptq_damping": damping,
+        "residual_selection": options.residual_selection,
     }
 
 
@@ -223,7 +261,13 @@ def _capture_model_calibration(
             for binding, _ in targets
         }
         capture = {
-            binding.name: _ActivationReservoir(binding, max_rows, seed)
+            binding.name: _ActivationReservoir(
+                binding,
+                max_rows,
+                seed,
+                track_peaks=bool(options[binding.name][0])
+                and layers[binding.name].residual_selection == "activation-peak",
+            )
             for binding, _ in targets
         }
         count = 0
@@ -270,7 +314,10 @@ def _fit_model_calibration(targets, options, capture, count, *, seed, batch_rows
         sample = capture[name]
         rows = sample.samples()
         weight = _projection_weight(layer, binding.source_kind)
-        residual = rank_residual_columns(weight, rows, keep) if keep else ()
+        if sample.peaks is not None:
+            residual = _select_residual_columns(sample.peaks, keep)
+        else:
+            residual = rank_residual_columns(weight, rows, keep) if keep else ()
         fitted = calibrate_projection(
             weight,
             rows,
@@ -293,6 +340,8 @@ def _fit_model_calibration(targets, options, capture, count, *, seed, batch_rows
             fitted.clip_mean_squared_error,
             fitted.gptq_mean_squared_error,
             fitted.sparsegpt_mean_squared_error,
+            packing["residual_selection"],
+            sample.observed if sample.peaks is not None else 0,
         )
     return ModelCalibrationResult(projections, reports, count, seed)
 

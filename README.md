@@ -65,11 +65,11 @@ signed nibbles directly from the packed buffers and accumulates a 16 by 8 output
 tile in INT32. Partial rows, columns, and K slices are zero padded. For affine
 and min-offset activations, the warp sums the same packed weights to apply the
 integer zero-point correction and, when present, the real minimum. Group scaling
-and the separate residual and bias epilogue still use float64.
+and residual and bias arithmetic still use float64.
 [NVIDIA INT4 MMA fragment layout](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#warp-level-matrix-fragment-mma-16864)
 
-For other devices, smaller shapes, A8/W8, 2:4 weights, or an active fused
-epilogue, execution uses the regular CUDA kernel.
+For other devices, smaller shapes, A8/W8, or 2:4 weights, execution uses the
+regular CUDA kernel.
 Add `--cuda-tiled` or `cuda_tiled=True` to allow the tiled fallback. The register
 mapping and group output have been checked against a CPU oracle. CUDA tests
 compare with the regular kernel on compute capability 8.x. Device throughput
@@ -93,6 +93,11 @@ This removes the separate residual matrix multiplication and output
 conversion. Dense and 2:4 layouts work with all three activation modes.
 The CPU, wider residual sets, and layers with neither residuals nor bias
 use the regular projection path.
+
+Eligible dense W4/A4 projections can combine `--cuda-mma` with
+`--fuse-cuda-epilogue`. Bias-only tiles store directly from the MMA lanes.
+For residuals, each warp stages its FP64 tile in shared memory, then applies
+the same lane order and reduction as the regular fused kernel.
 
 Float16 and bfloat16 inputs follow the existing input conversion and
 activation mode. The fused warp reduction can round its float64 residual
@@ -293,6 +298,30 @@ clipping fractions, including the default max-absolute scale, and selects the
 one with the lowest mean squared error on the supplied rows. Ties favor less
 clipping. Fit on representative samples and measure error on held-out rows
 before deployment.
+
+### Retain floating-point input features
+
+`--keep` sets a minimum count of retained columns. `--keep-fraction`
+sets a second minimum based on the input width, rounded down. The larger
+count applies. Use `--residual-selection activation-peak` to choose the
+columns with the highest absolute calibration activations. The default
+`weighted-peak` multiplies that peak by the column's largest absolute weight.
+
+```bash
+python -m quik pack weight.npy mixed.quik --bits 4 --activation-bits 4 \
+  --activation-mode affine --calibration fit.npy --fit-scales \
+  --keep-fraction 0.125 --residual-selection activation-peak
+```
+
+The same options are available as `keep`, `keep_fraction` and
+`residual_selection` in `calibrate_projection` and
+`LayerCalibrationOptions`. With `activation-peak`, model calibration
+profiles every observed fit row in bounded chunks, including rows outside
+the reservoir used to fit weight scales. Only the resulting columns are
+persisted. The archive stores FP32 residual weights and sorted indices.
+Retained lanes carry zero weight codes in the integer layout. Mixed
+precision budgeting counts both payloads. Use independent held-out inputs
+to assess quality at a given byte budget.
 
 ### Fit dense weights with GPTQ error feedback
 

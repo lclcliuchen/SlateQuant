@@ -256,7 +256,9 @@ def calibrate_smoothed_projection(
             "Choose explicit residual columns or automatic residual selection"
         )
     if auto:
-        residual = rank_residual_columns(source, fit, auto)
+        residual = rank_residual_columns(
+            source, fit, auto, method=packing["residual_selection"]
+        )
     packing.update(bias=bias, batch_rows=batch_rows, residual_columns=residual)
     identity = calibrate_projection(source, fit, **packing).projection
     baseline = _measure(identity, selection, source, bias, batch_rows)

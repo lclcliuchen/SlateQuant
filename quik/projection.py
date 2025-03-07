@@ -331,18 +331,40 @@ def _sparsity_gram(shape, selection, rows):
     return activation_gram(rows)
 
 
-@torch.no_grad()
-def rank_residual_columns(weight, calibration, count):
-    """Select input features by the product of peak activation and peak weight."""
-    count = _integer(count, "Residual column count")
-    weight = _finite_float(weight, "Weight")
-    rows = _matching_input_rows(weight, calibration, "Calibration")
-    if not 0 <= count <= weight.shape[-1]:
-        raise ValueError("Residual column count must fit the input width")
-    scores = rows.abs().amax(0).double()
-    scores *= weight.abs().amax(0)
+def _residual_count(width, count, fraction, method, *, label="Residual column count"):
+    count = _integer(count, label)
+    if not 0 <= count <= width:
+        raise ValueError(f"{label} must fit the input width")
+    if (
+        isinstance(fraction, bool)
+        or not isinstance(fraction, Real)
+        or not 0 <= fraction <= 1
+    ):
+        raise ValueError("Residual feature fraction must be a real number in [0, 1]")
+    if method not in ("weighted-peak", "activation-peak"):
+        raise ValueError(
+            "Residual selection must be 'weighted-peak' or 'activation-peak'"
+        )
+    return max(count, int(width * fraction))
+
+
+def _select_residual_columns(scores, count):
     selected = scores.argsort(descending=True, stable=True)[:count]
     return tuple(sorted(selected.tolist()))
+
+
+@torch.no_grad()
+def rank_residual_columns(
+    weight, calibration, count=0, *, fraction=0.0, method="weighted-peak"
+):
+    """Rank calibration peaks, optionally scaled by each input's peak weight."""
+    weight = _finite_float(weight, "Weight")
+    rows = _matching_input_rows(weight, calibration, "Calibration")
+    count = _residual_count(weight.shape[-1], count, fraction, method)
+    scores = rows.abs().amax(0)
+    if method == "weighted-peak":
+        scores = scores.double() * weight.abs().amax(0)
+    return _select_residual_columns(scores, count)
 
 
 class PackedProjection(nn.Module):

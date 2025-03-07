@@ -19,7 +19,9 @@ from .projection import (
     _finite_float,
     _integer,
     _matching_input_rows,
+    _residual_count,
     _sparsity_gram,
+    rank_residual_columns,
 )
 
 
@@ -64,6 +66,9 @@ def calibrate_projection(
     weight_method="clip",
     gptq_block_size=_DEFAULT_BLOCK_SIZE,
     gptq_damping=_DEFAULT_DAMPING,
+    keep=0,
+    keep_fraction=0.0,
+    residual_selection="weighted-peak",
 ):
     """Fit a packed projection by minimizing representative output MSE.
 
@@ -73,6 +78,7 @@ def calibrate_projection(
     clipping candidate. Optional GPTQ feedback refits dense integer codes, and
     SparseGPT refits both the physical 2:4 masks and codes. Feedback uses the
     selected clip lattice and is kept when it improves calibration error.
+    A retention count or fraction selects floating columns from fit inputs.
     """
     source = _finite_float(weight, "Weight")
     rows = _matching_input_rows(source, calibration, "Calibration")
@@ -95,8 +101,18 @@ def calibrate_projection(
         gptq_damping,
         shape.sparsity,
     )
+    count = _residual_count(shape.inputs, keep, keep_fraction, residual_selection)
+    residual_columns = tuple(residual_columns)
+    if count:
+        if residual_columns:
+            raise ValueError(
+                "Choose explicit residual columns or automatic residual selection"
+            )
+        residual_columns = rank_residual_columns(
+            source, rows, count, method=residual_selection
+        )
     gram = _sparsity_gram(shape, sparsity_selection, rows)
-    options = {"residual_columns": tuple(residual_columns), "bias": bias, "gram": gram}
+    options = {"residual_columns": residual_columns, "bias": bias, "gram": gram}
     best_clip = 1.0
     best = PackedProjection._pack_weight(source, shape, **options)
     reference_weight = source.double()

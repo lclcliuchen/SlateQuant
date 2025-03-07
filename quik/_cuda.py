@@ -15,6 +15,7 @@ _TILE_MIN_WIDTH = 32
 _MMA_ROWS = 16
 _MMA_COLUMNS = 8
 _MMA_MIN_WIDTH = 64
+_MMA_RESIDUAL_SHARED_BYTES = _WARPS_PER_BLOCK * _MMA_ROWS * _MMA_COLUMNS * 8
 MAX_FUSED_RESIDUALS = 128
 _KERNEL_NAMES = {
     (False, "symmetric"): "quik_grouped_projection",
@@ -48,7 +49,7 @@ def require_cuda_device(device):
     return index
 
 
-@lru_cache(maxsize=12)
+@lru_cache(maxsize=13)
 def _cuda_kernel(name):
     try:
         import cupy
@@ -128,7 +129,6 @@ def grouped_projection(
         mma
         and bits == activation_bits == 4
         and masks is None
-        and not fused
         and packed_width == activation_bytes
         and rows >= _MMA_ROWS
         and outputs >= _MMA_COLUMNS
@@ -143,7 +143,11 @@ def grouped_projection(
         and activation_width >= _TILE_MIN_WIDTH
     )
     if use_mma:
-        name = "quik_mma_grouped_projection"
+        name = (
+            "quik_mma_fused_grouped_projection"
+            if fused
+            else "quik_mma_grouped_projection"
+        )
         blocks = _mma_blocks(rows, outputs)
     elif use_tiles:
         name = _TILED_KERNEL_NAMES[masks is not None, fused]
@@ -172,6 +176,7 @@ def grouped_projection(
         np.int32(bits),
         np.int32(activation_bits),
     )
+    launch_options = {}
     if fused:
         residual_count = 0
         row_stride, lane_stride = 0, 0
@@ -182,6 +187,8 @@ def grouped_projection(
             residual_weight = residual_weight.resolve_neg().contiguous()
             residual_count = residual_weight.shape[1]
             row_stride, lane_stride = residual_source.stride()
+        if use_mma and residual_count:
+            launch_options["shared_mem"] = _MMA_RESIDUAL_SHARED_BYTES
         arrays += packed_metadata + (
             residual_source,
             residual_columns,
@@ -218,5 +225,6 @@ def grouped_projection(
             (blocks,),
             (_THREADS,),
             (*arguments, *dimensions),
+            **launch_options,
         )
     return result
