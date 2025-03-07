@@ -353,7 +353,13 @@ def test_tiled_cuda_dispatch_preserves_packed_abi_and_fallback(
         ((17, 35, 65), (8, 0), "min-offset", True, True, "quik_mma_grouped_projection"),
         ((17, 35, 65), (9, 0), "affine", False, True, "quik_affine_grouped_projection"),
         ((17, 35, 65), (9, 0), "min-offset", True, True, "quik_tiled_dense_projection"),
-        ((17, 35, 65), (8, 0), "sparse", True, True, "quik_tiled_sparse_projection"),
+        ((17, 35, 65), (8, 0), "sparse", True, True, "quik_mma_sparse_projection"),
+        ((8, 16, 64), (8, 0), "sparse-w8", False, True, "quik_mma_sparse_projection"),
+        ((8, 16, 64), (8, 9), "sparse-a8", False, True, "quik_mma_sparse_projection"),
+        ((7, 16, 64), (8, 0), "sparse", False, True, "quik_sparse_24_projection"),
+        ((8, 15, 64), (8, 0), "sparse", False, True, "quik_sparse_24_projection"),
+        ((8, 16, 63), (8, 0), "sparse", False, True, "quik_sparse_24_projection"),
+        ((17, 35, 65), (9, 0), "sparse", True, True, "quik_tiled_sparse_projection"),
         (
             (17, 35, 65),
             (8, 0),
@@ -384,13 +390,13 @@ def test_mma_dispatch_limits_precision_layout_and_device(
     record_cuda_launches, monkeypatch, shape, capability, kind, tiled, mma, selected
 ):
     rows, outputs, width = shape
-    activation_bits = 8 if kind == "a8" else 4
-    bits = 8 if kind == "w8" else 4
+    activation_bits = 8 if kind in ("a8", "sparse-a8") else 4
+    bits = 8 if kind in ("w8", "sparse-w8") else 4
     activation_bytes = (width * activation_bits + 7) // 8
     packed_width = (width * bits + 7) // 8
     masks = None
-    if kind in ("sparse", "sparse-fused"):
-        packed_width = (width + 3) // 4
+    if kind.startswith("sparse"):
+        packed_width = ((width + 3) // 4) * (bits // 4)
         masks = torch.full((outputs, 2, (width + 7) // 8), 0x33, dtype=torch.uint8)
     codes = torch.zeros((rows, 2, activation_bytes), dtype=torch.uint8)
     weights = torch.zeros((outputs, 2, packed_width), dtype=torch.uint8)
@@ -432,7 +438,7 @@ def test_mma_dispatch_limits_precision_layout_and_device(
         assert not capability_queries
     if name.startswith("quik_mma_"):
         assert capability_queries == [0]
-        assert grid == ((1,) if rows == 16 else (3,))
+        assert grid == ((1,) if rows in (8, 16) else (3,))
         buffers = (codes, activation_scales, weights, weight_scales, result)
         assert [view.data.ptr for view in args[:5]] == [t.data_ptr() for t in buffers]
         if bias is not None:
@@ -441,8 +447,10 @@ def test_mma_dispatch_limits_precision_layout_and_device(
             dimensions = (rows, outputs, 2, width, packed_width, 4, 4, 0, 0, 0)
         else:
             assert result.dtype == torch.float64
-            pointers = (offsets, minimums)
-            dimensions = (rows, outputs, 2, width, packed_width, 4, 4)
+            pointers = (
+                (masks, offsets, minimums) if masks is not None else (offsets, minimums)
+            )
+            dimensions = (rows, outputs, 2, width, packed_width, bits, activation_bits)
         for pointer, metadata in zip(
             args[5 : 5 + len(pointers)], pointers, strict=True
         ):
@@ -451,6 +459,32 @@ def test_mma_dispatch_limits_precision_layout_and_device(
             else:
                 assert pointer.data.ptr == metadata.data_ptr()
         assert args[5 + len(pointers) :] == dimensions
+
+
+@pytest.mark.parametrize("invalid", ["weight width", "mask width", "mask dtype"])
+def test_sparse_mma_rejects_invalid_payload_before_launch(
+    record_cuda_launches, invalid
+):
+    masks = torch.zeros((16, 1, 7 if invalid == "mask width" else 8), dtype=torch.uint8)
+    if invalid == "mask dtype":
+        masks = masks.to(torch.int8)
+    activations = torch.zeros((8, 1, 32), dtype=torch.uint8)
+    weights = torch.zeros(
+        (16, 1, 15 if invalid == "weight width" else 16), dtype=torch.uint8
+    )
+    with pytest.raises(ValueError, match="matching packed weights and masks"):
+        cuda_backend.grouped_projection(
+            activations,
+            torch.ones(8, 1),
+            weights,
+            torch.ones(16, 1),
+            4,
+            activation_bits=4,
+            activation_width=64,
+            masks=masks,
+            mma=True,
+        )
+    assert record_cuda_launches == []
 
 
 def test_tiled_grid_covers_partial_tiles_and_caps_large_grid():
@@ -571,6 +605,63 @@ def test_cuda_mma_matches_warp_for_raw_prepared_and_partial_tiles(
     torch.testing.assert_close(result.cpu(), expected, rtol=2e-5, atol=2e-5)
     torch.testing.assert_close(fused, baseline_fused, rtol=0, atol=0)
     torch.testing.assert_close(reused_fused, baseline_fused, rtol=0, atol=0)
+
+
+@pytest.mark.cuda
+@pytest.mark.parametrize(
+    ("bits", "activation_bits", "mode", "paired"),
+    [
+        (4, 4, "symmetric", True),
+        (4, 4, "affine", False),
+        (4, 4, "min-offset", True),
+        (8, 8, "min-offset", False),
+        (8, 4, "affine", False),
+        (4, 8, "affine", False),
+    ],
+)
+def test_cuda_sparse_mma_matches_packed_warp_inference(
+    cuda_device, monkeypatch, bits, activation_bits, mode, paired
+):
+    if torch.cuda.get_device_capability(cuda_device)[0] != 8:
+        pytest.skip("Sparse warp MMA tests require CUDA compute capability 8.x")
+    generator = torch.Generator().manual_seed(4167)
+    weights = torch.randn(18, 133, generator=generator)
+    if paired:
+        weights[:, 2::4] = 0
+        weights[:, 3::4] = 0
+    else:
+        weights[0, :4] = torch.tensor([4.0, 0.0, -4.0, 0.0])
+    inputs = torch.randn(11, 133, generator=generator) + 3
+    inputs[0, 2] = -121
+    inputs[0, 3] = 124
+    layer = PackedProjection.from_weight(
+        weights,
+        group_size=68,
+        bits=bits,
+        activation_bits=activation_bits,
+        activation_mode=mode,
+        sparsity="2:4",
+        bias=torch.randn(18, generator=generator),
+    )
+    expected = layer(inputs)
+    layer.to(cuda_device)
+    inputs = inputs.to(cuda_device)
+    baseline = layer(inputs)
+    prepared = layer.prepare_activations(inputs)
+    kernels = []
+    load = cuda_backend._cuda_kernel
+
+    def record(name):
+        kernels.append(name)
+        return load(name)
+
+    monkeypatch.setattr(cuda_backend, "_cuda_kernel", record)
+    actual = layer(inputs, cuda_mma=True, cuda_tiled=True)
+    replayed = layer(prepared, cuda_mma=True)
+    assert kernels == ["quik_mma_sparse_projection"] * 2
+    torch.testing.assert_close(actual, baseline, rtol=0, atol=0)
+    torch.testing.assert_close(replayed, baseline, rtol=0, atol=0)
+    torch.testing.assert_close(actual.cpu(), expected, rtol=2e-5, atol=2e-5)
 
 
 @pytest.mark.cuda

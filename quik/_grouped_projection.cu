@@ -541,10 +541,8 @@ __device__ __forceinline__ unsigned int biased_nibble_pairs(unsigned int word) {
 
 __device__ __forceinline__ const unsigned char* mma_group(
     const unsigned char* codes, long long item, long long items,
-    long long group, const PackedGroups& tiles) {
-  return item < items
-             ? codes + (item * tiles.groups + group) * tiles.packed_width
-             : nullptr;
+    long long group, long long groups, int stride) {
+  return item < items ? codes + (item * groups + group) * stride : nullptr;
 }
 
 template <bool affine, bool min_offset = false, bool fused = false>
@@ -569,12 +567,14 @@ __device__ __forceinline__ void project_mma(
     const long long result_column = first_column + 2 * (lane % 4);
     double outputs[4]{};
     for (long long group = 0; group < tiles.groups; ++group) {
-      const auto* upper =
-          mma_group(tiles.activations, first_row, tiles.rows, group, tiles);
+      const auto* upper = mma_group(tiles.activations, first_row, tiles.rows,
+                                    group, tiles.groups, tiles.packed_width);
       const auto* lower =
-          mma_group(tiles.activations, first_row + 8, tiles.rows, group, tiles);
+          mma_group(tiles.activations, first_row + 8, tiles.rows, group,
+                    tiles.groups, tiles.packed_width);
       const auto* weight =
-          mma_group(tiles.weights, weight_column, tiles.outputs, group, tiles);
+          mma_group(tiles.weights, weight_column, tiles.outputs, group,
+                    tiles.groups, tiles.packed_width);
       int dots[4]{};
       int weight_sum = 0;
       // Even the lanes of a partial tile participate in every warp MMA.
@@ -664,6 +664,231 @@ __device__ __forceinline__ void dispatch_mma(const PackedGroups& tiles,
     project_mma<true, false, fused>(tiles, result, epilogue, tile_results);
   } else {
     project_mma<false, false, fused>(tiles, result, epilogue, tile_results);
+  }
+}
+
+__device__ __forceinline__ unsigned int sparse_mask_byte(
+    const unsigned char* masks, int first_block, int blocks) {
+  if (masks == nullptr || first_block >= blocks) {
+    return 0x33u;
+  }
+  const unsigned int word = masks[first_block / 2];
+  return first_block + 1 < blocks ? word : (word & 15u) | 0x30u;
+}
+
+__device__ __forceinline__ bool valid_sparse_nibble(unsigned int mask) {
+  constexpr unsigned int valid =
+      (1u << 3) | (1u << 5) | (1u << 6) | (1u << 9) | (1u << 10) | (1u << 12);
+  return (valid >> mask) & 1u;
+}
+
+__device__ __forceinline__ unsigned int sparse_selector(unsigned int mask) {
+  if (!valid_sparse_nibble(mask)) {
+    // Keep hardware metadata defined even for a post-validation mask change.
+    return 4u;
+  }
+  const unsigned int lower = __ffs(mask) - 1;
+  const unsigned int upper = __ffs(mask & (mask - 1)) - 1;
+  return lower | (upper << 2);
+}
+
+__device__ __forceinline__ unsigned int sparse_metadata_s8(
+    const unsigned char* masks, int first, int blocks) {
+  unsigned int metadata = 0;
+#pragma unroll
+  for (int pair = 0; pair < 4; ++pair) {
+    const unsigned int word =
+        sparse_mask_byte(masks, first / 4 + 2 * pair, blocks);
+    const unsigned int selectors =
+        sparse_selector(word & 15u) | (sparse_selector(word >> 4) << 4);
+    metadata |= selectors << (8 * pair);
+  }
+  return metadata;
+}
+
+__device__ __forceinline__ bool sparse_metadata_s4(const unsigned char* masks,
+                                                   int first, int blocks,
+                                                   unsigned int& metadata) {
+  bool paired = true;
+  metadata = 0;
+#pragma unroll
+  for (int pair = 0; pair < 8; ++pair) {
+    const unsigned int word =
+        sparse_mask_byte(masks, first / 4 + 2 * pair, blocks);
+    const unsigned int low = word & 15u;
+    const unsigned int high = word >> 4;
+    paired &= (low == 3u || low == 12u) && (high == 3u || high == 12u);
+    // INT4 metadata chooses two adjacent pairs within each eight-code block.
+    const unsigned int selectors =
+        (low == 12u ? 1u : 0u) | ((high == 12u ? 3u : 2u) << 2);
+    metadata |= selectors << (4 * pair);
+  }
+  return paired;
+}
+
+__device__ __forceinline__ unsigned int sparse_word_s8(
+    const unsigned char* weights, const unsigned char* masks, int first,
+    int blocks, bool load_nibbles) {
+  if (weights == nullptr) {
+    return 0;
+  }
+  const unsigned int word =
+      read_packed_word(weights, first / 2, blocks * 2, load_nibbles);
+  const unsigned int lanes = sparse_mask_byte(masks, first / 4, blocks);
+  const unsigned int low = valid_sparse_nibble(lanes & 15u) ? 0x0000ffffu : 0;
+  const unsigned int high = valid_sparse_nibble(lanes >> 4) ? 0xffff0000u : 0;
+  return word & (low | high);
+}
+
+__device__ __forceinline__ void sparse_mma_s4(const unsigned int (&weights)[2],
+                                              const unsigned int (&input)[2],
+                                              unsigned int metadata,
+                                              int (&dots)[4]) {
+  asm volatile(
+      "mma.sp.sync.aligned.m16n8k64.row.col.s32.s4.s4.s32 "
+      "{%0, %1, %2, %3}, {%4, %5}, {%6, %7}, {%0, %1, %2, %3}, %8, 0;"
+      : "+r"(dots[0]), "+r"(dots[1]), "+r"(dots[2]), "+r"(dots[3])
+      : "r"(weights[0]), "r"(weights[1]), "r"(input[0]), "r"(input[1]),
+        "r"(metadata));
+}
+
+__device__ __forceinline__ void sparse_mma_s8(const unsigned int (&weights)[4],
+                                              const unsigned int (&input)[4],
+                                              unsigned int metadata,
+                                              int (&dots)[4]) {
+  asm volatile(
+      "mma.sp.sync.aligned.m16n8k64.row.col.s32.s8.s8.s32 "
+      "{%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9, %10, %11}, "
+      "{%0, %1, %2, %3}, %12, 0;"
+      : "+r"(dots[0]), "+r"(dots[1]), "+r"(dots[2]), "+r"(dots[3])
+      : "r"(weights[0]), "r"(weights[1]), "r"(weights[2]), "r"(weights[3]),
+        "r"(input[0]), "r"(input[1]), "r"(input[2]), "r"(input[3]),
+        "r"(metadata));
+}
+
+template <bool affine, bool min_offset = false>
+__device__ __forceinline__ void project_sparse_mma(const PackedGroups& tiles,
+                                                   double* result) {
+  // Hardware sparsity is on operand A, so compute weights * activations^T.
+  const int lane = threadIdx.x % warpSize;
+  const int quartet = lane / 4;
+  const int member = lane % 4;
+  const int warps = blockDim.x / warpSize;
+  const long long start =
+      static_cast<long long>(blockIdx.x) * warps + threadIdx.x / warpSize;
+  const long long stride = static_cast<long long>(gridDim.x) * warps;
+  const long long row_tiles = (tiles.rows + kMmaColumns - 1) / kMmaColumns;
+  const long long column_tiles = (tiles.outputs + kMmaRows - 1) / kMmaRows;
+  const int blocks = (tiles.width + 3) / 4;
+  const bool a4 = tiles.activation_bits == 4;
+  const bool w4 = tiles.bits == 4;
+  const int activation_bytes = a4 ? (tiles.width + 1) / 2 : tiles.width;
+  const int mask_bytes = (blocks + 1) / 2;
+
+  for (long long tile = start; tile < row_tiles * column_tiles;
+       tile += stride) {
+    const long long activation_start = tile / column_tiles * kMmaColumns;
+    const long long first_weight = tile % column_tiles * kMmaRows + quartet;
+    const long long result_row = activation_start + 2 * member;
+    double output[4]{};
+    for (long long group = 0; group < tiles.groups; ++group) {
+      const auto* activation =
+          mma_group(tiles.activations, activation_start + quartet, tiles.rows,
+                    group, tiles.groups, activation_bytes);
+      const unsigned char* weights[2];
+      const unsigned char* masks[2];
+#pragma unroll
+      for (int half = 0; half < 2; ++half) {
+        const long long column = first_weight + 8 * half;
+        weights[half] = mma_group(tiles.weights, column, tiles.outputs, group,
+                                  tiles.groups, tiles.packed_width);
+        masks[half] = mma_group(tiles.masks, column, tiles.outputs, group,
+                                tiles.groups, mask_bytes);
+      }
+      int dots[4]{};
+      int sums[2]{};
+      for (int k = 0; k < tiles.width; k += kMmaDepth) {
+        unsigned int metadata = 0x88888888u;
+        bool paired = true;
+        if (a4 && w4 && member < 2) {
+          paired = sparse_metadata_s4(masks[member], k, blocks, metadata);
+        }
+        if (a4 && w4 && __all_sync(0xffffffffu, paired)) {
+          const int weight_first = k / 2 + 8 * member;
+          const int input_first = k + 8 * member;
+          const unsigned int a[2] = {
+              mma_fragment(weights[0], weight_first, 2 * blocks),
+              mma_fragment(weights[1], weight_first, 2 * blocks)};
+          const unsigned int b[2] = {
+              mma_fragment(activation, input_first, tiles.width),
+              mma_fragment(activation, input_first + 32, tiles.width)};
+          sparse_mma_s4(a, b, metadata, dots);
+          if (affine) {
+#pragma unroll
+            for (int half = 0; half < 2; ++half) {
+              sums[half] = __dp4a(
+                  0x01010101, static_cast<int>(biased_nibble_pairs(a[half])),
+                  sums[half] - 64);
+            }
+          }
+        } else {
+          const int weight_first = k + 8 * member;
+          const int input_first = k + 4 * member;
+          const unsigned int a[4] = {
+              sparse_word_s8(weights[0], masks[0], weight_first, blocks, w4),
+              sparse_word_s8(weights[1], masks[1], weight_first, blocks, w4),
+              sparse_word_s8(weights[0], masks[0], weight_first + 32, blocks,
+                             w4),
+              sparse_word_s8(weights[1], masks[1], weight_first + 32, blocks,
+                             w4)};
+          unsigned int b[4]{};
+          if (activation != nullptr) {
+#pragma unroll
+            for (int index = 0; index < 4; ++index) {
+              b[index] = read_packed_word(activation, input_first + 16 * index,
+                                          tiles.width, a4);
+            }
+          }
+          metadata = sparse_metadata_s8(masks[member % 2],
+                                        k + 32 * (member / 2), blocks);
+          sparse_mma_s8(a, b, metadata, dots);
+          if (affine) {
+#pragma unroll
+            for (int half = 0; half < 2; ++half) {
+              sums[half] =
+                  __dp4a(0x01010101, static_cast<int>(a[half]), sums[half]);
+              sums[half] =
+                  __dp4a(0x01010101, static_cast<int>(a[half + 2]), sums[half]);
+            }
+          }
+        }
+      }
+      if (affine) {
+#pragma unroll
+        for (int half = 0; half < 2; ++half) {
+          sums[half] += __shfl_xor_sync(0xffffffffu, sums[half], 1);
+          sums[half] += __shfl_xor_sync(0xffffffffu, sums[half], 2);
+        }
+      }
+#pragma unroll
+      for (int cell = 0; cell < 4; ++cell) {
+        const long long row = result_row + cell % 2;
+        const long long column = first_weight + 8 * (cell / 2);
+        if (row < tiles.rows && column < tiles.outputs) {
+          output[cell] += scaled_group<affine, min_offset>(
+              tiles, {dots[cell], sums[cell / 2]}, row * tiles.groups + group,
+              column * tiles.groups + group);
+        }
+      }
+    }
+#pragma unroll
+    for (int cell = 0; cell < 4; ++cell) {
+      const long long row = result_row + cell % 2;
+      const long long column = first_weight + 8 * (cell / 2);
+      if (row < tiles.rows && column < tiles.outputs) {
+        result[row * tiles.outputs + column] = output[cell];
+      }
+    }
   }
 }
 #endif
@@ -777,6 +1002,29 @@ extern "C" __global__ void quik_mma_grouped_projection(
   dispatch_mma<false>(tiles, result, nullptr, nullptr);
 #else
   dispatch_grouped<false>(tiles, GroupOutput{result});
+#endif
+}
+
+extern "C" __global__ void quik_mma_sparse_projection(
+    const unsigned char* activations, const float* activation_scales,
+    const unsigned char* weights, const float* weight_scales, double* result,
+    const unsigned char* masks, const int* zero_points, const float* minimums,
+    long long rows, long long outputs, long long groups, int width,
+    int packed_width, int bits, int activation_bits) {
+  const PackedGroups tiles{
+      activations, activation_scales, weights, weight_scales,  masks,
+      zero_points, minimums,          rows,    outputs,        groups,
+      width,       packed_width,      bits,    activation_bits};
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800 && __CUDA_ARCH__ < 900
+  if (minimums != nullptr) {
+    project_sparse_mma<true, true>(tiles, result);
+  } else if (zero_points != nullptr) {
+    project_sparse_mma<true>(tiles, result);
+  } else {
+    project_sparse_mma<false>(tiles, result);
+  }
+#else
+  dispatch_grouped<true>(tiles, GroupOutput{result});
 #endif
 }
 

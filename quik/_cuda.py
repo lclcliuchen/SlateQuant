@@ -49,7 +49,7 @@ def require_cuda_device(device):
     return index
 
 
-@lru_cache(maxsize=13)
+@lru_cache(maxsize=14)
 def _cuda_kernel(name):
     try:
         import cupy
@@ -125,13 +125,31 @@ def grouped_projection(
     mode = "symmetric" if zero_points is None else "affine"
     if minimums is not None:
         mode = "min-offset"
-    use_mma = (
-        mma
+    sparse = masks is not None
+    if mma and sparse:
+        blocks = (activation_width + 3) // 4
+        if (
+            type(bits) is not int
+            or bits not in (4, 8)
+            or weights.dtype != torch.uint8
+            or weights.shape != (outputs, groups, blocks * (bits // 4))
+            or masks.dtype != torch.uint8
+            or masks.shape != (outputs, groups, (blocks + 1) // 2)
+        ):
+            raise ValueError(
+                "CUDA sparse MMA requires matching packed weights and masks"
+            )
+    dense_mma = (
+        not sparse
         and bits == activation_bits == 4
-        and masks is None
         and packed_width == activation_bytes
         and rows >= _MMA_ROWS
         and outputs >= _MMA_COLUMNS
+    )
+    sparse_mma = sparse and not fused and rows >= _MMA_COLUMNS and outputs >= _MMA_ROWS
+    use_mma = (
+        mma
+        and (dense_mma or sparse_mma)
         and activation_width >= _MMA_MIN_WIDTH
         and torch.cuda.get_device_capability(index)[0] == 8
     )
@@ -142,7 +160,10 @@ def grouped_projection(
         and outputs >= _TILE_COLUMNS
         and activation_width >= _TILE_MIN_WIDTH
     )
-    if use_mma:
+    if use_mma and sparse:
+        name = "quik_mma_sparse_projection"
+        blocks = _mma_blocks(outputs, rows)
+    elif use_mma:
         name = (
             "quik_mma_fused_grouped_projection"
             if fused

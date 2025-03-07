@@ -51,7 +51,7 @@ select four activation bytes for each integer dot across two sparse blocks.
 Smaller shapes use the existing CUDA route. Use `cuda_tiled=True` when
 calling a `PackedProjection` or `run_projections` from Python.
 
-### Run dense INT4 with CUDA warp MMA
+### Run packed projections with CUDA warp MMA
 
 ```sh
 quik run attention.quik activations.npy query.npy --name query --device cuda --cuda-mma
@@ -68,8 +68,16 @@ integer zero-point correction and, when present, the real minimum. Group scaling
 and residual and bias arithmetic still use float64.
 [NVIDIA INT4 MMA fragment layout](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#warp-level-matrix-fragment-mma-16864)
 
-For other devices, smaller shapes, A8/W8, or 2:4 weights, execution uses the
-regular CUDA kernel.
+The same option supports 2:4 W4/W8 and A4/A8 with at least eight input rows,
+16 outputs, and a logical group width of at least 64. It uses the packed masks
+to build hardware selectors for each 64-code slice. W4/A4 slices whose weights
+retain adjacent pairs use native sparse INT4. Other slices use native 2:4 INT8,
+sign-extending any INT4 operands in registers. Both retain integer group sums
+and the existing float64 correction. Sparse MMA uses a separate epilogue.
+[NVIDIA sparse MMA storage formats](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#sparse-matrix-storage)
+
+For other devices, smaller shapes, dense A8/W8, or a fused 2:4 request,
+execution uses the regular CUDA kernel.
 Add `--cuda-tiled` or `cuda_tiled=True` to allow the tiled fallback. The register
 mapping and group output have been checked against a CPU oracle. CUDA tests
 compare with the regular kernel on compute capability 8.x. Device throughput
@@ -451,6 +459,39 @@ and any unregistered state. Registered tensors must be contiguous CPU tensors
 with a supported Boolean, integer, or floating-point dtype. Distinct views
 sharing storage require separate tensors before export. Use `save_bundle`
 and `load_bundle` for projection-only files.
+
+### Stream cached greedy decoding
+
+Use a local GPT-2 or Llama `config.json` and a JSON array of token IDs.
+The command loads the portable checkpoint into the stock architecture
+and writes one JSON line per generated token.
+
+```sh
+python -m quik decode model.qmc config.json prompt.json \
+  --max-new-tokens 16 --prefill-chunk-size 32
+```
+
+The command constructs the model from the supplied local configuration.
+Install Transformers separately. The Python path accepts an independently
+constructed or restored FP32 CPU model in evaluation mode.
+
+```python
+from quik import iter_cached_greedy, load_model_checkpoint
+
+model = load_model_checkpoint("model.qmc", dense_template)
+for step in iter_cached_greedy(
+    model, token_ids, max_new_tokens=16, prefill_chunk_size=32
+):
+    print(step.token_id, step.cache_bytes)
+```
+
+Prefill processes one prompt chunk at a time. Each continuation step
+reuses the model's KV cache and forwards one token. The prompt and requested
+continuation must fit the configured context. `max_cache_bytes` limits
+the logical key/value tensor payload. The CLI also accepts separate
+`--max-template-bytes` and `--max-tensor-bytes` limits for the template
+and checkpoint payload. The API supports optional EOS token IDs and
+per-step logits. It expects a single unpadded prompt.
 
 ## Calibrate a model in one pass
 

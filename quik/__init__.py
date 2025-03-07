@@ -17,6 +17,7 @@ from .causal import (
 )
 from .checkpoint import load_model_checkpoint, save_model_checkpoint
 from .evaluation import evaluate_projection
+from .generation import GreedyToken, iter_cached_greedy
 from .model import LinearBinding, ProjectionBindingPlan, plan_projection_bindings
 from .model_calibration import (
     LayerCalibrationOptions,
@@ -55,6 +56,7 @@ __all__ = [
     "CalibrationResult",
     "CausalDocument",
     "CausalWindow",
+    "GreedyToken",
     "LayerCalibrationOptions",
     "LayerCalibrationReport",
     "LinearBinding",
@@ -80,6 +82,7 @@ __all__ = [
     "evaluate_causal_lm",
     "evaluate_projection",
     "evaluate_smoothed_projection",
+    "iter_cached_greedy",
     "iter_causal_windows",
     "load_bundle",
     "load_model_checkpoint",

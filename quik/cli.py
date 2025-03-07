@@ -15,6 +15,7 @@ from .archive import atomic_output, load_bundle, save_bundle
 from .calibration import calibrate_projection
 from .evaluation import evaluate_projection
 from .projection import PackedProjection, rank_residual_columns, run_projections
+from .transformers_cli import add_decode_command
 
 # Larger outputs use the existing serial streaming path to bound host workspace.
 _MAX_JOINT_OUTPUT_VALUES = 1 << 20
@@ -333,7 +334,7 @@ def main(argv=None):
         command.add_argument(
             "--cuda-mma",
             action="store_true",
-            help="Use CUDA warp MMA for eligible dense INT4 projections.",
+            help="Use CUDA warp MMA for eligible dense INT4 and structured 2:4 projections.",
         )
 
     inspect = commands.add_parser(
@@ -375,6 +376,7 @@ def main(argv=None):
     )
     evaluate.set_defaults(handler=_evaluate)
 
+    add_decode_command(commands)
     args = parser.parse_args(argv)
     try:
         return args.handler(args) or 0
