@@ -6,10 +6,13 @@ import torch
 
 from quik import (
     PackedProjection,
+    checkpoint,
+    inspect_sharded_model_checkpoint,
     iter_cached_greedy,
     load_model_checkpoint,
     plan_projection_bindings,
     save_model_checkpoint,
+    save_sharded_model_checkpoint,
 )
 from quik.cli import main
 
@@ -69,13 +72,20 @@ def full_reference(model, prompt, count):
 
 @pytest.mark.parametrize("architecture", ["gpt2", "llama"])
 @pytest.mark.parametrize("chunk_size", [1, 3, 20])
+@pytest.mark.parametrize("storage", ["file", "shards"])
 def test_chunking_uses_stock_cache_and_matches_full_forward(
-    tmp_path, architecture, chunk_size
+    tmp_path,
+    architecture,
+    chunk_size,
+    storage,
 ):
     source, name = fixture(architecture)
     model = pack(source, name)
     checkpoint = tmp_path / "model.qmc"
-    save_model_checkpoint(checkpoint, model)
+    if storage == "shards":
+        save_sharded_model_checkpoint(checkpoint, model, max_shard_bytes=509)
+    else:
+        save_model_checkpoint(checkpoint, model)
     restored = load_model_checkpoint(checkpoint, source)
     prompt = [3, 15, 22, 5, 7, 11, 8]
     wanted, oracle = full_reference(model, prompt, 4)
@@ -214,3 +224,47 @@ def test_decode_cli_streams_local_checkpoint_and_rejects_bad_input(tmp_path, cap
     assert caught.value.code == 2
     output = capsys.readouterr()
     assert not output.out and "checksum mismatch" in output.err
+
+
+def test_decode_cli_uses_fresh_sharded_template_without_copy(
+    tmp_path, capsys, monkeypatch
+):
+    model, name = fixture("gpt2")
+    packed = pack(model, name)
+    archive, config, tokens = [
+        tmp_path / leaf for leaf in ("shards", "config.json", "prompt.json")
+    ]
+    save_sharded_model_checkpoint(archive, packed, max_shard_bytes=257)
+    model.config.to_json_file(config)
+    prompt = [3, 4, 5, 2]
+    tokens.write_text(json.dumps(prompt))
+    arguments = [
+        "decode",
+        str(archive),
+        str(config),
+        str(tokens),
+        "--max-new-tokens",
+        "2",
+        "--max-shard-bytes",
+        "257",
+    ]
+
+    def unexpected_copy(*args, **kwargs):
+        raise AssertionError("Decode attempted to copy the fresh template")
+
+    monkeypatch.setattr(checkpoint, "_copy_model", unexpected_copy)
+    assert main(arguments) == 0
+    emitted = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert [step["token_id"] for step in emitted] == full_reference(packed, prompt, 2)[
+        0
+    ]
+
+    last = archive / inspect_sharded_model_checkpoint(archive)["shards"][-1]["name"]
+    stored = bytearray(last.read_bytes())
+    stored[-1] ^= 1
+    last.write_bytes(stored)
+    with pytest.raises(SystemExit) as caught:
+        main(arguments)
+    assert caught.value.code == 2
+    output = capsys.readouterr()
+    assert not output.out and "checkpoint shard hash mismatch" in output.err.lower()

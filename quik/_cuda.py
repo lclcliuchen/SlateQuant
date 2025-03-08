@@ -49,7 +49,7 @@ def require_cuda_device(device):
     return index
 
 
-@lru_cache(maxsize=14)
+@lru_cache(maxsize=15)
 def _cuda_kernel(name):
     try:
         import cupy
@@ -146,7 +146,7 @@ def grouped_projection(
         and rows >= _MMA_ROWS
         and outputs >= _MMA_COLUMNS
     )
-    sparse_mma = sparse and not fused and rows >= _MMA_COLUMNS and outputs >= _MMA_ROWS
+    sparse_mma = sparse and rows >= _MMA_COLUMNS and outputs >= _MMA_ROWS
     use_mma = (
         mma
         and (dense_mma or sparse_mma)
@@ -161,7 +161,11 @@ def grouped_projection(
         and activation_width >= _TILE_MIN_WIDTH
     )
     if use_mma and sparse:
-        name = "quik_mma_sparse_projection"
+        name = (
+            "quik_mma_sparse_fused_projection"
+            if fused
+            else "quik_mma_sparse_projection"
+        )
         blocks = _mma_blocks(outputs, rows)
     elif use_mma:
         name = (

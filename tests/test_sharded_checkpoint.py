@@ -1,0 +1,314 @@
+import ctypes
+import errno
+import json
+import os
+from copy import deepcopy
+from hashlib import sha256
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+import torch
+from torch import nn
+
+from quik import (
+    PackedProjection,
+    _shards,
+    checkpoint,
+    inspect_sharded_model_checkpoint,
+    load_model_checkpoint,
+    plan_projection_bindings,
+    save_model_checkpoint,
+    save_sharded_model_checkpoint,
+    shard_model_checkpoint,
+)
+from quik._shards import _ShardReader
+from quik.cli import main
+
+
+class SharedShards(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.embed = nn.Embedding(17, 8)
+        self.head = nn.Linear(8, 17, bias=False)
+        self.head.weight = self.embed.weight
+        self.projection = nn.Linear(8, 8)
+        self.alias = self.projection
+        self.register_buffer("table", torch.arange(153, dtype=torch.float32))
+        self.register_buffer("table_alias", self.table, persistent=False)
+
+    def forward(self, token_ids):
+        return self.head(self.alias(self.embed(token_ids))) * self.table[1]
+
+
+def _packed():
+    model = SharedShards().eval()
+    plan_projection_bindings(
+        model,
+        {
+            "projection": PackedProjection.from_linear(
+                model.projection,
+                group_size=4,
+                residual_columns=(1, 7),
+                activation_mode="min-offset",
+                activation_dtype="bfloat16",
+            )
+        },
+    ).apply()
+    return model
+
+
+def _index(path):
+    return path / "manifest.json"
+
+
+def _bytes(path):
+    return {file.name: file.read_bytes() for file in path.iterdir()}
+
+
+def test_direct_and_conversion_shards_are_exact_legacy_bytes_and_keep_aliases(
+    tmp_path, monkeypatch
+):
+    original = _packed()
+    legacy = tmp_path / "legacy.qmc"
+    direct = tmp_path / "direct"
+    converted = tmp_path / "converted"
+    monkeypatch.setattr(checkpoint, "_CHUNK_SIZE", 61)
+    save_model_checkpoint(legacy, original)
+    save_sharded_model_checkpoint(direct, original, max_shard_bytes=97)
+    shard_model_checkpoint(legacy, converted, max_shard_bytes=97)
+    assert _bytes(direct) == _bytes(converted)
+    inventory = inspect_sharded_model_checkpoint(direct, max_shard_bytes=97)
+    assert inventory["checkpoint_bytes"] == legacy.stat().st_size
+    assert inventory["sha256"] == sha256(legacy.read_bytes()).hexdigest()
+    assert inventory["directory_file_bytes"] == sum(
+        file.stat().st_size for file in direct.iterdir()
+    )
+    assert (
+        b"".join((direct / row["name"]).read_bytes() for row in inventory["shards"])
+        == legacy.read_bytes()
+    )
+
+    requested = []
+    previous = _ShardReader.readinto
+
+    def observed(reader, buffer):
+        requested.append(len(buffer))
+        return previous(reader, buffer)
+
+    monkeypatch.setattr(_ShardReader, "readinto", observed)
+    template = SharedShards()
+    before = {
+        name: value.detach().clone() for name, value in template.state_dict().items()
+    }
+    restored = load_model_checkpoint(direct, template, max_shard_bytes=97)
+    assert max(requested) < inventory["checkpoint_bytes"]
+    assert requested.count(61) > 5
+    assert restored.projection is restored.alias
+    assert restored.embed.weight is restored.head.weight
+    assert restored.table is restored.table_alias
+    assert isinstance(template.alias, nn.Linear) and template.training
+    for name, value in template.state_dict().items():
+        torch.testing.assert_close(value, before[name], atol=0, rtol=0)
+    tokens = torch.tensor([[3, 5, 2, 12]])
+    torch.testing.assert_close(restored(tokens), original(tokens), atol=0, rtol=0)
+
+
+@pytest.mark.parametrize(
+    "problem", ["truncated", "tampered", "rehash", "extra", "symlink", "oversized"]
+)
+def test_bad_shard_directories_fail_without_touching_the_caller(tmp_path, problem):
+    target = tmp_path / "model-shards"
+    save_sharded_model_checkpoint(target, _packed(), max_shard_bytes=101)
+    index = json.loads(_index(target).read_bytes())
+    last = target / index["shards"][-1]["name"]
+    body = last.read_bytes()
+    if problem == "truncated":
+        last.write_bytes(body[:-1])
+    elif problem == "oversized":
+        last.write_bytes(body + b"x")
+    elif problem in ("tampered", "rehash"):
+        replaced = body[:-1] + bytes([body[-1] ^ 1])
+        last.write_bytes(replaced)
+        if problem == "rehash":
+            index["shards"][-1]["sha256"] = sha256(replaced).hexdigest()
+            merged = b"".join(
+                (target / row["name"]).read_bytes() for row in index["shards"]
+            )
+            index["sha256"] = sha256(merged).hexdigest()
+            _index(target).write_text(json.dumps(index))
+    elif problem == "extra":
+        (target / "extra").write_text("extra")
+    else:
+        outside = tmp_path / "external"
+        outside.write_bytes(body)
+        last.unlink()
+        last.symlink_to(outside)
+    template = SharedShards()
+    state = deepcopy(template.state_dict())
+    with pytest.raises(
+        ValueError, match="size|hash mismatch|checksum mismatch|inventory"
+    ):
+        load_model_checkpoint(target, template)
+    assert template.training and isinstance(template.alias, nn.Linear)
+    assert template.embed.weight is template.head.weight
+    for key, value in template.state_dict().items():
+        torch.testing.assert_close(value, state[key], atol=0, rtol=0)
+
+
+def test_size_caps_and_atomic_publication_leave_existing_paths_alone(
+    tmp_path, monkeypatch
+):
+    model = _packed()
+    target = tmp_path / "native"
+    save_sharded_model_checkpoint(target, model, max_shard_bytes=127)
+    original = _bytes(target)
+    with pytest.raises(ValueError, match="configured byte limit"):
+        load_model_checkpoint(target, SharedShards(), max_shard_bytes=126)
+    with pytest.raises(ValueError, match="tensor payload exceeds"):
+        load_model_checkpoint(target, SharedShards(), max_tensor_bytes=1)
+    with pytest.raises(FileExistsError, match="already exists"):
+        save_sharded_model_checkpoint(target, model, max_shard_bytes=13)
+    assert _bytes(target) == original
+
+    calls = []
+    writer = checkpoint._write_tensor
+
+    def fail(stream, tensor, digest):
+        writer(stream, tensor, digest)
+        calls.append(None)
+        if len(calls) == 3:
+            raise OSError("simulated late write failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(checkpoint, "_write_tensor", fail)
+        with pytest.raises(OSError, match="late write failure"):
+            save_sharded_model_checkpoint(
+                tmp_path / "unpublished", model, max_shard_bytes=73
+            )
+    assert list(tmp_path.iterdir()) == [target]
+
+    legacy = tmp_path / "file.qmc"
+    save_model_checkpoint(legacy, model)
+    corrupt = bytearray(legacy.read_bytes())
+    corrupt[-1] ^= 1
+    legacy.write_bytes(corrupt)
+    with pytest.raises(ValueError, match="checksum mismatch"):
+        shard_model_checkpoint(legacy, tmp_path / "unpublished", max_shard_bytes=73)
+    assert sorted(entry.name for entry in tmp_path.iterdir()) == ["file.qmc", "native"]
+
+
+def test_shard_and_inspect_cli(tmp_path, capsys):
+    model = _packed()
+    source = tmp_path / "original.qmc"
+    target = tmp_path / "portable"
+    save_model_checkpoint(source, model)
+    assert (
+        main(["shard-checkpoint", str(source), str(target), "--max-shard-bytes", "127"])
+        == 0
+    )
+    assert main(["inspect", str(target), "--max-shard-bytes", "127"]) == 0
+    output = json.loads(capsys.readouterr().out)
+    assert output["checkpoint_bytes"] == source.stat().st_size
+    assert all(Path(entry["name"]).suffix == ".qmc" for entry in output["shards"])
+
+
+def test_concurrent_empty_destination_survives_the_atomic_publish(
+    tmp_path, monkeypatch
+):
+    destination = tmp_path / "shards"
+    publish = _shards._publish_new_directory
+    created = []
+
+    def concurrent_creator(stage, target):
+        assert (stage / "manifest.json").is_file()
+        target.mkdir()
+        created.append(target.stat().st_ino)
+        publish(stage, target)
+
+    monkeypatch.setattr(_shards, "_publish_new_directory", concurrent_creator)
+    with pytest.raises(FileExistsError):
+        save_sharded_model_checkpoint(destination, _packed(), max_shard_bytes=509)
+    assert created == [destination.stat().st_ino]
+    assert not list(destination.iterdir())
+    assert list(tmp_path.iterdir()) == [destination]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="tests the POSIX native rename error")
+def test_unsupported_exclusive_publication_cleans_up_staging(tmp_path, monkeypatch):
+    def unsupported(*_arguments):
+        ctypes.set_errno(errno.ENOTSUP)
+        return -1
+
+    native = SimpleNamespace(renameatx_np=unsupported, renameat2=unsupported)
+    monkeypatch.setattr(_shards.ctypes, "CDLL", lambda *args, **kwargs: native)
+    with pytest.raises(
+        OSError, match="Atomic exclusive checkpoint publication"
+    ) as error:
+        save_sharded_model_checkpoint(tmp_path / "shards", _packed())
+    assert error.value.errno == errno.ENOTSUP
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize(
+    ("issue", "message"),
+    [
+        ("schema", "Unsupported QUIK sharded checkpoint schema"),
+        ("stream digest", "Invalid sharded checkpoint inventory"),
+        ("shard digest", "Invalid checkpoint shard record"),
+        ("declared length", "Invalid checkpoint shard record"),
+    ],
+)
+def test_invalid_single_shard_index_is_rejected_before_reading(
+    tmp_path, issue, message
+):
+    target = tmp_path / "shards"
+    save_sharded_model_checkpoint(target, _packed())
+    index = json.loads(_index(target).read_bytes())
+    assert len(index["shards"]) == 1
+    if issue == "schema":
+        index["schema"] = "quik-sharded-model/2"
+    elif issue == "stream digest":
+        index["sha256"] = "!" * 64
+    elif issue == "shard digest":
+        index["shards"][0]["sha256"] = "a" * 63
+    else:
+        index["checkpoint_bytes"] += 1
+    _index(target).write_text(json.dumps(index))
+    with pytest.raises(ValueError, match=message):
+        inspect_sharded_model_checkpoint(target)
+
+
+def test_whole_stream_digest_is_checked_when_the_only_shard_hash_matches(tmp_path):
+    target = tmp_path / "shards"
+    save_sharded_model_checkpoint(target, _packed())
+    index = inspect_sharded_model_checkpoint(target)
+    (entry,) = index["shards"]
+    content = (target / entry["name"]).read_bytes()
+    assert sha256(content).hexdigest() == entry["sha256"] == index["sha256"]
+    manifest = json.loads(_index(target).read_bytes())
+    manifest["sha256"] = sha256(content + b"x").hexdigest()
+    _index(target).write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match="Sharded checkpoint stream hash mismatch"):
+        inspect_sharded_model_checkpoint(target)
+    with pytest.raises(ValueError, match="Sharded checkpoint stream hash mismatch"):
+        load_model_checkpoint(target, SharedShards())
+
+
+def test_native_restore_rejects_trailing_bytes_listed_in_a_valid_single_shard(tmp_path):
+    target = tmp_path / "shards"
+    save_sharded_model_checkpoint(target, _packed())
+    manifest = json.loads(_index(target).read_bytes())
+    (entry,) = manifest["shards"]
+    part = target / entry["name"]
+    content = part.read_bytes() + b"x"
+    digest = sha256(content).hexdigest()
+    part.write_bytes(content)
+    entry.update({"bytes": len(content), "sha256": digest})
+    manifest.update({"checkpoint_bytes": len(content), "sha256": digest})
+    _index(target).write_text(json.dumps(manifest))
+    assert inspect_sharded_model_checkpoint(target)["checkpoint_bytes"] == len(content)
+    with pytest.raises(
+        ValueError, match="size does not match its declared tensor payload"
+    ):
+        load_model_checkpoint(target, SharedShards())

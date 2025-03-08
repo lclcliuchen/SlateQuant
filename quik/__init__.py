@@ -1,5 +1,6 @@
 """CPU and CUDA mixed-precision inference with physically packed weights."""
 
+from ._shards import inspect_sharded_model_checkpoint
 from .archive import load_bundle, save_bundle
 from .budget import (
     PrecisionBudgetResult,
@@ -15,7 +16,12 @@ from .causal import (
     evaluate_causal_lm,
     iter_causal_windows,
 )
-from .checkpoint import load_model_checkpoint, save_model_checkpoint
+from .checkpoint import (
+    load_model_checkpoint,
+    save_model_checkpoint,
+    save_sharded_model_checkpoint,
+    shard_model_checkpoint,
+)
 from .evaluation import evaluate_projection
 from .generation import GreedyToken, iter_cached_greedy
 from .model import LinearBinding, ProjectionBindingPlan, plan_projection_bindings
@@ -82,6 +88,7 @@ __all__ = [
     "evaluate_causal_lm",
     "evaluate_projection",
     "evaluate_smoothed_projection",
+    "inspect_sharded_model_checkpoint",
     "iter_cached_greedy",
     "iter_causal_windows",
     "load_bundle",
@@ -93,6 +100,8 @@ __all__ = [
     "run_projections",
     "save_bundle",
     "save_model_checkpoint",
+    "save_sharded_model_checkpoint",
     "save_smoothed_projection",
+    "shard_model_checkpoint",
     "smoothing_factors",
 ]

@@ -1,7 +1,6 @@
 """Offline command-line loading for stock causal model checkpoints."""
 
 import json
-import os
 from dataclasses import asdict
 from itertools import chain
 from pathlib import Path
@@ -10,10 +9,8 @@ import torch
 
 from .archive import _unique_object
 from .checkpoint import (
-    _CHECKSUM_SIZE,
     _DEFAULT_TENSOR_LIMIT,
-    _read_manifest,
-    load_model_checkpoint,
+    _load_owned_model_checkpoint,
 )
 from .generation import _DEFAULT_CACHE_BYTES, _configuration, iter_cached_greedy
 from .model_calibration import _positive_integer
@@ -84,23 +81,17 @@ def _decode(args):
     archive_limit = _positive_integer(
         args.max_tensor_bytes, "Checkpoint tensor byte limit"
     )
-    with args.checkpoint.open("rb") as stream:
-        _read_manifest(stream)
-        payload = os.fstat(stream.fileno()).st_size - stream.tell() - _CHECKSUM_SIZE
-        if not 0 < payload <= archive_limit:
-            raise ValueError(
-                "Checkpoint payload size exceeds its tensor byte limit or is truncated"
-            )
     config_data = _json_file(args.config, _CONFIG_LIMIT, "model configuration")
     prompt = _json_file(args.tokens, _PROMPT_LIMIT, "prompt token")
     if not isinstance(prompt, list):
         raise ValueError("Prompt token JSON must contain an array")
     model_class, config = _stock_config(config_data)
-    template = _build_template(model_class, config, template_limit)
-    model = load_model_checkpoint(
-        args.checkpoint, template, max_tensor_bytes=archive_limit
+    model = _load_owned_model_checkpoint(
+        args.checkpoint,
+        lambda: _build_template(model_class, config, template_limit),
+        max_tensor_bytes=archive_limit,
+        max_shard_bytes=args.max_shard_bytes,
     )
-    del template
     for token in iter_cached_greedy(
         model,
         prompt,
@@ -128,6 +119,7 @@ def add_decode_command(commands):
     parser.add_argument("--context-size", type=int)
     parser.add_argument("--max-cache-bytes", type=int, default=_DEFAULT_CACHE_BYTES)
     parser.add_argument("--max-tensor-bytes", type=int, default=_DEFAULT_TENSOR_LIMIT)
+    parser.add_argument("--max-shard-bytes", type=int)
     parser.add_argument("--max-template-bytes", type=int, default=_TEMPLATE_LIMIT)
     parser.add_argument("--eos-token-id", type=int, action="append", default=[])
     parser.set_defaults(handler=_decode)

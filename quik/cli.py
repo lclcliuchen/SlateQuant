@@ -11,8 +11,10 @@ import torch
 
 from ._activations import MIN_OFFSET_DTYPES
 from ._cuda import require_cuda_device
+from ._shards import _DEFAULT_SHARD_BYTES, inspect_sharded_model_checkpoint
 from .archive import atomic_output, load_bundle, save_bundle
 from .calibration import calibrate_projection
+from .checkpoint import _DEFAULT_TENSOR_LIMIT, shard_model_checkpoint
 from .evaluation import evaluate_projection
 from .projection import PackedProjection, rank_residual_columns, run_projections
 from .transformers_cli import add_decode_command
@@ -173,6 +175,12 @@ def _run_many(args):
 
 
 def _inspect(args):
+    if args.bundle.is_dir():
+        report = inspect_sharded_model_checkpoint(
+            args.bundle, max_shard_bytes=args.max_shard_bytes
+        )
+        print(json.dumps(report, indent=2))
+        return
     properties = {}
     for name, layer in load_bundle(args.bundle).items():
         mask_bytes = layer.masks.numel() if layer.masks is not None else 0
@@ -192,6 +200,15 @@ def _inspect(args):
         if layer.shape.activation_dtype is not None:
             properties[name]["activation_dtype"] = layer.shape.activation_dtype
     print(json.dumps(properties, indent=2))
+
+
+def _shard_checkpoint(args):
+    shard_model_checkpoint(
+        args.checkpoint,
+        args.directory,
+        max_shard_bytes=args.max_shard_bytes,
+        max_tensor_bytes=args.max_tensor_bytes,
+    )
 
 
 def _evaluate(args):
@@ -341,6 +358,7 @@ def main(argv=None):
         "inspect",
         help="Display the projection shapes and packing settings in a bundle.",
     )
+    inspect.add_argument("--max-shard-bytes", type=int)
     inspect.add_argument("bundle", type=Path)
     inspect.set_defaults(handler=_inspect)
 
@@ -376,6 +394,15 @@ def main(argv=None):
     )
     evaluate.set_defaults(handler=_evaluate)
 
+    shard = commands.add_parser(
+        "shard-checkpoint",
+        help="Stream a portable model checkpoint into a new shard directory.",
+    )
+    shard.add_argument("checkpoint", type=Path)
+    shard.add_argument("directory", type=Path)
+    shard.add_argument("--max-shard-bytes", type=int, default=_DEFAULT_SHARD_BYTES)
+    shard.add_argument("--max-tensor-bytes", type=int, default=_DEFAULT_TENSOR_LIMIT)
+    shard.set_defaults(handler=_shard_checkpoint)
     add_decode_command(commands)
     args = parser.parse_args(argv)
     try:

@@ -73,11 +73,11 @@ The same option supports 2:4 W4/W8 and A4/A8 with at least eight input rows,
 to build hardware selectors for each 64-code slice. W4/A4 slices whose weights
 retain adjacent pairs use native sparse INT4. Other slices use native 2:4 INT8,
 sign-extending any INT4 operands in registers. Both retain integer group sums
-and the existing float64 correction. Sparse MMA uses a separate epilogue.
+and the existing float64 correction.
 [NVIDIA sparse MMA storage formats](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#sparse-matrix-storage)
 
-For other devices, smaller shapes, dense A8/W8, or a fused 2:4 request,
-execution uses the regular CUDA kernel.
+For other devices, smaller shapes, and dense A8/W8, execution uses the
+regular CUDA kernel.
 Add `--cuda-tiled` or `cuda_tiled=True` to allow the tiled fallback. The register
 mapping and group output have been checked against a CPU oracle. CUDA tests
 compare with the regular kernel on compute capability 8.x. Device throughput
@@ -102,10 +102,11 @@ conversion. Dense and 2:4 layouts work with all three activation modes.
 The CPU, wider residual sets, and layers with neither residuals nor bias
 use the regular projection path.
 
-Eligible dense W4/A4 projections can combine `--cuda-mma` with
+Eligible dense and 2:4 projections can combine `--cuda-mma` with
 `--fuse-cuda-epilogue`. Bias-only tiles store directly from the MMA lanes.
-For residuals, each warp stages its FP64 tile in shared memory, then applies
-the same lane order and reduction as the regular fused kernel.
+For residuals, each warp stages its FP64 tile in output order in shared
+memory, then applies the same lane order and reduction as the regular fused
+kernel. This also handles the transposed accumulator layout used by sparse MMA.
 
 Float16 and bfloat16 inputs follow the existing input conversion and
 activation mode. The fused warp reduction can round its float64 residual
@@ -460,6 +461,33 @@ with a supported Boolean, integer, or floating-point dtype. Distinct views
 sharing storage require separate tensors before export. Use `save_bundle`
 and `load_bundle` for projection-only files.
 
+### Store checkpoints in shards
+
+Save directly to a new shard directory or split an existing portable
+checkpoint. The shards contain the original checkpoint byte stream.
+The directory manifest records their order, sizes and SHA-256 hashes.
+QUIK publishes the complete directory with an atomic exclusive rename
+after all shards have been written. The destination filesystem must
+support that operation.
+
+```python
+from quik import load_model_checkpoint, save_sharded_model_checkpoint
+
+save_sharded_model_checkpoint("model-shards", model, max_shard_bytes=64 * 1024**2)
+restored = load_model_checkpoint("model-shards", dense_template)
+```
+
+```sh
+python -m quik shard-checkpoint model.qmc model-shards --max-shard-bytes 67108864
+python -m quik inspect model-shards
+```
+
+The loader validates inventory, individual shard hashes, the complete
+stream hash and the original checkpoint checksum. Reads and writes
+cross shard boundaries without assembling a single file in memory or on
+disk. The caller's template remains untouched. The restored model and
+its tensors still need to fit in CPU memory.
+
 ### Stream cached greedy decoding
 
 Use a local GPT-2 or Llama `config.json` and a JSON array of token IDs.
@@ -474,6 +502,7 @@ python -m quik decode model.qmc config.json prompt.json \
 The command constructs the model from the supplied local configuration.
 Install Transformers separately. The Python path accepts an independently
 constructed or restored FP32 CPU model in evaluation mode.
+Pass `model-shards` in place of `model.qmc` to read a shard directory.
 
 ```python
 from quik import iter_cached_greedy, load_model_checkpoint
@@ -490,7 +519,8 @@ reuses the model's KV cache and forwards one token. The prompt and requested
 continuation must fit the configured context. `max_cache_bytes` limits
 the logical key/value tensor payload. The CLI also accepts separate
 `--max-template-bytes` and `--max-tensor-bytes` limits for the template
-and checkpoint payload. The API supports optional EOS token IDs and
+and checkpoint payload. Set `--max-shard-bytes` to cap each input shard.
+The API supports optional EOS token IDs and
 per-step logits. It expects a single unpadded prompt.
 
 ## Calibrate a model in one pass

@@ -4,15 +4,18 @@ import json
 import os
 import struct
 import sys
+from contextlib import contextmanager
 from dataclasses import asdict
 from hashlib import sha256
 from hmac import compare_digest
 from math import prod
+from pathlib import Path
 
 import numpy as np
 import torch
 from torch import nn
 
+from ._shards import _DEFAULT_SHARD_BYTES, _open_shards, _write_shards
 from .archive import (
     _ACTIVATION_BITS_SCHEMA,
     _arrays,
@@ -24,8 +27,8 @@ from .budget import _copy_model
 from .model import (
     _LINEAR_KIND,
     _SOURCE_TYPES,
+    _binding_slots,
     _resolve_targets,
-    plan_projection_bindings,
 )
 from .projection import PackedProjection
 
@@ -288,7 +291,23 @@ def _checkpoint_layout(packed_model, maximum):
 
 def _model_checkpoint_bytes(packed_model):
     _, _, encoded, payload = _checkpoint_layout(packed_model, _DEFAULT_TENSOR_LIMIT)
+    return _checkpoint_size(encoded, payload)
+
+
+def _checkpoint_size(encoded, payload):
     return len(_MAGIC) + _LENGTH.size + len(encoded) + payload + _CHECKSUM_SIZE
+
+
+def _write_checkpoint(stream, packed, inventory, encoded, _payload):
+    header = _MAGIC + _LENGTH.pack(len(encoded))
+    digest = sha256(header + encoded)
+    stream.write(header)
+    stream.write(encoded)
+    for _, tensor in inventory:
+        _write_tensor(stream, tensor, digest)
+    for tensor in _packed_tensors(packed):
+        _write_tensor(stream, tensor, digest)
+    stream.write(digest.digest())
 
 
 @torch.no_grad()
@@ -296,19 +315,27 @@ def save_model_checkpoint(
     path, packed_model, *, max_tensor_bytes=_DEFAULT_TENSOR_LIMIT
 ):
     """Atomically save a CPU model with one or more bound PackedProjection children."""
-    packed, inventory, encoded, _ = _checkpoint_layout(
-        packed_model, _tensor_limit(max_tensor_bytes)
-    )
-    header = _MAGIC + _LENGTH.pack(len(encoded))
-    digest = sha256(header + encoded)
+    layout = _checkpoint_layout(packed_model, _tensor_limit(max_tensor_bytes))
     with atomic_output(path) as stream:
-        stream.write(header)
-        stream.write(encoded)
-        for _, tensor in inventory:
-            _write_tensor(stream, tensor, digest)
-        for tensor in _packed_tensors(packed):
-            _write_tensor(stream, tensor, digest)
-        stream.write(digest.digest())
+        _write_checkpoint(stream, *layout)
+
+
+@torch.no_grad()
+def save_sharded_model_checkpoint(
+    path,
+    packed_model,
+    *,
+    max_tensor_bytes=_DEFAULT_TENSOR_LIMIT,
+    max_shard_bytes=_DEFAULT_SHARD_BYTES,
+):
+    """Publish a new directory containing a sharded canonical model checkpoint."""
+    layout = _checkpoint_layout(packed_model, _tensor_limit(max_tensor_bytes))
+    _write_shards(
+        path,
+        _checkpoint_size(*layout[2:]),
+        max_shard_bytes,
+        lambda stream: _write_checkpoint(stream, *layout),
+    )
 
 
 def _invalid_constant(value):
@@ -367,8 +394,7 @@ def _check_projection_aliases(groups, records):
         )
 
 
-def _load_projections(stream, descriptions, digest):
-    projections = {}
+def _read_projections(stream, descriptions, digest):
     for name, geometry, residual_count, has_bias in descriptions:
         tensors = {}
         for field, dtype, shape in _arrays(geometry, residual_count, has_bias):
@@ -383,14 +409,29 @@ def _load_projections(stream, descriptions, digest):
             tensors["residual_weight"] = torch.empty(
                 (geometry.outputs, 0), dtype=torch.float32
             )
-        projections[name] = PackedProjection(geometry, **tensors)
-    return projections
+        yield name, PackedProjection(geometry, **tensors)
 
 
-@torch.no_grad()
-def load_model_checkpoint(path, template, *, max_tensor_bytes=_DEFAULT_TENSOR_LIMIT):
-    """Restore a checkpoint into an isolated eval copy of a caller-owned CPU template."""
-    maximum = _tensor_limit(max_tensor_bytes)
+@contextmanager
+def _open_checkpoint(path, max_shard_bytes=None):
+    if Path(path).is_dir():
+        with _open_shards(path, max_shard_bytes) as (stream, _):
+            yield stream, stream.index["checkpoint_bytes"]
+    else:
+        with open(path, "rb") as stream:
+            yield stream, os.fstat(stream.fileno()).st_size
+
+
+def _checked_checkpoint_size(stream, size, maximum):
+    payload = size - stream.tell() - _CHECKSUM_SIZE
+    if payload <= 0:
+        raise ValueError("Checkpoint size does not match its declared tensor payload")
+    if payload > maximum:
+        raise ValueError("Checkpoint tensor payload exceeds the configured byte limit")
+    return payload
+
+
+def _restore_model(stream, manifest, descriptions, digest, payload, template, *, owned):
     groups = _module_groups(template)
     if any(
         tensor.device.type != "cpu" or nn.parameter.is_lazy(tensor)
@@ -401,44 +442,115 @@ def load_model_checkpoint(path, template, *, max_tensor_bytes=_DEFAULT_TENSOR_LI
         )
     ):
         raise ValueError("Checkpoint requires materialized CPU template tensors")
-    with open(path, "rb") as stream:
+    names = {name for name, _, _, _ in descriptions}
+    _check_projection_aliases(groups, names)
+    inventory = _checked_inventory(groups, manifest, names)
+    if _wire_size(inventory, descriptions) != payload:
+        raise ValueError("Checkpoint size does not match its declared tensor payload")
+
+    candidate = (
+        template.eval()
+        if owned
+        else _copy_model(template, operation="Model checkpoint")
+    )
+    paths, targets = _resolve_targets(
+        candidate, (name for name, _, _, _ in descriptions)
+    )
+    slots = {}
+    for (_, geometry, _, bias), (binding, layer) in zip(
+        descriptions, targets, strict=True
+    ):
+        if (geometry.inputs, geometry.outputs) != (
+            binding.inputs,
+            binding.outputs,
+        ) or bias != binding.has_bias:
+            raise ValueError(
+                f"Checkpoint projection shape or bias does not match {binding.name!r}"
+            )
+        slots[binding.name] = binding.source_kind, _binding_slots(paths, binding, layer)
+    del groups, paths, targets, layer
+    if not owned:
+        inventory = _checked_inventory(_module_groups(candidate), manifest, names)
+    for _, destination in inventory:
+        _read_tensor(stream, destination, digest)
+    for name, projection in _read_projections(stream, descriptions, digest):
+        kind, replacements = slots[name]
+        projection._source_projection_kind = kind
+        projection.eval()
+        for owner, child in replacements:
+            owner._modules[child] = projection
+    if not compare_digest(stream.read(_CHECKSUM_SIZE), digest.digest()) or stream.read(
+        1
+    ):
+        raise ValueError("Checkpoint checksum mismatch")
+    return candidate
+
+
+@torch.no_grad()
+def _load_checkpoint(path, template_or_factory, maximum, max_shard_bytes, *, owned):
+    with _open_checkpoint(path, max_shard_bytes) as (stream, size):
         manifest, digest = _read_manifest(stream)
         descriptions = _projection_descriptions(manifest["projections"])
-        names = {name for name, _, _, _ in descriptions}
-        _check_projection_aliases(groups, names)
-        original = _checked_inventory(groups, manifest, names)
-        payload = _wire_size(original, descriptions)
-        if payload > maximum:
-            raise ValueError(
-                "Checkpoint tensor payload exceeds the configured byte limit"
-            )
-        if (
-            os.fstat(stream.fileno()).st_size
-            != stream.tell() + payload + _CHECKSUM_SIZE
-        ):
-            raise ValueError(
-                "Checkpoint size does not match its declared tensor payload"
-            )
-
-        candidate = _copy_model(template, operation="Model checkpoint")
-        _, targets = _resolve_targets(
-            candidate, (name for name, _, _, _ in descriptions)
+        payload = _checked_checkpoint_size(stream, size, maximum)
+        template = template_or_factory() if owned else template_or_factory
+        return _restore_model(
+            stream, manifest, descriptions, digest, payload, template, owned=owned
         )
-        for (_, geometry, _, bias), (binding, _) in zip(descriptions, targets):
-            if (geometry.inputs, geometry.outputs) != (
-                binding.inputs,
-                binding.outputs,
-            ) or bias != binding.has_bias:
-                raise ValueError(
-                    f"Checkpoint projection shape or bias does not match {binding.name!r}"
-                )
-        copies = _checked_inventory(_module_groups(candidate), manifest, names)
-        for _, destination in copies:
-            _read_tensor(stream, destination, digest)
-        projections = _load_projections(stream, descriptions, digest)
-        if not compare_digest(
-            stream.read(_CHECKSUM_SIZE), digest.digest()
-        ) or stream.read(1):
-            raise ValueError("Checkpoint checksum mismatch")
-    plan_projection_bindings(candidate, projections).apply()
-    return candidate
+
+
+def load_model_checkpoint(
+    path, template, *, max_tensor_bytes=_DEFAULT_TENSOR_LIMIT, max_shard_bytes=None
+):
+    """Restore a file or shard directory into a private eval copy of a CPU template."""
+    return _load_checkpoint(
+        path,
+        template,
+        _tensor_limit(max_tensor_bytes),
+        max_shard_bytes,
+        owned=False,
+    )
+
+
+def _load_owned_model_checkpoint(path, factory, *, max_tensor_bytes, max_shard_bytes):
+    return _load_checkpoint(
+        path,
+        factory,
+        _tensor_limit(max_tensor_bytes),
+        max_shard_bytes,
+        owned=True,
+    )
+
+
+def shard_model_checkpoint(
+    source,
+    destination,
+    *,
+    max_tensor_bytes=_DEFAULT_TENSOR_LIMIT,
+    max_shard_bytes=_DEFAULT_SHARD_BYTES,
+):
+    """Stream an existing canonical model checkpoint into a new shard directory."""
+    maximum = _tensor_limit(max_tensor_bytes)
+    with open(source, "rb") as original:
+        size = os.fstat(original.fileno()).st_size
+        manifest, _ = _read_manifest(original)
+        _projection_descriptions(manifest["projections"])
+        _checked_checkpoint_size(original, size, maximum)
+        original.seek(0)
+
+        def copy_verified(output):
+            digest = sha256()
+            remaining = size - _CHECKSUM_SIZE
+            buffer = bytearray(_CHUNK_SIZE)
+            while remaining:
+                block = memoryview(buffer)[: min(remaining, len(buffer))]
+                if original.readinto(block) != len(block):
+                    raise ValueError("Truncated original checkpoint payload")
+                output.write(block)
+                digest.update(block)
+                remaining -= len(block)
+            footer = original.read(_CHECKSUM_SIZE)
+            if not compare_digest(footer, digest.digest()) or original.read(1):
+                raise ValueError("Checkpoint checksum mismatch")
+            output.write(footer)
+
+        _write_shards(destination, size, max_shard_bytes, copy_verified)

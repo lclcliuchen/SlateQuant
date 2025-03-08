@@ -234,16 +234,23 @@ class ProjectionBindingPlan:
                 raise ValueError(
                     f"Binding plan no longer matches layer {binding.name!r}"
                 )
-            for path in binding.paths:
-                parent, _, child = path.rpartition(".")
-                owner = paths[parent]
-                if owner._modules.get(child) is not target:
-                    raise ValueError(f"Binding plan no longer matches layer {path!r}")
+            for owner, child in _binding_slots(paths, binding, target):
                 slots[id(owner), child] = (owner, planned.packed)
         # Commit only to the verified registry slots, without invoking registration hooks.
         for (_, child), (owner, packed) in slots.items():
             owner._modules[child] = packed
         return self._model
+
+
+def _binding_slots(paths, binding, target):
+    slots = []
+    for path in binding.paths:
+        parent, _, child = path.rpartition(".")
+        owner = paths[parent]
+        if owner._modules.get(child) is not target:
+            raise ValueError(f"Binding plan no longer matches layer {path!r}")
+        slots.append((owner, child))
+    return slots
 
 
 def plan_projection_bindings(model, projections):
