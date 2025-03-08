@@ -38,6 +38,10 @@ _DENSE_MMA_KERNEL_NAMES = {
     (8, False): "quik_mma_int8_grouped_projection",
     (8, True): "quik_mma_int8_fused_projection",
 }
+_QUANTIZATION_KERNEL_NAMES = {
+    "symmetric": "quik_quantize_symmetric",
+    "affine": "quik_quantize_affine",
+}
 
 
 def require_cuda_device(device):
@@ -56,8 +60,8 @@ def require_cuda_device(device):
     return index
 
 
-@lru_cache(maxsize=17)
-def _cuda_kernel(name):
+@lru_cache(maxsize=19)
+def _cuda_kernel(name, *, source_name="_grouped_projection.cu"):
     try:
         import cupy
     except ImportError as error:
@@ -66,8 +70,81 @@ def _cuda_kernel(name):
             "Install the matching 'cuda12' or 'cuda13' extra."
         ) from error
 
-    source = (files("quik") / "_grouped_projection.cu").read_text(encoding="utf-8")
+    source = (files("quik") / source_name).read_text(encoding="utf-8")
     return cupy, cupy.RawKernel(source, name, options=("--std=c++14", "--fmad=false"))
+
+
+def _launch(cupy, kernel, device, index, blocks, arrays, dimensions, **options):
+    stream = torch.cuda.current_stream(device)
+    with (
+        cupy.cuda.Device(index),
+        cupy.cuda.ExternalStream(stream.cuda_stream, device_id=index),
+    ):
+        arguments = []
+        for tensor in arrays:
+            if tensor is None:
+                # RawKernel passes NumPy scalars by value. CUDA pointers are 64-bit.
+                arguments.append(np.uint64(0))
+                continue
+            view = cupy.from_dlpack(tensor)
+            if view.data.ptr != tensor.data_ptr():
+                raise RuntimeError(
+                    "The CUDA kernel requires shared PyTorch and CuPy buffer storage"
+                )
+            tensor.record_stream(stream)
+            arguments.append(view)
+        kernel((blocks,), (_THREADS,), (*arguments, *dimensions), **options)
+
+
+def quantize_activations(rows, width, groups, bits, mode):
+    """Pack validated finite FP32 rows directly on the active CUDA stream."""
+    row_count, inputs = rows.shape
+    if (
+        rows.dtype != torch.float32
+        or not 1 <= width <= min(inputs, 131072)
+        or groups != (inputs + width - 1) // width
+        or bits not in (4, 8)
+    ):
+        raise ValueError("CUDA quantization requires matching FP32 group geometry")
+    name = _QUANTIZATION_KERNEL_NAMES.get(mode)
+    if name is None:
+        raise ValueError("CUDA quantization supports symmetric and affine activations")
+    device = rows.device
+    code_width = (width * bits + 7) // 8
+    dtype = torch.uint8 if bits == 4 else torch.int8
+    codes = torch.empty((row_count, groups, code_width), dtype=dtype, device=device)
+    scales = torch.empty((row_count, groups), dtype=torch.float32, device=device)
+    offsets = (
+        torch.empty((row_count, groups), dtype=torch.int32, device=device)
+        if mode == "affine"
+        else None
+    )
+    if row_count:
+        rows = rows.resolve_neg()
+        index = require_cuda_device(device)
+        cupy, kernel = _cuda_kernel(name, source_name="_quantize_activations.cu")
+        blocks = min(
+            _MAX_BLOCKS, (row_count * groups + _WARPS_PER_BLOCK - 1) // _WARPS_PER_BLOCK
+        )
+        dimensions = (
+            np.int64(row_count),
+            np.int64(inputs),
+            np.int64(groups),
+            np.int64(rows.stride(0)),
+            np.int64(rows.stride(1)),
+            np.int32(width),
+            np.int32(bits),
+        )
+        _launch(
+            cupy,
+            kernel,
+            device,
+            index,
+            blocks,
+            (rows, codes, scales, offsets),
+            dimensions,
+        )
+    return codes, scales, offsets, None
 
 
 def _tiled_blocks(rows, outputs):
@@ -197,7 +274,6 @@ def grouped_projection(
             _MAX_BLOCKS, (rows * outputs + _WARPS_PER_BLOCK - 1) // _WARPS_PER_BLOCK
         )
     cupy, kernel = _cuda_kernel(name)
-    stream = torch.cuda.current_stream(device)
     arrays = (activations, activation_scales, weights, weight_scales, result)
     if masks is not None:
         masks = masks.contiguous()
@@ -239,27 +315,5 @@ def grouped_projection(
         arrays += packed_metadata if masks is not None else (zero_points, minimums)
     else:
         arrays += tuple(tensor for tensor in packed_metadata if tensor is not None)
-    with (
-        cupy.cuda.Device(index),
-        cupy.cuda.ExternalStream(stream.cuda_stream, device_id=index),
-    ):
-        arguments = []
-        for tensor in arrays:
-            if tensor is None:
-                # RawKernel passes NumPy scalars by value. CUDA pointers are 64-bit.
-                arguments.append(np.uint64(0))
-                continue
-            view = cupy.from_dlpack(tensor)
-            if view.data.ptr != tensor.data_ptr():
-                raise RuntimeError(
-                    "The CUDA kernel requires shared PyTorch and CuPy buffer storage"
-                )
-            tensor.record_stream(stream)
-            arguments.append(view)
-        kernel(
-            (blocks,),
-            (_THREADS,),
-            (*arguments, *dimensions),
-            **launch_options,
-        )
+    _launch(cupy, kernel, device, index, blocks, arrays, dimensions, **launch_options)
     return result

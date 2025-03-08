@@ -122,14 +122,12 @@ def _run(args):
 
 def _inference_options(device, args):
     options = {"fuse_cuda_epilogue": args.fuse_cuda_epilogue}
-    if args.cuda_tiled:
-        if device.type != "cuda":
-            raise ValueError("--cuda-tiled requires a CUDA execution device")
-        options["cuda_tiled"] = True
-    if args.cuda_mma:
-        if device.type != "cuda":
-            raise ValueError("--cuda-mma requires a CUDA execution device")
-        options["cuda_mma"] = True
+    for option in ("cuda_tiled", "cuda_mma", "cuda_quantize"):
+        if getattr(args, option):
+            if device.type != "cuda":
+                flag = "--" + option.replace("_", "-")
+                raise ValueError(f"{flag} requires a CUDA execution device")
+            options[option] = True
     return options
 
 
@@ -142,7 +140,10 @@ def _many_outputs(bundle, names, inputs, device, options):
             selected = {name: bundle[name] for name in names}
             yield from run_projections(selected, inputs, **options).values()
             return
-    prepared = bundle[names[0]].to(device).prepare_activations(inputs)
+    prepare_options = {"cuda_quantize": True} if options.get("cuda_quantize") else {}
+    prepared = (
+        bundle[names[0]].to(device).prepare_activations(inputs, **prepare_options)
+    )
     for name in names:
         layer = bundle.pop(name).to(device)
         try:
@@ -352,6 +353,11 @@ def main(argv=None):
             "--cuda-mma",
             action="store_true",
             help="Use CUDA warp MMA for eligible dense integer and structured 2:4 projections.",
+        )
+        command.add_argument(
+            "--cuda-quantize",
+            action="store_true",
+            help="Quantize and pack symmetric or affine activations in a single CUDA launch.",
         )
 
     inspect = commands.add_parser(

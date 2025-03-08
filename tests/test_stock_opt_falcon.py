@@ -289,7 +289,7 @@ def test_falcon_linear_binding_preserves_aliases_bias_and_qualified_source(tmp_p
 
 @pytest.mark.parametrize("model_type", ["external_code", ["falcon"], None])
 def test_unlisted_config_cannot_request_remote_architecture(model_type):
-    with pytest.raises(ValueError, match="stock GPT-2, Llama, OPT, or Falcon"):
+    with pytest.raises(ValueError, match="stock GPT-2, Llama, OPT, Falcon, or Mistral"):
         _stock_config(
             {
                 "model_type": model_type,

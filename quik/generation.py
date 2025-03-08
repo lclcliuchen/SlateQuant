@@ -12,8 +12,8 @@ from .model_calibration import _positive_integer
 from .projection import _integer
 
 _DEFAULT_CACHE_BYTES = 512 << 20
-_STOCK_MODELS = ("gpt2", "llama", "opt", "falcon")
-_STOCK_LABELS = "GPT-2, Llama, OPT, or Falcon"
+_STOCK_MODELS = ("gpt2", "llama", "opt", "falcon", "mistral")
+_STOCK_LABELS = "GPT-2, Llama, OPT, Falcon, or Mistral"
 
 
 @dataclass(frozen=True)
@@ -35,10 +35,16 @@ class _DecodeGeometry:
     key_heads: int
     head_width: int
     element_size: int
+    sliding_window: int | None = None
 
     @property
     def step_bytes(self):
         return 2 * self.layers * self.key_heads * self.head_width * self.element_size
+
+    def retained_tokens(self, seen):
+        if self.sliding_window is None:
+            return seen
+        return min(seen, self.sliding_window - 1)
 
 
 def _configuration(config, element_size):
@@ -84,8 +90,33 @@ def _configuration(config, element_size):
         )
     if heads % key_heads:
         raise ValueError("Attention heads must divide into key/value head groups")
+    window = (
+        getattr(config, "sliding_window", None) if model_type == "mistral" else None
+    )
+    if window is not None:
+        window = _positive_integer(window, "Mistral sliding window")
+        if window < 2:
+            raise ValueError("Mistral sliding window must be at least two tokens")
+    if model_type == "mistral":
+        layer_types = getattr(config, "layer_types", None)
+        attention = "full_attention" if window is None else "sliding_attention"
+        if (
+            (
+                layer_types is not None
+                and (
+                    not isinstance(layer_types, (list, tuple))
+                    or len(layer_types) != layers
+                    or any(layer != attention for layer in layer_types)
+                )
+            )
+            or getattr(config, "attention_chunk_size", None) is not None
+            or hasattr(config, "num_kv_shared_layers")
+        ):
+            raise ValueError(
+                "Stock Mistral requires a uniform full or sliding KV cache"
+            )
     return _DecodeGeometry(
-        context, vocabulary, layers, key_heads, head_width, element_size
+        context, vocabulary, layers, key_heads, head_width, element_size, window
     )
 
 
@@ -96,25 +127,28 @@ def _token_id(value, vocabulary, label):
     return token
 
 
-def _cache_bytes(cache, geometry, expected_tokens):
-    if isinstance(cache, (tuple, list)):
+def _validate_cache(cache, geometry, seen):
+    layers = getattr(cache, "layers", None)
+    sliding = geometry.sliding_window is not None
+    if sliding and (layers is None or len(layers) != geometry.layers):
+        raise ValueError("Mistral requires a native sliding KV cache for every layer")
+    if layers is not None:
+        pairs = [
+            (getattr(layer, "keys", None), getattr(layer, "values", None))
+            for layer in layers
+        ]
+    elif isinstance(cache, (tuple, list)):
         pairs = cache
     else:
-        layers = getattr(cache, "layers", None)
-        if layers is not None:
-            pairs = [
-                (getattr(layer, "keys", None), getattr(layer, "values", None))
-                for layer in layers
-            ]
-        else:
-            keys = getattr(cache, "key_cache", ())
-            values = getattr(cache, "value_cache", ())
-            pairs = tuple(zip(keys, values, strict=True))
+        keys = getattr(cache, "key_cache", ())
+        values = getattr(cache, "value_cache", ())
+        pairs = tuple(zip(keys, values, strict=True))
     if len(pairs) != geometry.layers:
         raise ValueError("Returned KV cache does not match the model layer count")
 
-    shape = (1, geometry.key_heads, expected_tokens, geometry.head_width)
-    for pair in pairs:
+    retained = geometry.retained_tokens(seen)
+    shape = (1, geometry.key_heads, retained, geometry.head_width)
+    for index, pair in enumerate(pairs):
         if not isinstance(pair, (tuple, list)) or len(pair) != 2:
             raise ValueError("Returned KV cache layer must contain a key and a value")
         for tensor in pair:
@@ -129,15 +163,48 @@ def _cache_bytes(cache, geometry, expected_tokens):
                 raise ValueError(
                     f"Returned KV cache must contain CPU tensors of shape {shape} and the expected precision"
                 )
-    return expected_tokens * geometry.step_bytes
+        if sliding:
+            layer = layers[index]
+            length = getattr(layer, "get_seq_length", None)
+            if (
+                not getattr(layer, "is_sliding", False)
+                or getattr(layer, "sliding_window", None) != geometry.sliding_window
+                or not callable(length)
+                or length() != seen
+            ):
+                raise ValueError(
+                    "Mistral KV cache lost its window or absolute position"
+                )
+    if sliding:
+        for layer in layers:
+            for name in ("keys", "values"):
+                tensor = getattr(layer, name)
+                if (
+                    tensor.untyped_storage().nbytes()
+                    != tensor.numel() * tensor.element_size()
+                ):
+                    # A sliced cache may still own the complete prefill allocation.
+                    setattr(
+                        layer, name, tensor.clone(memory_format=torch.contiguous_format)
+                    )
+    return retained, retained * geometry.step_bytes
 
 
 @torch.no_grad()
 def _forward_chunk(model, tokens, cache, position, geometry):
     inputs = torch.tensor([tokens], dtype=torch.long, device="cpu")
-    attention_mask = torch.ones(
-        (1, position + len(tokens)), dtype=torch.long, device="cpu"
-    )
+    positions = {}
+    attention_mask = None
+    if geometry.sliding_window is not None:
+        absolute = torch.arange(
+            position, position + len(tokens), dtype=torch.long, device="cpu"
+        )
+        # The unpadded native sliding mask uses absolute positions and cache offsets.
+        positions = {"cache_position": absolute, "position_ids": absolute.unsqueeze(0)}
+    else:
+        attention_mask = torch.ones(
+            (1, position + len(tokens)), dtype=torch.long, device="cpu"
+        )
     try:
         result = model(
             input_ids=inputs,
@@ -145,6 +212,7 @@ def _forward_chunk(model, tokens, cache, position, geometry):
             past_key_values=cache,
             use_cache=True,
             return_dict=True,
+            **positions,
         )
     except Exception as error:
         raise RuntimeError(
@@ -172,8 +240,8 @@ def _forward_chunk(model, tokens, cache, position, geometry):
         if isinstance(result, Mapping)
         else getattr(result, "past_key_values", None)
     )
-    used = _cache_bytes(new_cache, geometry, position + len(tokens))
-    return new_cache, logits[0, -1].detach().clone(), used
+    retained, used = _validate_cache(new_cache, geometry, position + len(tokens))
+    return new_cache, logits[0, -1].detach().clone(), retained, used
 
 
 def iter_cached_greedy(
@@ -191,7 +259,7 @@ def iter_cached_greedy(
 
     Validate the prompt, context reservation and worst-case logical KV bytes
     before calling the model. The caller supplies a model in evaluation mode.
-    The model and cache must use stock GPT-2, Llama, OPT, or Falcon geometry.
+    Sliding Mistral reports the retained KV length separately from position.
     """
     if not isinstance(model, nn.Module):
         raise TypeError("Expected a torch.nn.Module")
@@ -229,14 +297,15 @@ def iter_cached_greedy(
     eos = frozenset(
         _token_id(token, geometry.vocabulary, "EOS token ID") for token in eos_token_ids
     )
-    if (len(prompt) + new_tokens - 1) * geometry.step_bytes > cache_limit:
+    peak_retained = geometry.retained_tokens(len(prompt) + new_tokens - 1)
+    if peak_retained * geometry.step_bytes > cache_limit:
         raise ValueError(
             "Requested generation exceeds the configured KV cache byte limit"
         )
 
     cache = None
     for start in range(0, len(prompt), chunk_size):
-        cache, logits, used = _forward_chunk(
+        cache, logits, retained, used = _forward_chunk(
             model,
             prompt[start : start + chunk_size],
             cache,
@@ -246,8 +315,10 @@ def iter_cached_greedy(
     for position in range(len(prompt), len(prompt) + new_tokens):
         token = logits.argmax().item()
         yield GreedyToken(
-            token, position, position, used, logits if return_logits else None
+            token, position, retained, used, logits if return_logits else None
         )
         if token in eos or position + 1 == len(prompt) + new_tokens:
             return
-        cache, logits, used = _forward_chunk(model, (token,), cache, position, geometry)
+        cache, logits, retained, used = _forward_chunk(
+            model, (token,), cache, position, geometry
+        )

@@ -146,18 +146,22 @@ def test_run_projections_validates_mapping_residual_indices_and_option():
         run_projections({"query": layer}, values, fuse_cuda_epilogue="true")
     with pytest.raises(TypeError, match="cuda_mma must be a boolean"):
         run_projections({"query": layer}, values, cuda_mma="true")
+    with pytest.raises(TypeError, match="cuda_quantize must be a boolean"):
+        run_projections({"query": layer}, values, cuda_quantize="true")
     layer.residual_columns.fill_(5)
     with pytest.raises(ValueError, match="Projection 'query': Residual columns"):
         run_projections({"query": layer}, values)
 
 
 @pytest.mark.parametrize(
-    ("request_tiling", "request_mma"), [(False, False), (True, False), (True, True)]
+    ("request_tiling", "request_mma", "request_quantization"),
+    [(False, False, False), (True, False, True), (True, True, True)],
 )
 def test_cuda_run_projections_dispatches_one_snapshot_through_existing_calls(
     monkeypatch,
     request_tiling,
     request_mma,
+    request_quantization,
 ):
     layers = _projections(5, 8, "affine", 4)
     values = torch.ones(3, 5)
@@ -165,7 +169,8 @@ def test_cuda_run_projections_dispatches_one_snapshot_through_existing_calls(
     prepared = []
     executed = []
 
-    def prepare(layer, inputs):
+    def prepare(layer, inputs, *, cuda_quantize=False):
+        assert cuda_quantize == request_quantization
         prepared.append((layer, inputs))
         return snapshot
 
@@ -191,6 +196,7 @@ def test_cuda_run_projections_dispatches_one_snapshot_through_existing_calls(
         fuse_cuda_epilogue=True,
         cuda_tiled=request_tiling,
         cuda_mma=request_mma,
+        cuda_quantize=request_quantization,
     )
     assert len(prepared) == 1 and prepared[0][0] is layers["query"]
     assert prepared[0][1] is values

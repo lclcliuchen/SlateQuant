@@ -37,6 +37,24 @@ and caches the result. The CLI defaults to CPU and writes the same NumPy
 output format on either device.
 [CUDA integer intrinsics](https://docs.nvidia.com/cuda/cuda-math-api/cuda_math_api/group__CUDA__MATH__INTRINSIC__INT.html)
 
+### Quantize and pack activations on CUDA
+
+```sh
+quik run attention.quik activations.npy query.npy --name query --device cuda --cuda-quantize --cuda-mma
+```
+
+`--cuda-quantize` fuses reduction, quantization, and packing for symmetric and
+affine A4/A8 activations. It writes packed codes and group metadata directly
+on the active PyTorch CUDA stream. The following projection consumes those
+buffers on the same stream, and `run-many` prepares them once for all selected
+projections. Pass `cuda_quantize=True` to a projection, `prepare_activations`,
+or `run_projections` in Python.
+
+The option retains the prelaunch finite-input check and uses the established
+PyTorch path for min-offset activations. The fused quantizer follows PyTorch
+CUDA's scalar-division rounding, including when calculating the activation
+scale. [PyTorch CUDA division implementation](https://github.com/pytorch/pytorch/blob/v2.9.0/aten/src/ATen/native/cuda/BinaryDivTrueKernel.cu)
+
 ### Tile CUDA batches
 
 ```sh
@@ -462,8 +480,10 @@ registered module hierarchy, alias groups, tensor dtypes and shapes, packed
 projection invariants, exact byte count, and payload checksum. Tied tensor
 objects and shared projection paths keep their identities within the restored
 model. Checkpoints made from stock Conv1D or FalconLinear targets load
-against the corresponding architecture. The caller's template is
-untouched on success and failure.
+against the corresponding architecture. A new stock Mistral checkpoint
+also records the attention window, context, rotary settings and KV
+geometry so loading can verify the supplied configuration. The caller's
+template is untouched on success and failure.
 
 The checkpoint stores a bounded JSON manifest, little-endian tensor bytes,
 and a SHA-256 checksum. Payloads stream in 1 MiB chunks with a configurable
@@ -502,8 +522,8 @@ its tensors still need to fit in CPU memory.
 
 ### Stream cached greedy decoding
 
-Use a local GPT-2, Llama, OPT, or Falcon `config.json` and a JSON array
-of token IDs.
+Use a local GPT-2, Llama, OPT, Falcon, or Mistral `config.json` and a JSON
+array of token IDs.
 The command loads the portable checkpoint into the stock architecture
 and writes one JSON line per generated token.
 
@@ -539,6 +559,16 @@ projection has fewer key/value groups. The CLI also accepts separate
 and checkpoint payload. Set `--max-shard-bytes` to cap each input shard.
 The API supports optional EOS token IDs and
 per-step logits. It expects a single unpadded prompt.
+
+Stock Mistral uses its native sliding cache when `sliding_window` is set
+to at least two. In Transformers 4.57.6 a window of size `W` keeps up to
+`W - 1` prior token entries between calls. QUIK tracks the absolute
+position across eviction and compacts the retained cache backing
+tensors. `cached_tokens` reports the retained KV length, and `position`
+reports the absolute output position. The cache limit covers the
+retained tensors. Temporary prefill allocations still depend on the
+prefill chunk size. Setting `sliding_window` to null uses the full
+context cache.
 
 ## Calibrate a model in one pass
 

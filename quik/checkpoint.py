@@ -24,6 +24,7 @@ from .archive import (
     atomic_output,
 )
 from .budget import _copy_model
+from .generation import _configuration
 from .model import (
     _LINEAR_KIND,
     _SOURCE_TYPES,
@@ -34,6 +35,8 @@ from .projection import PackedProjection
 
 _MAGIC = b"QUIKMC01"
 _SCHEMA = "quik-model/1"
+_ARCHITECTURE_SCHEMA = "quik-model/2"
+_MISTRAL_MODULE = "transformers.models.mistral.modeling_mistral"
 _LENGTH = struct.Struct("<Q")
 _CHECKSUM_SIZE = 32
 _MANIFEST_LIMIT = 4 << 20
@@ -162,6 +165,26 @@ def _metadata(value):
     ).encode("ascii")
 
 
+def _model_architecture(model):
+    provider = sys.modules.get(_MISTRAL_MODULE)
+    if provider is None or type(model) is not vars(provider).get("MistralForCausalLM"):
+        return None
+    config = model.config
+    geometry = _configuration(config, 4)
+    return {
+        "name": "mistral",
+        "max_position_embeddings": geometry.context,
+        "sliding_window": geometry.sliding_window,
+        "num_attention_heads": config.num_attention_heads,
+        "num_key_value_heads": geometry.key_heads,
+        "head_dim": geometry.head_width,
+        "rope_theta": config.rope_theta,
+        "rope_scaling": getattr(config, "rope_scaling", None),
+        "hidden_act": config.hidden_act,
+        "rms_norm_eps": config.rms_norm_eps,
+    }
+
+
 def _projection_record(name, layer):
     if (
         type(layer) is not PackedProjection
@@ -276,14 +299,17 @@ def _checkpoint_layout(packed_model, maximum):
     expected = _wire_size(inventory, _projection_descriptions(projections))
     if expected > maximum:
         raise ValueError("Checkpoint tensor payload exceeds the configured byte limit")
-    encoded = _metadata(
-        {
-            "schema": _SCHEMA,
-            "modules": _topology(groups, packed),
-            "projections": projections,
-            "tensors": [record for record, _ in inventory],
-        }
-    )
+    manifest = {
+        "schema": _SCHEMA,
+        "modules": _topology(groups, packed),
+        "projections": projections,
+        "tensors": [record for record, _ in inventory],
+    }
+    architecture = _model_architecture(packed_model)
+    if architecture is not None:
+        manifest["schema"] = _ARCHITECTURE_SCHEMA
+        manifest["architecture"] = architecture
+    encoded = _metadata(manifest)
     if len(encoded) > _MANIFEST_LIMIT:
         raise ValueError("Checkpoint manifest exceeds the supported size")
     return packed, inventory, encoded, expected
@@ -360,11 +386,13 @@ def _read_manifest(stream):
         )
     except (ValueError, RecursionError) as error:
         raise ValueError("Invalid checkpoint manifest JSON") from error
-    if (
-        not isinstance(manifest, dict)
-        or manifest.keys() != {"schema", "modules", "projections", "tensors"}
-        or manifest["schema"] != _SCHEMA
-    ):
+    schema = manifest.get("schema") if isinstance(manifest, dict) else None
+    expected = {"schema", "modules", "projections", "tensors"}
+    if schema == _ARCHITECTURE_SCHEMA:
+        if not isinstance(manifest.get("architecture"), dict):
+            raise ValueError("Invalid checkpoint architecture metadata")
+        expected.add("architecture")
+    if schema not in (_SCHEMA, _ARCHITECTURE_SCHEMA) or manifest.keys() != expected:
         raise ValueError("Unsupported QUIK model checkpoint schema")
     return manifest, sha256(header + encoded)
 
@@ -432,6 +460,16 @@ def _checked_checkpoint_size(stream, size, maximum):
 
 
 def _restore_model(stream, manifest, descriptions, digest, payload, template, *, owned):
+    if manifest["schema"] == _ARCHITECTURE_SCHEMA:
+        architecture = _model_architecture(template)
+        try:
+            stored = _metadata(manifest["architecture"])
+        except (ValueError, RecursionError) as error:
+            raise ValueError("Invalid checkpoint architecture metadata") from error
+        if architecture is None or _metadata(architecture) != stored:
+            raise ValueError(
+                "Checkpoint architecture metadata does not match the template"
+            )
     groups = _module_groups(template)
     if any(
         tensor.device.type != "cpu" or nn.parameter.is_lazy(tensor)

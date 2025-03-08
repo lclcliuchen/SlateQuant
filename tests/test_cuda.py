@@ -65,13 +65,14 @@ def test_run_rejects_invalid_device_before_writing(tmp_path, capsys):
     assert not output.exists()
 
 
-def test_run_rejects_cuda_mma_on_cpu_before_writing(tmp_path, capsys):
+@pytest.mark.parametrize("flag", ["--cuda-mma", "--cuda-quantize"])
+def test_run_rejects_cuda_optimization_on_cpu_before_writing(tmp_path, capsys, flag):
     output = tmp_path / "output.npy"
     output.write_bytes(b"previous result")
     with pytest.raises(SystemExit) as error:
-        main(["run", "missing.quik", "missing.npy", str(output), "--cuda-mma"])
+        main(["run", "missing.quik", "missing.npy", str(output), flag])
     assert error.value.code == 2
-    assert "--cuda-mma requires a CUDA execution device" in capsys.readouterr().err
+    assert f"{flag} requires a CUDA execution device" in capsys.readouterr().err
     assert output.read_bytes() == b"previous result"
 
 
@@ -620,6 +621,92 @@ def test_tiled_grid_covers_partial_tiles_and_caps_large_grid():
     assert cuda_backend._tiled_blocks(65_537, 4097) == 65_535
 
 
+@pytest.mark.parametrize("bits", [4, 8])
+@pytest.mark.parametrize("mode", ["symmetric", "affine"])
+def test_native_quantization_launch_packs_raw_strided_rows(monkeypatch, bits, mode):
+    rows = torch.arange(154, dtype=torch.float32).reshape(7, 22)[:, 1::2]
+    commands = []
+
+    def kernel(name, *, source_name):
+        assert name == f"quik_quantize_{mode}"
+        assert source_name == "_quantize_activations.cu"
+        return "CuPy", "quantizer"
+
+    def launch(cupy, entry, device, index, blocks, arrays, dimensions):
+        assert (cupy, entry, device, index, blocks) == (
+            "CuPy",
+            "quantizer",
+            rows.device,
+            0,
+            6,
+        )
+        commands.append((arrays, dimensions))
+
+    monkeypatch.setattr(cuda_backend, "require_cuda_device", lambda _: 0)
+    monkeypatch.setattr(cuda_backend, "_cuda_kernel", kernel)
+    monkeypatch.setattr(cuda_backend, "_launch", launch)
+    codes, scales, zeros, minimums = cuda_backend.quantize_activations(
+        rows, 5, 3, bits, mode
+    )
+    assert codes.shape == (7, 3, 3 if bits == 4 else 5)
+    assert codes.dtype == (torch.uint8 if bits == 4 else torch.int8)
+    assert scales.shape == (7, 3) and scales.dtype == torch.float32
+    assert minimums is None
+    if mode == "affine":
+        assert zeros.shape == scales.shape and zeros.dtype == torch.int32
+    else:
+        assert zeros is None
+    (((source, destination, steps, offsets), dimensions),) = commands
+    assert source.data_ptr() == rows.data_ptr()
+    assert destination is codes and steps is scales and offsets is zeros
+    assert dimensions == (7, 11, 3, *rows.stride(), 5, bits)
+
+
+def test_native_quantization_empty_and_bad_groups_skip_launch(monkeypatch):
+    def reject_launch(*args, **kwargs):
+        pytest.fail("native quantization launched for an empty or invalid input")
+
+    monkeypatch.setattr(cuda_backend, "require_cuda_device", reject_launch)
+    codes, scales, zeros, minimums = cuda_backend.quantize_activations(
+        torch.empty(0, 9), 5, 2, 4, "affine"
+    )
+    assert codes.shape == (0, 2, 3)
+    assert scales.shape == zeros.shape == (0, 2) and minimums is None
+    with pytest.raises(ValueError, match="matching FP32 group geometry"):
+        cuda_backend.quantize_activations(torch.zeros(3, 9), 5, 1, 4, "affine")
+
+
+def test_native_quantization_option_keeps_cpu_and_min_offset_paths(monkeypatch):
+    from quik import projection as projection_module
+
+    def reject_native(*args, **kwargs):
+        pytest.fail("native quantization selected for an unsupported path")
+
+    monkeypatch.setattr(projection_module, "_cuda_quantize_activations", reject_native)
+    layer = PackedProjection.from_weight(torch.ones(3, 5), activation_mode="affine")
+    values = torch.arange(10, dtype=torch.float32).reshape(2, 5)
+    torch.testing.assert_close(
+        layer(values, cuda_quantize=True), layer(values), rtol=0, atol=0
+    )
+    with pytest.raises(TypeError, match="cuda_quantize must be a boolean"):
+        layer.prepare_activations(values, cuda_quantize=1)
+    with pytest.raises(TypeError, match="cuda_quantize must be a boolean"):
+        layer(values, cuda_quantize=1)
+
+    marker = tuple(torch.zeros(1) for _ in range(4))
+    monkeypatch.setattr(
+        projection_module, "_grouped_activation_codes", lambda *args: marker
+    )
+    fake_cuda_rows = SimpleNamespace(device=torch.device("cuda:0"))
+    min_offset = ProjectionShape(5, 3, 8, 5, activation_mode="min-offset")
+    actual = projection_module._packed_activation_groups(
+        fake_cuda_rows, min_offset, None, cuda_quantize=True
+    )
+    assert all(
+        buffer is expected for buffer, expected in zip(actual, marker, strict=True)
+    )
+
+
 def test_mma_grid_counts_warps_and_caps_the_number_of_blocks():
     assert cuda_backend._mma_blocks(16, 32) == 1
     assert cuda_backend._mma_blocks(17, 33) == 3
@@ -663,6 +750,42 @@ def cuda_device():
             pytest.fail(reason, pytrace=False)
         pytest.skip(reason)
     return torch.device("cuda:0")
+
+
+@pytest.mark.cuda
+@pytest.mark.parametrize("bits", [4, 8])
+@pytest.mark.parametrize("mode", ["symmetric", "affine"])
+def test_cuda_quantization_matches_torch_for_raw_and_prepared_projections(
+    cuda_device, bits, mode
+):
+    generator = torch.Generator().manual_seed(68973)
+    layer = PackedProjection.from_weight(
+        torch.randn(19, 131, generator=generator),
+        bits=bits,
+        activation_bits=bits,
+        activation_mode=mode,
+        group_size=65,
+        residual_columns=(3, 129),
+    ).to(cuda_device)
+    source = torch.randn(17, 262, generator=generator).to(cuda_device)
+    inputs = source[:, ::2]
+    inputs[0].zero_()
+    inputs[1] *= 2.0**-128
+    inputs[2, 0] = torch.finfo(torch.float32).max
+    inputs[2, 1] = -torch.finfo(torch.float32).max
+    inputs[3] += 3.0
+    baseline = layer.prepare_activations(inputs)
+    prepared = layer.prepare_activations(inputs, cuda_quantize=True)
+    for native, torch_buffer in zip(prepared._groups, baseline._groups, strict=True):
+        if torch_buffer is None:
+            assert native is None
+        else:
+            torch.testing.assert_close(native, torch_buffer, rtol=0, atol=0)
+    expected = layer(baseline, fuse_cuda_epilogue=True)
+    direct = layer(inputs, cuda_quantize=True, fuse_cuda_epilogue=True)
+    replay = layer(prepared, fuse_cuda_epilogue=True)
+    torch.testing.assert_close(direct, expected, rtol=0, atol=0)
+    torch.testing.assert_close(replay, expected, rtol=0, atol=0)
 
 
 @pytest.mark.cuda

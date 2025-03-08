@@ -274,7 +274,7 @@ def test_run_many_reuses_input_and_keeps_previous_output_on_incompatible_layer(
             results["output_1"], layers["key"](inputs).numpy()
         )
     previous = output.read_bytes()
-    for flag in ("--cuda-tiled", "--cuda-mma"):
+    for flag in ("--cuda-tiled", "--cuda-mma", "--cuda-quantize"):
         invalid_device = subprocess.run(
             [*command, "--name", "key", flag],
             text=True,

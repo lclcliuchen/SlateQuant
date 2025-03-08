@@ -11,6 +11,7 @@ from torch.nn import functional as F
 from ._activations import MIN_OFFSET_DTYPES, min_offset_codes
 from ._cuda import MAX_FUSED_RESIDUALS
 from ._cuda import grouped_projection as _cuda_grouped_projection
+from ._cuda import quantize_activations as _cuda_quantize_activations
 from ._packing import (
     activation_gram,
     pack_codes,
@@ -222,7 +223,19 @@ def _grouped_activation_codes(rows, geometry, included=None):
     return codes.contiguous(), scales.squeeze(-1).contiguous(), zeros, offsets
 
 
-def _packed_activation_groups(rows, geometry, included):
+def _packed_activation_groups(rows, geometry, included, *, cuda_quantize=False):
+    if (
+        cuda_quantize
+        and rows.device.type == "cuda"
+        and geometry.activation_mode != "min-offset"
+    ):
+        return _cuda_quantize_activations(
+            rows,
+            geometry.stored_width,
+            geometry.groups,
+            geometry.activation_bits,
+            geometry.activation_mode,
+        )
     codes, scales, zeros, offsets = _grouped_activation_codes(rows, geometry, included)
     if geometry.activation_bits == 4:
         codes = pack_codes(codes, 4)
@@ -785,13 +798,17 @@ class PackedProjection(nn.Module):
         )
 
     @torch.no_grad()
-    def prepare_activations(self, activations):
+    def prepare_activations(self, activations, *, cuda_quantize=False):
         """Quantize inputs once for projections with the same activation layout."""
+        if not isinstance(cuda_quantize, bool):
+            raise TypeError("cuda_quantize must be a boolean")
         device = self._execution_device(validate_cpu=True)
         layout = self._prepared_layout(device)
         source_rows, input_shape = self._activation_rows(activations, device)
         rows, included = self._quantization_inputs(source_rows)
-        groups = _packed_activation_groups(rows, self.shape, included)
+        groups = _packed_activation_groups(
+            rows, self.shape, included, cuda_quantize=cuda_quantize
+        )
         residual = None
         if layout.residual_columns:
             residual = source_rows.index_select(1, self.residual_columns)
@@ -807,6 +824,7 @@ class PackedProjection(nn.Module):
         fuse_cuda_epilogue=False,
         cuda_tiled=False,
         cuda_mma=False,
+        cuda_quantize=False,
     ):
         if not isinstance(fuse_cuda_epilogue, bool):
             raise TypeError("fuse_cuda_epilogue must be a boolean")
@@ -814,6 +832,8 @@ class PackedProjection(nn.Module):
             raise TypeError("cuda_tiled must be a boolean")
         if not isinstance(cuda_mma, bool):
             raise TypeError("cuda_mma must be a boolean")
+        if not isinstance(cuda_quantize, bool):
+            raise TypeError("cuda_quantize must be a boolean")
         if input is not None or x is not None:
             if activations is not None or (input is not None and x is not None):
                 raise TypeError("Pass activations through a single argument")
@@ -859,7 +879,9 @@ class PackedProjection(nn.Module):
         if device.type == "cuda":
             groups = prepared_groups
             if groups is None:
-                groups = _packed_activation_groups(rows, geometry, included)
+                groups = _packed_activation_groups(
+                    rows, geometry, included, cuda_quantize=cuda_quantize
+                )
             codes, scales, zero_points, minimums = groups
             output = _cuda_grouped_projection(
                 codes,
@@ -897,6 +919,7 @@ def run_projections(
     fuse_cuda_epilogue=False,
     cuda_tiled=False,
     cuda_mma=False,
+    cuda_quantize=False,
 ):
     """Run a named mapping of compatible packed projections on one input.
 
@@ -914,6 +937,8 @@ def run_projections(
         raise TypeError("cuda_tiled must be a boolean")
     if not isinstance(cuda_mma, bool):
         raise TypeError("cuda_mma must be a boolean")
+    if not isinstance(cuda_quantize, bool):
+        raise TypeError("cuda_quantize must be a boolean")
 
     entries = tuple(projections.items())
     prepared = isinstance(activations, PreparedActivations)
@@ -941,7 +966,12 @@ def run_projections(
 
     first = entries[0][1]
     if layout.device.type == "cuda":
-        snapshot = activations if prepared else first.prepare_activations(activations)
+        prepare_options = {"cuda_quantize": True} if cuda_quantize else {}
+        snapshot = (
+            activations
+            if prepared
+            else first.prepare_activations(activations, **prepare_options)
+        )
         launch = {"fuse_cuda_epilogue": fuse_cuda_epilogue}
         if cuda_tiled:
             launch["cuda_tiled"] = True

@@ -28,6 +28,7 @@ _STOCK_TYPES = {
     "llama": ("LlamaConfig", "LlamaForCausalLM"),
     "opt": ("OPTConfig", "OPTForCausalLM"),
     "falcon": ("FalconConfig", "FalconForCausalLM"),
+    "mistral": ("MistralConfig", "MistralForCausalLM"),
 }
 
 
