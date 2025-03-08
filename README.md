@@ -59,14 +59,15 @@ quik run attention.quik activations.npy query.npy --name query --device cuda --c
 
 Use `--cuda-mma` with `run` or `run-many`, or pass `cuda_mma=True` to a
 `PackedProjection` or `run_projections`. The opt-in path selects CUDA devices
-with compute capability 8.x and dense W4/A4 projections with at least 16 input
-rows, eight outputs, and a logical group width of 64 or more. Each warp loads
-signed nibbles directly from the packed buffers and accumulates a 16 by 8 output
-tile in INT32. Partial rows, columns, and K slices are zero padded. For affine
-and min-offset activations, the warp sums the same packed weights to apply the
-integer zero-point correction and, when present, the real minimum. Group scaling
-and residual and bias arithmetic still use float64.
-[NVIDIA INT4 MMA fragment layout](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#warp-level-matrix-fragment-mma-16864)
+with compute capability 8.x and dense W4/A4 or W8/A8 projections with at least
+16 input rows and eight outputs. The minimum logical group width is 64 for
+W4/A4 and 32 for W8/A8. Each warp loads signed codes directly from the packed
+buffers and accumulates a 16 by 8 output tile in INT32. Partial rows, columns,
+and K slices are zero padded. Affine and min-offset activations apply a widened
+integer zero-point correction, then use float64 for group scaling, real minimums,
+residuals, and bias.
+[NVIDIA INT4 MMA fragments](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#warp-level-matrix-fragment-mma-16864)
+[NVIDIA INT8 MMA fragments](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#warp-level-matrix-fragment-mma-16832)
 
 The same option supports 2:4 W4/W8 and A4/A8 with at least eight input rows,
 16 outputs, and a logical group width of at least 64. It uses the packed masks
@@ -76,8 +77,8 @@ sign-extending any INT4 operands in registers. Both retain integer group sums
 and the existing float64 correction.
 [NVIDIA sparse MMA storage formats](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#sparse-matrix-storage)
 
-For other devices, smaller shapes, and dense A8/W8, execution uses the
-regular CUDA kernel.
+For other devices, smaller shapes, and dense projections with different
+activation and weight precisions, execution uses the regular CUDA kernel.
 Add `--cuda-tiled` or `cuda_tiled=True` to allow the tiled fallback. The register
 mapping and group output have been checked against a CPU oracle. CUDA tests
 compare with the regular kernel on compute capability 8.x. Device throughput
@@ -396,9 +397,9 @@ for binding in plan.bindings:
 plan.apply()
 ```
 
-Targets must be plain, unhooked FP32 `torch.nn.Linear` or stock
-`transformers.pytorch_utils.Conv1D` projections in a CPU model. Packed
-shapes and bias presence must match. Applying the plan sets the registered
+Targets must be plain, unhooked FP32 `torch.nn.Linear` or stock Transformers
+`Conv1D` and `FalconLinear` projections in a CPU model. Packed shapes and
+bias presence must match. Applying the plan sets the registered
 children in place, leaving untouched children as they are.
 Use the model on the CPU or move the entire bound model and inputs to the
 same CUDA device for inference.
@@ -432,6 +433,17 @@ This also works with progressive calibration, causal evaluation and
 mixed-precision budget selection. To pack a projection without a fit
 stream, pass the stock layer to `PackedProjection.from_linear`.
 
+### Pack stock OPT and Falcon projections
+
+Use the original projection paths with the same calibration API. For OPT,
+`model.decoder.layers.0.self_attn.q_proj` selects a standard Linear query
+projection. A configured `model.decoder.project_in` can bridge a narrower
+token embedding to the decoder width. For Falcon,
+`transformer.h.0.self_attention.query_key_value` selects the fused QKV
+projection. FalconLinear uses output-by-input weights and preserves the
+original fused output width. The checkpoint records the stock source
+type, including the distinction between FalconLinear and Linear.
+
 ### Save and restore a packed model
 
 Use a model checkpoint to save the bound projections together with the
@@ -449,9 +461,9 @@ Loading returns an isolated CPU model in evaluation mode. It verifies the
 registered module hierarchy, alias groups, tensor dtypes and shapes, packed
 projection invariants, exact byte count, and payload checksum. Tied tensor
 objects and shared projection paths keep their identities within the restored
-model. A checkpoint made from stock Conv1D targets loads against the
-same Conv1D architecture. The caller's template is untouched on success
-and failure.
+model. Checkpoints made from stock Conv1D or FalconLinear targets load
+against the corresponding architecture. The caller's template is
+untouched on success and failure.
 
 The checkpoint stores a bounded JSON manifest, little-endian tensor bytes,
 and a SHA-256 checksum. Payloads stream in 1 MiB chunks with a configurable
@@ -490,7 +502,8 @@ its tensors still need to fit in CPU memory.
 
 ### Stream cached greedy decoding
 
-Use a local GPT-2 or Llama `config.json` and a JSON array of token IDs.
+Use a local GPT-2, Llama, OPT, or Falcon `config.json` and a JSON array
+of token IDs.
 The command loads the portable checkpoint into the stock architecture
 and writes one JSON line per generated token.
 
@@ -499,8 +512,9 @@ python -m quik decode model.qmc config.json prompt.json \
   --max-new-tokens 16 --prefill-chunk-size 32
 ```
 
-The command constructs the model from the supplied local configuration.
-Install Transformers separately. The Python path accepts an independently
+The command uses the built-in model classes, local configuration, and
+eager or SDPA attention. Install Transformers separately. The Python
+path accepts an independently
 constructed or restored FP32 CPU model in evaluation mode.
 Pass `model-shards` in place of `model.qmc` to read a shard directory.
 
@@ -517,7 +531,10 @@ for step in iter_cached_greedy(
 Prefill processes one prompt chunk at a time. Each continuation step
 reuses the model's KV cache and forwards one token. The prompt and requested
 continuation must fit the configured context. `max_cache_bytes` limits
-the logical key/value tensor payload. The CLI also accepts separate
+the logical key/value tensor payload. In the verified Transformers
+4.57.6 runtime, legacy Falcon MQA stores one key/value head. Falcon's
+new decoder stores the expanded attention-head count even when its fused
+projection has fewer key/value groups. The CLI also accepts separate
 `--max-template-bytes` and `--max-tensor-bytes` limits for the template
 and checkpoint payload. Set `--max-shard-bytes` to cap each input shard.
 The API supports optional EOS token IDs and

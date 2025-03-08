@@ -15,6 +15,7 @@ _TILE_MIN_WIDTH = 32
 _MMA_ROWS = 16
 _MMA_COLUMNS = 8
 _MMA_MIN_WIDTH = 64
+_MMA_INT8_MIN_WIDTH = 32
 _MMA_RESIDUAL_SHARED_BYTES = _WARPS_PER_BLOCK * _MMA_ROWS * _MMA_COLUMNS * 8
 MAX_FUSED_RESIDUALS = 128
 _KERNEL_NAMES = {
@@ -30,6 +31,12 @@ _TILED_KERNEL_NAMES = {
     (True, False): "quik_tiled_sparse_projection",
     (False, True): "quik_tiled_dense_fused_projection",
     (True, True): "quik_tiled_sparse_fused_projection",
+}
+_DENSE_MMA_KERNEL_NAMES = {
+    (4, False): "quik_mma_grouped_projection",
+    (4, True): "quik_mma_fused_grouped_projection",
+    (8, False): "quik_mma_int8_grouped_projection",
+    (8, True): "quik_mma_int8_fused_projection",
 }
 
 
@@ -49,7 +56,7 @@ def require_cuda_device(device):
     return index
 
 
-@lru_cache(maxsize=15)
+@lru_cache(maxsize=17)
 def _cuda_kernel(name):
     try:
         import cupy
@@ -139,18 +146,25 @@ def grouped_projection(
             raise ValueError(
                 "CUDA sparse MMA requires matching packed weights and masks"
             )
-    dense_mma = (
-        not sparse
-        and bits == activation_bits == 4
-        and packed_width == activation_bytes
-        and rows >= _MMA_ROWS
-        and outputs >= _MMA_COLUMNS
-    )
+    dense_precision = not sparse and type(bits) is int and bits == activation_bits
+    if (
+        mma
+        and dense_precision
+        and (
+            weights.dtype != torch.uint8
+            or weights.shape != (outputs, groups, activation_bytes)
+        )
+    ):
+        raise ValueError("CUDA dense MMA requires matching packed weight groups")
+    dense_mma = dense_precision and rows >= _MMA_ROWS and outputs >= _MMA_COLUMNS
     sparse_mma = sparse and rows >= _MMA_COLUMNS and outputs >= _MMA_ROWS
+    minimum_width = (
+        _MMA_INT8_MIN_WIDTH if dense_precision and bits == 8 else _MMA_MIN_WIDTH
+    )
     use_mma = (
         mma
         and (dense_mma or sparse_mma)
-        and activation_width >= _MMA_MIN_WIDTH
+        and activation_width >= minimum_width
         and torch.cuda.get_device_capability(index)[0] == 8
     )
     use_tiles = (
@@ -168,11 +182,7 @@ def grouped_projection(
         )
         blocks = _mma_blocks(outputs, rows)
     elif use_mma:
-        name = (
-            "quik_mma_fused_grouped_projection"
-            if fused
-            else "quik_mma_grouped_projection"
-        )
+        name = _DENSE_MMA_KERNEL_NAMES[bits, fused]
         blocks = _mma_blocks(rows, outputs)
     elif use_tiles:
         name = _TILED_KERNEL_NAMES[masks is not None, fused]

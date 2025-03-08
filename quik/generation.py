@@ -12,6 +12,8 @@ from .model_calibration import _positive_integer
 from .projection import _integer
 
 _DEFAULT_CACHE_BYTES = 512 << 20
+_STOCK_MODELS = ("gpt2", "llama", "opt", "falcon")
+_STOCK_LABELS = "GPT-2, Llama, OPT, or Falcon"
 
 
 @dataclass(frozen=True)
@@ -40,9 +42,10 @@ class _DecodeGeometry:
 
 
 def _configuration(config, element_size):
-    if getattr(config, "model_type", None) not in ("gpt2", "llama"):
+    model_type = getattr(config, "model_type", None)
+    if model_type not in _STOCK_MODELS:
         raise ValueError(
-            "Cached decoding requires a stock GPT-2 or Llama configuration"
+            f"Cached decoding requires a stock {_STOCK_LABELS} configuration"
         )
     context = _positive_integer(config.max_position_embeddings, "Model context limit")
     vocabulary = _positive_integer(config.vocab_size, "Model vocabulary size")
@@ -55,10 +58,30 @@ def _configuration(config, element_size):
             raise ValueError("Model hidden width must divide into its attention heads")
         head_width = width // heads
     head_width = _positive_integer(head_width, "Model attention head width")
-    key_heads = _positive_integer(
-        getattr(config, "num_key_value_heads", heads),
-        "Model key/value head count",
-    )
+    if model_type == "falcon":
+        if config.new_decoder_architecture:
+            projection_heads = _positive_integer(
+                config.num_kv_heads, "Falcon projection key/value heads"
+            )
+            if heads % projection_heads:
+                raise ValueError(
+                    "Falcon query heads must divide into projection key/value groups"
+                )
+            # The stock new decoder expands grouped keys and values before caching.
+            key_heads = heads
+        elif config.multi_query:
+            key_heads = 1
+        else:
+            if config.num_kv_heads != heads:
+                raise ValueError(
+                    "Legacy multi-head Falcon requires one key/value head per query head"
+                )
+            key_heads = heads
+    else:
+        key_heads = _positive_integer(
+            getattr(config, "num_key_value_heads", heads),
+            "Model key/value head count",
+        )
     if heads % key_heads:
         raise ValueError("Attention heads must divide into key/value head groups")
     return _DecodeGeometry(
@@ -168,7 +191,7 @@ def iter_cached_greedy(
 
     Validate the prompt, context reservation and worst-case logical KV bytes
     before calling the model. The caller supplies a model in evaluation mode.
-    The model and cache must use the standard stock GPT-2 or Llama geometry.
+    The model and cache must use stock GPT-2, Llama, OPT, or Falcon geometry.
     """
     if not isinstance(model, nn.Module):
         raise TypeError("Expected a torch.nn.Module")

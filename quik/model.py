@@ -12,10 +12,13 @@ from .projection import PackedProjection
 
 _LINEAR_KIND = "linear"
 _CONV1D_KIND = "conv1d"
+_FALCON_KIND = "falcon-linear"
 _HF_PROJECTION_MODULE = "transformers.pytorch_utils"
+_HF_FALCON_MODULE = "transformers.models.falcon.modeling_falcon"
 _SOURCE_TYPES = {
     _LINEAR_KIND: f"{nn.Linear.__module__}.{nn.Linear.__qualname__}",
     _CONV1D_KIND: f"{_HF_PROJECTION_MODULE}.Conv1D",
+    _FALCON_KIND: f"{_HF_FALCON_MODULE}.FalconLinear",
 }
 
 
@@ -38,15 +41,20 @@ class _PlannedBinding:
     packed: PackedProjection
 
 
-def _projection_kind(layer, name):
+def _projection_kind(layer, name, *, linear_subclasses=False):
     if type(layer) is nn.Linear:
         return _LINEAR_KIND
     # An instance of the optional provider's class already has its module loaded.
     provider = modules.get(_HF_PROJECTION_MODULE)
     if provider is not None and type(layer) is vars(provider).get("Conv1D"):
         return _CONV1D_KIND
+    falcon = modules.get(_HF_FALCON_MODULE)
+    if falcon is not None and type(layer) is vars(falcon).get("FalconLinear"):
+        return _FALCON_KIND
+    if linear_subclasses and isinstance(layer, nn.Linear):
+        return _LINEAR_KIND
     raise TypeError(
-        f"{name!r} must be a plain torch.nn.Linear or transformers.pytorch_utils.Conv1D"
+        f"{name!r} must be a plain torch.nn.Linear or a stock Transformers Conv1D or FalconLinear"
     )
 
 

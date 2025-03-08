@@ -106,17 +106,18 @@ def test_cuda_device_selection_checks_index_and_capability_before_dispatch(
 
 @pytest.mark.parametrize("gathered", [False, True])
 @pytest.mark.parametrize(
-    ("activation_bits", "mma", "sparse"),
+    ("bits", "activation_bits", "mma", "sparse"),
     [
-        (4, False, False),
-        (8, False, False),
-        (4, True, False),
-        (4, True, True),
-        (8, True, True),
+        (4, 4, False, False),
+        (4, 8, False, False),
+        (4, 4, True, False),
+        (8, 8, True, False),
+        (4, 4, True, True),
+        (4, 8, True, True),
     ],
 )
 def test_fused_launch_uses_outlier_rows_and_one_fp32_result(
-    monkeypatch, gathered, activation_bits, mma, sparse
+    monkeypatch, gathered, bits, activation_bits, mma, sparse
 ):
     calls = []
     recorded = []
@@ -140,9 +141,12 @@ def test_fused_launch_uses_outlier_rows_and_one_fp32_result(
     )
 
     def select(name):
-        prefix = "quik_mma_" if mma else "quik_"
-        suffix = "sparse_fused_projection" if sparse else "fused_grouped_projection"
-        assert name == prefix + suffix
+        if mma and bits == 8:
+            assert name == "quik_mma_int8_fused_projection"
+        else:
+            prefix = "quik_mma_" if mma else "quik_"
+            suffix = "sparse_fused_projection" if sparse else "fused_grouped_projection"
+            assert name == prefix + suffix
         return cupy, kernel
 
     monkeypatch.setattr(cuda_backend, "require_cuda_device", lambda _: 0)
@@ -158,8 +162,10 @@ def test_fused_launch_uses_outlier_rows_and_one_fp32_result(
     rows, outputs, width = (17, 9, 65) if mma else (3, 2, 5 if pack_a4 else 4)
     if sparse:
         rows, outputs, width = 8, 65, 67
+    elif bits == 8:
+        width = 33
     activation_bytes = (width + 1) // 2 if pack_a4 else width
-    weight_bytes = (width + 3) // 4 if sparse else (width + 1) // 2
+    weight_bytes = (width + 3) // 4 if sparse else (width * bits + 7) // 8
     masks = (
         torch.full((outputs, 2, (width + 7) // 8), 0x33, dtype=torch.uint8)
         if sparse
@@ -185,7 +191,7 @@ def test_fused_launch_uses_outlier_rows_and_one_fp32_result(
         steps,
         weights,
         scales,
-        4,
+        bits,
         activation_bits=activation_bits,
         activation_width=width,
         masks=masks,
@@ -214,7 +220,7 @@ def test_fused_launch_uses_outlier_rows_and_one_fp32_result(
         2,
         width,
         weight_bytes,
-        4,
+        bits,
         activation_bits,
         *source.stride(),
         2,
@@ -363,6 +369,33 @@ def test_tiled_cuda_dispatch_preserves_packed_abi_and_fallback(
         ((17, 35, 63), (8, 0), "dense", True, True, "quik_tiled_dense_projection"),
         ((17, 35, 65), (8, 0), "a8", True, True, "quik_tiled_dense_projection"),
         ((17, 35, 65), (8, 0), "w8", True, True, "quik_tiled_dense_projection"),
+        (
+            (16, 8, 32),
+            (8, 0),
+            "dense-int8",
+            False,
+            True,
+            "quik_mma_int8_grouped_projection",
+        ),
+        ((16, 8, 31), (8, 0), "dense-int8", False, True, "quik_grouped_projection"),
+        ((15, 8, 32), (8, 0), "dense-int8", False, True, "quik_grouped_projection"),
+        ((16, 7, 32), (8, 0), "dense-int8", False, True, "quik_grouped_projection"),
+        (
+            (17, 35, 33),
+            (8, 9),
+            "dense-int8-fused-offset",
+            True,
+            True,
+            "quik_mma_int8_fused_projection",
+        ),
+        (
+            (17, 35, 33),
+            (9, 0),
+            "dense-int8-fused-offset",
+            True,
+            True,
+            "quik_tiled_dense_fused_projection",
+        ),
         ((17, 35, 65), (8, 0), "affine", False, True, "quik_mma_grouped_projection"),
         ((17, 35, 65), (8, 0), "min-offset", True, True, "quik_mma_grouped_projection"),
         ((17, 35, 65), (9, 0), "affine", False, True, "quik_affine_grouped_projection"),
@@ -428,8 +461,9 @@ def test_mma_dispatch_limits_precision_layout_and_device(
     record_cuda_launches, monkeypatch, shape, capability, kind, tiled, mma, selected
 ):
     rows, outputs, width = shape
-    activation_bits = 8 if kind in ("a8", "sparse-a8") else 4
-    bits = 8 if kind in ("w8", "sparse-w8") else 4
+    dense_int8 = kind.startswith("dense-int8")
+    activation_bits = 8 if dense_int8 or kind in ("a8", "sparse-a8") else 4
+    bits = 8 if dense_int8 or kind in ("w8", "sparse-w8") else 4
     activation_bytes = (width * activation_bits + 7) // 8
     packed_width = (width * bits + 7) // 8
     masks = None
@@ -440,9 +474,17 @@ def test_mma_dispatch_limits_precision_layout_and_device(
     weights = torch.zeros((outputs, 2, packed_width), dtype=torch.uint8)
     activation_scales = torch.ones((rows, 2))
     weight_scales = torch.ones((outputs, 2))
-    min_offset = kind in ("min-offset", "sparse-fused-offset")
+    min_offset = kind in (
+        "min-offset",
+        "sparse-fused-offset",
+        "dense-int8-fused-offset",
+    )
     offsets = (
-        torch.full((rows, 2), -8 if min_offset else 3, dtype=torch.int32)
+        torch.full(
+            (rows, 2),
+            -(1 << (activation_bits - 1)) if min_offset else 3,
+            dtype=torch.int32,
+        )
         if kind == "affine" or min_offset
         else None
     )
@@ -538,6 +580,40 @@ def test_sparse_mma_rejects_invalid_payload_before_launch(
     assert record_cuda_launches == []
 
 
+@pytest.mark.parametrize(
+    "invalid", ["weight width", "weight groups", "weight dtype", "missing shifts"]
+)
+def test_dense_int8_mma_rejects_invalid_payload_before_launch(
+    record_cuda_launches, invalid
+):
+    activations = torch.zeros((16, 2, 32), dtype=torch.int8)
+    weights = torch.zeros(
+        (
+            8,
+            1 if invalid == "weight groups" else 2,
+            31 if invalid == "weight width" else 32,
+        ),
+        dtype=torch.int8 if invalid == "weight dtype" else torch.uint8,
+    )
+    minimums = torch.ones(16, 2) if invalid == "missing shifts" else None
+    message = (
+        "require signed shifts"
+        if minimums is not None
+        else "matching packed weight groups"
+    )
+    with pytest.raises(ValueError, match=message):
+        cuda_backend.grouped_projection(
+            activations,
+            torch.ones(16, 2),
+            weights,
+            torch.ones(8, 2),
+            8,
+            mma=True,
+            minimums=minimums,
+        )
+    assert record_cuda_launches == []
+
+
 def test_tiled_grid_covers_partial_tiles_and_caps_large_grid():
     assert cuda_backend._tiled_blocks(4, 32) == 1
     assert cuda_backend._tiled_blocks(5, 33) == 4
@@ -591,20 +667,32 @@ def cuda_device():
 
 @pytest.mark.cuda
 @pytest.mark.parametrize(
-    ("row_shape", "outputs", "features", "group_size", "mode", "precision"),
+    ("row_shape", "outputs", "features", "group_size", "mode", "precision", "bits"),
     [
-        ((16,), 8, 128, 64, "symmetric", None),
-        ((2, 9), 35, 195, 129, "symmetric", None),
-        ((17,), 11, 179, 67, "affine", None),
-        ((2, 9), 35, 195, 129, "min-offset", "float16"),
-        ((2, 9), 35, 195, 129, "min-offset", "bfloat16"),
+        ((16,), 8, 128, 64, "symmetric", None, 4),
+        ((2, 9), 35, 195, 129, "symmetric", None, 4),
+        ((17,), 11, 179, 67, "affine", None, 4),
+        ((2, 9), 35, 195, 129, "min-offset", "float16", 4),
+        ((2, 9), 35, 195, 129, "min-offset", "bfloat16", 4),
+        ((16,), 8, 61, 32, "symmetric", None, 8),
+        ((17,), 11, 69, 33, "affine", None, 8),
+        ((2, 9), 35, 195, 65, "min-offset", "float16", 8),
+        ((2, 9), 35, 195, 65, "min-offset", "bfloat16", 8),
     ],
 )
 def test_cuda_mma_matches_warp_for_raw_prepared_and_partial_tiles(
-    cuda_device, monkeypatch, row_shape, outputs, features, group_size, mode, precision
+    cuda_device,
+    monkeypatch,
+    row_shape,
+    outputs,
+    features,
+    group_size,
+    mode,
+    precision,
+    bits,
 ):
     if torch.cuda.get_device_capability(cuda_device)[0] != 8:
-        pytest.skip("Warp INT4 MMA tests require CUDA compute capability 8.x")
+        pytest.skip("Dense integer MMA tests require CUDA compute capability 8.x")
     generator = torch.Generator().manual_seed(4180)
     weight = torch.randn(outputs, features, generator=generator)
     cpu_inputs = torch.randn(*row_shape, features * 2, generator=generator)[..., ::2]
@@ -620,9 +708,9 @@ def test_cuda_mma_matches_warp_for_raw_prepared_and_partial_tiles(
         residuals = tuple(range(20, 57))
     layer = PackedProjection.from_weight(
         weight,
-        bits=4,
+        bits=bits,
         group_size=group_size,
-        activation_bits=4,
+        activation_bits=bits,
         activation_mode=mode,
         activation_dtype=precision,
         residual_columns=residuals,
@@ -646,11 +734,17 @@ def test_cuda_mma_matches_warp_for_raw_prepared_and_partial_tiles(
     reused = layer(prepared, cuda_mma=True)
     fused = layer(inputs, cuda_mma=True, cuda_tiled=True, fuse_cuda_epilogue=True)
     reused_fused = layer(prepared, cuda_mma=True, fuse_cuda_epilogue=True)
-    assert (
-        names
-        == ["quik_mma_grouped_projection"] * 2
-        + ["quik_mma_fused_grouped_projection"] * 2
+    grouped = (
+        "quik_mma_int8_grouped_projection"
+        if bits == 8
+        else "quik_mma_grouped_projection"
     )
+    fused_kernel = (
+        "quik_mma_int8_fused_projection"
+        if bits == 8
+        else "quik_mma_fused_grouped_projection"
+    )
+    assert names == [grouped, grouped, fused_kernel, fused_kernel]
     torch.testing.assert_close(result, baseline, rtol=0, atol=0)
     torch.testing.assert_close(reused, baseline, rtol=0, atol=0)
     torch.testing.assert_close(result.cpu(), expected, rtol=2e-5, atol=2e-5)

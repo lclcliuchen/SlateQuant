@@ -613,12 +613,19 @@ class PackedProjection(nn.Module):
 
     @classmethod
     def from_linear(cls, module, **options):
-        """Pack a CPU nn.Linear or a stock Transformers Conv1D projection."""
-        if isinstance(module, nn.Linear):
+        """Pack a CPU nn.Linear, Transformers Conv1D, or stock FalconLinear."""
+        if type(module) is nn.Linear:
             return cls.from_weight(module.weight, bias=module.bias, **options)
-        from .model import _projection_dimensions, _projection_kind, _projection_weight
+        from .model import (
+            _LINEAR_KIND,
+            _projection_dimensions,
+            _projection_kind,
+            _projection_weight,
+        )
 
-        kind = _projection_kind(module, "Source projection")
+        kind = _projection_kind(module, "Source projection", linear_subclasses=True)
+        if kind == _LINEAR_KIND:
+            return cls.from_weight(module.weight, bias=module.bias, **options)
         _projection_dimensions(module, "Source projection", kind)
         packed = cls.from_weight(
             _projection_weight(module, kind), bias=module.bias, **options

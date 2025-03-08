@@ -12,12 +12,23 @@ from .checkpoint import (
     _DEFAULT_TENSOR_LIMIT,
     _load_owned_model_checkpoint,
 )
-from .generation import _DEFAULT_CACHE_BYTES, _configuration, iter_cached_greedy
+from .generation import (
+    _DEFAULT_CACHE_BYTES,
+    _STOCK_LABELS,
+    _configuration,
+    iter_cached_greedy,
+)
 from .model_calibration import _positive_integer
 
 _CONFIG_LIMIT = 1 << 20
 _PROMPT_LIMIT = 16 << 20
 _TEMPLATE_LIMIT = 4 << 30
+_STOCK_TYPES = {
+    "gpt2": ("GPT2Config", "GPT2LMHeadModel"),
+    "llama": ("LlamaConfig", "LlamaForCausalLM"),
+    "opt": ("OPTConfig", "OPTForCausalLM"),
+    "falcon": ("FalconConfig", "FalconForCausalLM"),
+}
 
 
 def _bad_constant(value):
@@ -38,26 +49,44 @@ def _json_file(path, limit, label):
 
 
 def _stock_config(data):
-    if not isinstance(data, dict) or data.get("model_type") not in ("gpt2", "llama"):
-        raise ValueError("Local config must describe a stock GPT-2 or Llama model")
+    model_type = data.get("model_type") if isinstance(data, dict) else None
+    if not isinstance(model_type, str) or model_type not in _STOCK_TYPES:
+        raise ValueError(f"Local config must describe a stock {_STOCK_LABELS} model")
+    attention = data.get("attn_implementation")
+    if attention not in (None, "eager", "sdpa"):
+        raise ValueError("Local decode supports only eager or SDPA attention")
     try:
-        if data["model_type"] == "gpt2":
-            from transformers import GPT2Config, GPT2LMHeadModel
+        import transformers
 
-            return GPT2LMHeadModel, GPT2Config.from_dict(data)
-        from transformers import LlamaConfig, LlamaForCausalLM
-
-        return LlamaForCausalLM, LlamaConfig.from_dict(data)
+        config_name, model_name = _STOCK_TYPES[model_type]
+        config_type = getattr(transformers, config_name)
+        constructor = getattr(transformers, model_name)
     except ImportError as error:
         raise ValueError(
             "Install Transformers to decode a stock model checkpoint"
         ) from error
+    local = {
+        key: value
+        for key, value in data.items()
+        if key
+        not in {
+            "auto_map",
+            "trust_remote_code",
+            "_attn_implementation",
+            "_attn_implementation_internal",
+        }
+    }
+    return constructor, config_type.from_dict(local, attn_implementation=attention)
 
 
 def _build_template(constructor, config, limit):
     geometry = _configuration(config, 4)
     # Reject oversized dimensions before constructing the module hierarchy.
-    embedding = 4 * geometry.vocabulary * config.hidden_size
+    embedding_width = _positive_integer(
+        getattr(config, "word_embed_proj_dim", config.hidden_size),
+        "Model embedding width",
+    )
+    embedding = 4 * geometry.vocabulary * embedding_width
     minimum_attention = 4 * geometry.layers * config.hidden_size * geometry.head_width
     if embedding + minimum_attention > limit:
         raise ValueError("Stock architecture exceeds the template tensor byte limit")
@@ -109,7 +138,7 @@ def _decode(args):
 def add_decode_command(commands):
     parser = commands.add_parser(
         "decode",
-        help="Stream cached greedy tokens from a local GPT-2 or Llama checkpoint.",
+        help=f"Stream cached greedy tokens from a local {_STOCK_LABELS} checkpoint.",
     )
     parser.add_argument("checkpoint", type=Path)
     parser.add_argument("config", type=Path, help="Local Transformers config JSON.")
