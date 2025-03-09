@@ -25,7 +25,7 @@ _DENSE_SHAPE_KEYS = {"inputs", "outputs", "bits", "group_size"}
 
 
 @contextmanager
-def atomic_output(path):
+def atomic_output(path, *, overwrite=True):
     target = Path(path)
     temporary = None
     try:
@@ -36,7 +36,12 @@ def atomic_output(path):
             yield stream
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, target)
+        if overwrite:
+            os.replace(temporary, target)
+        else:
+            # A concurrent publisher can win after an existence check. Link
+            # the already flushed inode without ever replacing their output.
+            os.link(temporary, target)
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
@@ -123,9 +128,8 @@ def save_bundle(path, projections):
             for field, dtype, _ in _arrays(
                 layer.shape, layer.residual_columns.numel(), layer.bias is not None
             ):
-                array = (
-                    getattr(layer, field).contiguous().numpy().astype(dtype, copy=False)
-                )
+                tensor = getattr(layer, field).contiguous().resolve_neg()
+                array = tensor.numpy().astype(dtype, copy=False)
                 storage.writestr(
                     _payload_name(index, field), memoryview(array).cast("B")
                 )
@@ -236,9 +240,11 @@ def load_bundle(path):
                 for field, dtype, shape in _arrays(geometry, residual_count, has_bias)
             }
             if not residual_count:
-                tensors["residual_columns"] = torch.empty(0, dtype=torch.int64)
+                tensors["residual_columns"] = torch.empty(
+                    0, dtype=torch.int64, device="cpu"
+                )
                 tensors["residual_weight"] = torch.empty(
-                    (geometry.outputs, 0), dtype=torch.float32
+                    (geometry.outputs, 0), dtype=torch.float32, device="cpu"
                 )
             projections[name] = PackedProjection(geometry, **tensors)
         return projections
