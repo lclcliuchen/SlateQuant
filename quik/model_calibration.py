@@ -5,7 +5,7 @@ from contextlib import ExitStack, contextmanager
 from copy import deepcopy
 from dataclasses import dataclass
 from itertools import islice
-from math import isfinite, sqrt
+from math import frexp, isfinite, ldexp, sqrt
 from random import Random
 
 import torch
@@ -386,11 +386,11 @@ def calibrate_model(
     return _fit_model_calibration(*captured, seed=seed, batch_rows=batch_rows)
 
 
-def _output_tensor(value, label):
+def _output_tensor(value, label, *, snapshot=False):
     tensor = _dense_tensor(value, label, _CPU)
     if not tensor.is_floating_point() or not torch.isfinite(tensor).all():
         raise ValueError(f"{label} must be a finite floating-point tensor")
-    return tensor.detach().double()
+    return tensor.detach().to(dtype=torch.float64, copy=snapshot)
 
 
 def _copy_evaluation_batch(batch, number):
@@ -398,6 +398,47 @@ def _copy_evaluation_batch(batch, number):
         return batch.detach().clone() if torch.is_tensor(batch) else deepcopy(batch)
     except Exception as error:
         raise ValueError(f"Could not copy held-out inputs at batch {number}") from error
+
+
+class _ScaledMoments:
+    """Accumulate sums of magnitudes and squares relative to a running maximum."""
+
+    def __init__(self):
+        self.scale = self.absolute = self.squared = 0.0
+
+    def update(self, magnitudes, *, track_absolute=False):
+        batch_scale = magnitudes.amax().item()
+        if not batch_scale:
+            return
+        if not isfinite(batch_scale):
+            raise ValueError("Model error metrics exceed float64 range")
+        scale = max(self.scale, batch_scale)
+        previous_weight = self.scale / scale
+        batch_weight = batch_scale / scale
+        normalized = magnitudes / batch_scale
+        if track_absolute:
+            self.absolute = (
+                previous_weight * self.absolute + batch_weight * normalized.sum().item()
+            )
+        self.squared = (
+            previous_weight**2 * self.squared
+            + batch_weight**2 * normalized.square_().sum().item()
+        )
+        self.scale = scale
+
+    def mean_squared(self, count):
+        fraction, exponent = frexp(self.scale)
+        return ldexp(fraction**2 * (self.squared / count), 2 * exponent)
+
+    def relative_l2(self, reference):
+        if not reference.scale:
+            return None
+        fraction, exponent = frexp(self.scale)
+        reference_fraction, reference_exponent = frexp(reference.scale)
+        return ldexp(
+            (fraction / reference_fraction) * sqrt(self.squared / reference.squared),
+            exponent - reference_exponent,
+        )
 
 
 def _compare_model_outputs(
@@ -413,7 +454,8 @@ def _compare_model_outputs(
     logit_metrics=False,
 ):
     count = values = violations = 0
-    absolute = squared = reference_squared = maximum = 0.0
+    errors = _ScaledMoments()
+    reference = _ScaledMoments()
     logits = _LogitMetrics() if logit_metrics else None
     for count, batch in enumerate(batches, 1):
         dense_result = _run_batch(
@@ -424,7 +466,10 @@ def _compare_model_outputs(
             count,
             output,
         )
-        dense = _output_tensor(dense_result, f"Dense output at batch {count}")
+        # A forward or output adapter can reuse its tensor for both results.
+        dense = _output_tensor(
+            dense_result, f"Dense output at batch {count}", snapshot=True
+        )
         packed_result = _run_batch(
             packed,
             _copy_evaluation_batch(batch, count),
@@ -443,30 +488,28 @@ def _compare_model_outputs(
         if logits is not None:
             logits.update(dense, actual)
         error = (actual - dense).abs()
-        absolute += error.sum().item()
-        squared += error.square().sum().item()
-        reference_squared += dense.square().sum().item()
-        maximum = max(maximum, error.amax().item())
-        violations += (error > atol + dense.abs() * rtol).sum().item()
+        dense_magnitude = dense.abs()
+        errors.update(error, track_absolute=True)
+        reference.update(dense_magnitude)
+        violations += (error > atol + dense_magnitude * rtol).sum().item()
         values += dense.numel()
 
     if not values:
         raise ValueError("Held-out evaluation produced no output values")
-    if not all(
-        isfinite(value) for value in (absolute, squared, reference_squared, maximum)
-    ):
-        raise ValueError("Model error metrics exceed float64 range")
+    try:
+        mse = errors.mean_squared(values)
+        relative_l2 = errors.relative_l2(reference)
+    except OverflowError as error:
+        raise ValueError("Model error metrics exceed float64 range") from error
     report = {
         "workload": workload,
         "batches": count,
         "output_values": values,
         "error": {
-            "mean_absolute_error": absolute / values,
-            "mean_squared_error": squared / values,
-            "max_absolute_error": maximum,
-            "relative_l2_error": (
-                sqrt(squared) / sqrt(reference_squared) if reference_squared else None
-            ),
+            "mean_absolute_error": errors.scale * (errors.absolute / values),
+            "mean_squared_error": mse,
+            "max_absolute_error": errors.scale,
+            "relative_l2_error": relative_l2,
             "tolerance": {"atol": atol, "rtol": rtol},
             "violations": violations,
             "within_tolerance": violations == 0,

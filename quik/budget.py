@@ -626,9 +626,13 @@ def plan_precision_budget(
             held_out = _measure(
                 reference, projections, data, f"{workload} held-out", forward, output
             )
+        # A zero limit requires an exact match even if a squared error rounds to zero.
+        gate_metric = (
+            "max_absolute_error" if max_held_out_mse == 0 else "mean_squared_error"
+        )
         if (
             max_held_out_mse is not None
-            and held_out["error"]["mean_squared_error"] > max_held_out_mse
+            and held_out["error"][gate_metric] > max_held_out_mse
         ):
             status = "held_out_rejected"
             bound = None
