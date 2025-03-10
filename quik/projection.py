@@ -1,7 +1,7 @@
 """Group quantization and packed CPU and CUDA projections."""
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from numbers import Integral, Real
 
 import torch
@@ -24,6 +24,15 @@ from .prepared import PreparedActivations, _ActivationLayout
 _CPU = torch.device("cpu")
 _CPU_ACTIVATION_TILE_ELEMENTS = 1 << 18
 _SPARSE_TILE_ELEMENTS = 1 << 18
+_PACKED_STATE_METADATA = "quik_packed_projection"
+_PACKED_STATE_BUFFERS = (
+    "codes",
+    "scales",
+    "residual_columns",
+    "residual_weight",
+    "bias",
+    "masks",
+)
 
 
 def _integer(value, name):
@@ -412,6 +421,97 @@ class PackedProjection(nn.Module):
             "masks", masks.detach().contiguous() if masks is not None else None
         )
 
+    def _packed_state_geometry(self):
+        return asdict(self.shape) | {"has_bias": self.bias is not None}
+
+    def _save_to_state_dict(self, destination, prefix, keep_vars):
+        super()._save_to_state_dict(destination, prefix, keep_vars)
+        metadata = getattr(destination, "_metadata", None)
+        if metadata is not None:
+            metadata[prefix[:-1]][_PACKED_STATE_METADATA] = (
+                self._packed_state_geometry()
+            )
+
+    def _load_from_state_dict(
+        self,
+        state_dict,
+        prefix,
+        local_metadata,
+        strict,
+        missing_keys,
+        unexpected_keys,
+        error_msgs,
+    ):
+        # Run after user pre-hooks, but before PyTorch copies any packed buffer.
+        with self._register_load_state_dict_pre_hook(self._check_packed_state):
+            super()._load_from_state_dict(
+                state_dict,
+                prefix,
+                local_metadata,
+                strict,
+                missing_keys,
+                unexpected_keys,
+                error_msgs,
+            )
+
+    def _check_packed_state(
+        self,
+        state_dict,
+        prefix,
+        local_metadata,
+        strict,
+        missing_keys,
+        unexpected_keys,
+        error_msgs,
+    ):
+        try:
+            if _PACKED_STATE_METADATA in local_metadata:
+                saved = local_metadata[_PACKED_STATE_METADATA]
+                expected = self._packed_state_geometry()
+                if (
+                    not isinstance(saved, Mapping)
+                    or saved.keys() != expected.keys()
+                    or any(
+                        type(saved[name]) is not type(value) or saved[name] != value
+                        for name, value in expected.items()
+                    )
+                ):
+                    raise ValueError("Saved packed projection geometry does not match")
+            if not any(prefix + name in state_dict for name in _PACKED_STATE_BUFFERS):
+                return
+
+            buffers = {}
+            devices = set()
+            assign = local_metadata.get("assign_to_params_buffers", False)
+            for name in _PACKED_STATE_BUFFERS:
+                target = self._buffers[name]
+                key = prefix + name
+                if target is None:
+                    if key in state_dict:
+                        raise ValueError(f"Packed projection does not use {name}")
+                    buffers[name] = None
+                    continue
+                value = state_dict.get(key, target)
+                if not torch.is_tensor(value):
+                    raise ValueError(f"{name} must be a tensor")
+                _dense_tensor(value, name, value.device)
+                if value.shape != target.shape or value.dtype != target.dtype:
+                    raise ValueError(f"{name} has an incompatible dtype or shape")
+                if assign:
+                    devices.add(value.device)
+                    if value.device.type not in {"cpu", "cuda"} or len(devices) > 1:
+                        raise ValueError(
+                            "Assigned packed buffers must share a CPU or CUDA device"
+                        )
+                buffers[name] = value.detach().cpu()
+            self._validate(**buffers)
+        except (TypeError, ValueError, RuntimeError) as error:
+            label = prefix[:-1] or "<root>"
+            error_msgs.append(f"Cannot load packed projection {label!r}: {error}")
+            # PyTorch passes a local copy of the state mapping into this hook.
+            for name in _PACKED_STATE_BUFFERS:
+                state_dict.pop(prefix + name, None)
+
     def _validate_layout(
         self, codes, scales, residual_columns, residual_weight, bias, *, masks, device
     ):
@@ -780,7 +880,11 @@ class PackedProjection(nn.Module):
 
     def _prepared_layout(self, device):
         geometry = self.shape
-        columns = tuple(self.residual_columns.tolist())
+        columns = (
+            tuple(self.residual_columns.tolist())
+            if self.residual_columns.numel()
+            else ()
+        )
         if columns and (
             columns[0] < 0
             or columns[-1] >= geometry.inputs
