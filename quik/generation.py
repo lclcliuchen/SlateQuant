@@ -127,6 +127,28 @@ def _token_id(value, vocabulary, label):
     return token
 
 
+def _validate_rope_cache(config, first_forward, last_forward):
+    scaling = getattr(config, "rope_scaling", None)
+    if not isinstance(scaling, Mapping):
+        return
+    if scaling.get("rope_type", scaling.get("type")) != "longrope":
+        return
+    # Stock LongRoPE switches frequencies only after the original context is exceeded.
+    boundary = _positive_integer(
+        getattr(
+            config, "original_max_position_embeddings", config.max_position_embeddings
+        ),
+        "LongRoPE original context length",
+    )
+    if first_forward <= boundary < last_forward:
+        raise ValueError(
+            f"Cached decoding would cross the LongRoPE scale boundary at {boundary} "
+            "input tokens after caching short-scale keys. Keep all model inputs within "
+            "the original context, or start with a prompt and prefill chunk larger than "
+            f"{boundary} tokens."
+        )
+
+
 def _validate_cache(cache, geometry, seen):
     layers = getattr(cache, "layers", None)
     sliding = geometry.sliding_window is not None
@@ -260,6 +282,7 @@ def iter_cached_greedy(
     Validate the prompt, context reservation and worst-case logical KV bytes
     before calling the model. The caller supplies a model in evaluation mode.
     Sliding Mistral reports the retained KV length separately from position.
+    LongRoPE requests that would change scale after caching keys are rejected.
     """
     if not isinstance(model, nn.Module):
         raise TypeError("Expected a torch.nn.Module")
@@ -272,7 +295,8 @@ def iter_cached_greedy(
     cache_limit = _positive_integer(max_cache_bytes, "KV cache byte limit")
     if _registered_payload(model)["uninitialized_tensors"]:
         raise ValueError("Cached decoding requires materialized CPU model tensors")
-    geometry = _configuration(getattr(model, "config", None), 4)
+    config = getattr(model, "config", None)
+    geometry = _configuration(config, 4)
     dtype = model.get_input_embeddings().weight.dtype
     if dtype != torch.float32:
         raise ValueError("Cached decoding requires FP32 model embeddings and caches")
@@ -297,7 +321,10 @@ def iter_cached_greedy(
     eos = frozenset(
         _token_id(token, geometry.vocabulary, "EOS token ID") for token in eos_token_ids
     )
-    peak_retained = geometry.retained_tokens(len(prompt) + new_tokens - 1)
+    # The final sampled token is returned without forwarding it through the model.
+    last_forward = len(prompt) + new_tokens - 1
+    _validate_rope_cache(config, min(len(prompt), chunk_size), last_forward)
+    peak_retained = geometry.retained_tokens(last_forward)
     if peak_retained * geometry.step_bytes > cache_limit:
         raise ValueError(
             "Requested generation exceeds the configured KV cache byte limit"

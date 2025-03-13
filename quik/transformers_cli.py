@@ -77,7 +77,11 @@ def _stock_config(data):
             "_attn_implementation_internal",
         }
     }
-    return constructor, config_type.from_dict(local, attn_implementation=attention)
+    try:
+        config = config_type.from_dict(local, attn_implementation=attention)
+    except (AttributeError, IndexError, KeyError) as error:
+        raise ValueError(f"Invalid stock model configuration ({error})") from error
+    return constructor, config
 
 
 def _build_template(constructor, config, limit):
@@ -91,17 +95,22 @@ def _build_template(constructor, config, limit):
     minimum_attention = 4 * geometry.layers * config.hidden_size * geometry.head_width
     if embedding + minimum_attention > limit:
         raise ValueError("Stock architecture exceeds the template tensor byte limit")
-    with torch.device("meta"):
-        meta = constructor(config)
-    payload = sum(
-        value.numel() * value.element_size()
-        for value in chain(meta.parameters(), meta.buffers())
-    )
-    del meta
-    if payload > limit:
-        raise ValueError("Stock architecture exceeds the template tensor byte limit")
-    with torch.device("cpu"):
-        return constructor(config).eval()
+    try:
+        with torch.device("meta"):
+            meta = constructor(config)
+        payload = sum(
+            value.numel() * value.element_size()
+            for value in chain(meta.parameters(), meta.buffers())
+        )
+        del meta
+        if payload > limit:
+            raise ValueError(
+                "Stock architecture exceeds the template tensor byte limit"
+            )
+        with torch.device("cpu"):
+            return constructor(config).eval()
+    except (AttributeError, IndexError, KeyError) as error:
+        raise ValueError(f"Invalid stock model configuration ({error})") from error
 
 
 def _decode(args):
