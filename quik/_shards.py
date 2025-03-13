@@ -22,6 +22,10 @@ _DEFAULT_SHARD_BYTES = 1 << 30
 _IO_BYTES = 1 << 20
 
 
+class ShardPublicationDurabilityError(OSError):
+    """A shard directory was published before syncing its parent failed."""
+
+
 def _shard_limit(size):
     if type(size) is not int or size <= 0:
         raise ValueError("Maximum checkpoint shard size must be a positive integer")
@@ -328,7 +332,15 @@ def _publish_new_directory(stage, destination):
             if number in (errno.EINVAL, errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP):
                 message = f"Atomic exclusive checkpoint publication failed: {message}"
             raise OSError(number, message, stage, None, destination)
-        os.fsync(directory)
+        try:
+            os.fsync(directory)
+        except OSError as error:
+            raise ShardPublicationDurabilityError(
+                error.errno,
+                "Checkpoint directory was published but durability is unconfirmed "
+                "because its parent directory could not be synced",
+                destination,
+            ) from error
     finally:
         os.close(directory)
 

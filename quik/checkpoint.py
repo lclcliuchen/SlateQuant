@@ -36,24 +36,95 @@ from .projection import PackedProjection
 _MAGIC = b"QUIKMC01"
 _SCHEMA = "quik-model/1"
 _ARCHITECTURE_SCHEMA = "quik-model/2"
-_MISTRAL_MODULE = "transformers.models.mistral.modeling_mistral"
+_STOCK_CLASSES = {
+    "GPT2LMHeadModel": "gpt2",
+    "LlamaForCausalLM": "llama",
+    "OPTForCausalLM": "opt",
+    "FalconForCausalLM": "falcon",
+    "MistralForCausalLM": "mistral",
+}
+# These settings affect the forward pass even for identical parameter shapes.
+_ROTARY_FIELDS = ("rope_theta", "rope_scaling", "original_max_position_embeddings")
+_FAMILY_FIELDS = {
+    "gpt2": (
+        "activation_function",
+        "layer_norm_epsilon",
+        "add_cross_attention",
+        "scale_attn_weights",
+        "scale_attn_by_inverse_layer_idx",
+        "reorder_and_upcast_attn",
+    ),
+    "llama": _ROTARY_FIELDS
+    + (
+        "hidden_act",
+        "intermediate_size",
+        "rms_norm_eps",
+        "attention_bias",
+        "mlp_bias",
+    ),
+    "opt": (
+        "word_embed_proj_dim",
+        "ffn_dim",
+        "activation_function",
+        "enable_bias",
+        "layer_norm_elementwise_affine",
+        "do_layer_norm_before",
+        "_remove_final_layer_norm",
+        "pad_token_id",
+    ),
+    "falcon": _ROTARY_FIELDS
+    + (
+        "alibi",
+        "bias",
+        "activation",
+        "ffn_hidden_size",
+        "layer_norm_epsilon",
+        "multi_query",
+        "new_decoder_architecture",
+        "num_kv_heads",
+        "num_ln_in_parallel_attn",
+        "parallel_attn",
+    ),
+    "mistral": _ROTARY_FIELDS
+    + (
+        "hidden_act",
+        "intermediate_size",
+        "rms_norm_eps",
+        "sliding_window",
+    ),
+}
+_LEGACY_MISTRAL_FIELDS = frozenset(
+    {
+        "name",
+        "max_position_embeddings",
+        "sliding_window",
+        "num_attention_heads",
+        "num_key_value_heads",
+        "head_dim",
+        "rope_theta",
+        "rope_scaling",
+        "hidden_act",
+        "rms_norm_eps",
+    }
+)
 _LENGTH = struct.Struct("<Q")
 _CHECKSUM_SIZE = 32
 _MANIFEST_LIMIT = 4 << 20
 _CHUNK_SIZE = 1 << 20
 _DEFAULT_TENSOR_LIMIT = 32 << 30
 _DTYPES = {
-    torch.bool: "bool",
-    torch.uint8: "uint8",
-    torch.int8: "int8",
-    torch.int16: "int16",
-    torch.int32: "int32",
-    torch.int64: "int64",
-    torch.float16: "float16",
-    torch.bfloat16: "bfloat16",
-    torch.float32: "float32",
-    torch.float64: "float64",
+    torch.bool: ("bool", 1),
+    torch.uint8: ("uint8", 1),
+    torch.int8: ("int8", 1),
+    torch.int16: ("int16", 2),
+    torch.int32: ("int32", 4),
+    torch.int64: ("int64", 8),
+    torch.float16: ("float16", 2),
+    torch.bfloat16: ("bfloat16", 2),
+    torch.float32: ("float32", 4),
+    torch.float64: ("float64", 8),
 }
+_DTYPE_BYTES = {name: size for name, size in _DTYPES.values()}
 
 
 def _tensor_limit(size):
@@ -145,7 +216,7 @@ def _tensor_inventory(groups, excluded):
             (
                 {
                     "aliases": [list(alias) for alias in canonical],
-                    "dtype": _DTYPES[tensor.dtype],
+                    "dtype": _DTYPES[tensor.dtype][0],
                     "shape": list(tensor.shape),
                 },
                 tensor,
@@ -166,23 +237,35 @@ def _metadata(value):
 
 
 def _model_architecture(model):
-    provider = sys.modules.get(_MISTRAL_MODULE)
-    if provider is None or type(model) is not vars(provider).get("MistralForCausalLM"):
+    """Describe supported stock models without importing optional dependencies."""
+    cls = type(model)
+    family = _STOCK_CLASSES.get(cls.__name__)
+    if family is None:
+        return None
+    provider = sys.modules.get(f"transformers.models.{family}.modeling_{family}")
+    if provider is None or vars(provider).get(cls.__name__) is not cls:
         return None
     config = model.config
+    if config.model_type != family:
+        raise ValueError("Stock model class and configuration disagree")
     geometry = _configuration(config, 4)
-    return {
-        "name": "mistral",
+    architecture = {
+        "name": family,
         "max_position_embeddings": geometry.context,
-        "sliding_window": geometry.sliding_window,
+        "vocab_size": geometry.vocabulary,
+        "num_hidden_layers": geometry.layers,
+        "hidden_size": config.hidden_size,
+        "tie_word_embeddings": config.tie_word_embeddings,
         "num_attention_heads": config.num_attention_heads,
         "num_key_value_heads": geometry.key_heads,
         "head_dim": geometry.head_width,
-        "rope_theta": config.rope_theta,
-        "rope_scaling": getattr(config, "rope_scaling", None),
-        "hidden_act": config.hidden_act,
-        "rms_norm_eps": config.rms_norm_eps,
+        **{key: getattr(config, key, None) for key in _FAMILY_FIELDS[family]},
     }
+    if family == "gpt2":
+        architecture["n_inner"] = (
+            config.n_inner if config.n_inner is not None else 4 * config.hidden_size
+        )
+    return architecture
 
 
 def _projection_record(name, layer):
@@ -237,8 +320,22 @@ def _packed_tensors(packed):
             yield getattr(layer, field)
 
 
-def _wire_size(inventory, descriptions):
-    payload = sum(tensor.numel() * tensor.element_size() for _, tensor in inventory)
+def _wire_size(records, descriptions):
+    if not isinstance(records, list):
+        raise ValueError("Invalid checkpoint tensor schema")
+    payload = 0
+    for record in records:
+        if not isinstance(record, dict) or set(record) != {"aliases", "dtype", "shape"}:
+            raise ValueError("Invalid checkpoint tensor schema")
+        dtype, shape = record["dtype"], record["shape"]
+        if (
+            not isinstance(dtype, str)
+            or dtype not in _DTYPE_BYTES
+            or not isinstance(shape, list)
+            or any(type(dimension) is not int or dimension < 0 for dimension in shape)
+        ):
+            raise ValueError("Invalid checkpoint tensor dtype or shape schema")
+        payload += prod(shape) * _DTYPE_BYTES[dtype]
     return payload + sum(
         prod(shape) * dtype.itemsize
         for _, geometry, residual_count, has_bias in descriptions
@@ -296,14 +393,15 @@ def _checkpoint_layout(packed_model, maximum):
     projections = [_projection_record(name, layer) for name, layer in packed.items()]
     inventory = _tensor_inventory(groups, packed)
     _check_storage([tensor for _, tensor in inventory] + list(_packed_tensors(packed)))
-    expected = _wire_size(inventory, _projection_descriptions(projections))
+    records = [record for record, _ in inventory]
+    expected = _wire_size(records, _projection_descriptions(projections))
     if expected > maximum:
         raise ValueError("Checkpoint tensor payload exceeds the configured byte limit")
     manifest = {
         "schema": _SCHEMA,
         "modules": _topology(groups, packed),
         "projections": projections,
-        "tensors": [record for record, _ in inventory],
+        "tensors": records,
     }
     architecture = _model_architecture(packed_model)
     if architecture is not None:
@@ -338,11 +436,13 @@ def _write_checkpoint(stream, packed, inventory, encoded, _payload):
 
 @torch.no_grad()
 def save_model_checkpoint(
-    path, packed_model, *, max_tensor_bytes=_DEFAULT_TENSOR_LIMIT
+    path, packed_model, *, max_tensor_bytes=_DEFAULT_TENSOR_LIMIT, overwrite=True
 ):
-    """Atomically save a CPU model with one or more bound PackedProjection children."""
+    """Save a CPU model atomically. Set overwrite=False to require a new file."""
+    if not isinstance(overwrite, bool):
+        raise TypeError("overwrite must be a Boolean")
     layout = _checkpoint_layout(packed_model, _tensor_limit(max_tensor_bytes))
-    with atomic_output(path) as stream:
+    with atomic_output(path, overwrite=overwrite) as stream:
         _write_checkpoint(stream, *layout)
 
 
@@ -450,18 +550,30 @@ def _open_checkpoint(path, max_shard_bytes=None):
             yield stream, os.fstat(stream.fileno()).st_size
 
 
-def _checked_checkpoint_size(stream, size, maximum):
+def _checked_checkpoint_manifest(stream, size, maximum):
+    manifest, digest = _read_manifest(stream)
+    descriptions = _projection_descriptions(manifest["projections"])
     payload = size - stream.tell() - _CHECKSUM_SIZE
     if payload <= 0:
         raise ValueError("Checkpoint size does not match its declared tensor payload")
     if payload > maximum:
         raise ValueError("Checkpoint tensor payload exceeds the configured byte limit")
-    return payload
+    if _wire_size(manifest["tensors"], descriptions) != payload:
+        raise ValueError("Checkpoint size does not match its declared tensor payload")
+    return manifest, descriptions, digest
 
 
-def _restore_model(stream, manifest, descriptions, digest, payload, template, *, owned):
+def _restore_model(stream, manifest, descriptions, digest, template, *, owned):
     if manifest["schema"] == _ARCHITECTURE_SCHEMA:
         architecture = _model_architecture(template)
+        # Early v2 archives recorded exactly ten Mistral fields. Never treat
+        # arbitrary subsets of the current signature as a legacy archive.
+        if (
+            architecture is not None
+            and architecture["name"] == "mistral"
+            and manifest["architecture"].keys() == _LEGACY_MISTRAL_FIELDS
+        ):
+            architecture = {k: architecture[k] for k in _LEGACY_MISTRAL_FIELDS}
         try:
             stored = _metadata(manifest["architecture"])
         except (ValueError, RecursionError) as error:
@@ -483,8 +595,6 @@ def _restore_model(stream, manifest, descriptions, digest, payload, template, *,
     names = {name for name, _, _, _ in descriptions}
     _check_projection_aliases(groups, names)
     inventory = _checked_inventory(groups, manifest, names)
-    if _wire_size(inventory, descriptions) != payload:
-        raise ValueError("Checkpoint size does not match its declared tensor payload")
 
     candidate = (
         template.eval()
@@ -527,12 +637,12 @@ def _restore_model(stream, manifest, descriptions, digest, payload, template, *,
 @torch.no_grad()
 def _load_checkpoint(path, template_or_factory, maximum, max_shard_bytes, *, owned):
     with _open_checkpoint(path, max_shard_bytes) as (stream, size):
-        manifest, digest = _read_manifest(stream)
-        descriptions = _projection_descriptions(manifest["projections"])
-        payload = _checked_checkpoint_size(stream, size, maximum)
+        manifest, descriptions, digest = _checked_checkpoint_manifest(
+            stream, size, maximum
+        )
         template = template_or_factory() if owned else template_or_factory
         return _restore_model(
-            stream, manifest, descriptions, digest, payload, template, owned=owned
+            stream, manifest, descriptions, digest, template, owned=owned
         )
 
 
@@ -570,14 +680,17 @@ def shard_model_checkpoint(
     maximum = _tensor_limit(max_tensor_bytes)
     with open(source, "rb") as original:
         size = os.fstat(original.fileno()).st_size
-        manifest, _ = _read_manifest(original)
-        _projection_descriptions(manifest["projections"])
-        _checked_checkpoint_size(original, size, maximum)
+        _, _, checked_digest = _checked_checkpoint_manifest(original, size, maximum)
+        prefix_size = original.tell()
         original.seek(0)
+        prefix = original.read(prefix_size)
+        if not compare_digest(sha256(prefix).digest(), checked_digest.digest()):
+            raise ValueError("Checkpoint manifest changed during conversion")
 
         def copy_verified(output):
-            digest = sha256()
-            remaining = size - _CHECKSUM_SIZE
+            output.write(prefix)
+            digest = checked_digest.copy()
+            remaining = size - prefix_size - _CHECKSUM_SIZE
             buffer = bytearray(_CHUNK_SIZE)
             while remaining:
                 block = memoryview(buffer)[: min(remaining, len(buffer))]
