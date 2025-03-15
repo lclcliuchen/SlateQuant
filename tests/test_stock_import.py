@@ -1,0 +1,432 @@
+import json
+import os
+import struct
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import torch
+
+from quik import stock_import
+from quik.stock_import import load_stock_model
+
+_SINGLE = "model.safetensors"
+_INDEX = "model.safetensors.index.json"
+_EMBEDDING = "transformer.wte.weight"
+_HEAD = "lm_head.weight"
+_BIAS = "transformer.ln_f.bias"
+
+
+def _model(family):
+    transformers = pytest.importorskip("transformers")
+    common = {
+        "vocab_size": 31,
+        "hidden_size": 24,
+        "num_hidden_layers": 1,
+        "num_attention_heads": 4,
+        "max_position_embeddings": 24,
+        "tie_word_embeddings": True,
+        "pad_token_id": 0,
+        "bos_token_id": 1,
+        "eos_token_id": 2,
+    }
+    if family == "gpt2":
+        config = transformers.GPT2Config(
+            vocab_size=31,
+            n_embd=24,
+            n_layer=1,
+            n_head=4,
+            n_positions=24,
+            pad_token_id=0,
+            bos_token_id=1,
+            eos_token_id=2,
+        )
+        return transformers.GPT2LMHeadModel(config).eval()
+    if family == "llama":
+        config = transformers.LlamaConfig(
+            intermediate_size=48, num_key_value_heads=2, **common
+        )
+        return transformers.LlamaForCausalLM(config).eval()
+    if family == "opt":
+        config = transformers.OPTConfig(word_embed_proj_dim=16, ffn_dim=48, **common)
+        return transformers.OPTForCausalLM(config).eval()
+    if family == "falcon":
+        config = transformers.FalconConfig(multi_query=True, num_kv_heads=1, **common)
+        return transformers.FalconForCausalLM(config).eval()
+    config = transformers.MistralConfig(
+        intermediate_size=48, num_key_value_heads=2, sliding_window=8, **common
+    )
+    return transformers.MistralForCausalLM(config).eval()
+
+
+def _save(model, path, **options):
+    pytest.importorskip("safetensors.torch")
+    model.save_pretrained(path, safe_serialization=True, **options)
+
+
+def _assert_same(reference, loaded):
+    assert not loaded.training
+    assert all(tensor.device.type == "cpu" for tensor in loaded.state_dict().values())
+    assert loaded.get_input_embeddings().weight is loaded.get_output_embeddings().weight
+    assert set(reference.state_dict()) == set(loaded.state_dict())
+    for name, value in loaded.state_dict().items():
+        torch.testing.assert_close(value, reference.state_dict()[name], atol=0, rtol=0)
+    tokens = torch.tensor([[1, 3, 5, 8]])
+    with torch.no_grad():
+        torch.testing.assert_close(
+            loaded(tokens, use_cache=False).logits,
+            reference(tokens, use_cache=False).logits,
+            atol=0,
+            rtol=0,
+        )
+
+
+@pytest.mark.parametrize("family", ("gpt2", "llama", "opt", "falcon", "mistral"))
+def test_real_single_file_save_pretrained_loads_stock_family(tmp_path, family):
+    reference = _model(family)
+    _save(reference, tmp_path)
+    if family == "gpt2":
+        safetensors = pytest.importorskip("safetensors")
+        with safetensors.safe_open(tmp_path / _SINGLE, framework="pt") as weights:
+            assert len(set(weights.keys()) & {_EMBEDDING, _HEAD}) == 1
+    _assert_same(reference, load_stock_model(tmp_path))
+
+
+def test_real_sharded_model_reads_renamed_local_members(tmp_path):
+    reference = _model("gpt2")
+    _save(reference, tmp_path, max_shard_size=1024)
+    index = tmp_path / _INDEX
+    data = json.loads(index.read_text(encoding="utf-8"))
+    weight_map = data["weight_map"]
+    members = sorted(set(weight_map.values()))
+    assert len(members) > 1
+    assert len(set(weight_map) & {_EMBEDDING, _HEAD}) == 1
+    renamed = {
+        name: f"weights-{number}.safetensors" for number, name in enumerate(members)
+    }
+    for name, replacement in renamed.items():
+        (tmp_path / name).rename(tmp_path / replacement)
+    data["weight_map"] = {
+        name: renamed[filename] for name, filename in weight_map.items()
+    }
+    index.write_text(json.dumps(data), encoding="utf-8")
+    _assert_same(reference, load_stock_model(tmp_path))
+
+
+def test_real_sharded_model_checks_index_membership_and_total_payload(tmp_path):
+    reference = _model("gpt2")
+    _save(reference, tmp_path, max_shard_size=1024)
+    index = tmp_path / _INDEX
+    data = json.loads(index.read_text(encoding="utf-8"))
+    total = data["metadata"]["total_size"]
+    _assert_same(reference, load_stock_model(tmp_path, max_tensor_bytes=total))
+    with pytest.raises(ValueError, match="payload exceeds its byte limit"):
+        load_stock_model(tmp_path, max_tensor_bytes=total - 1)
+
+    data["metadata"]["total_size"] = total - 1
+    index.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(ValueError, match="total_size disagrees"):
+        load_stock_model(tmp_path)
+
+    data["metadata"]["total_size"] = total
+    members = data["weight_map"]
+    name = next(iter(members))
+    members[name] = next(other for other in members.values() if other != members[name])
+    index.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(ValueError, match="keys do not match its index"):
+        load_stock_model(tmp_path)
+
+
+@pytest.fixture
+def gpt2_checkpoint(tmp_path):
+    reference = _model("gpt2")
+    _save(reference, tmp_path)
+    return tmp_path, reference
+
+
+def _write_raw(path, header, payload):
+    encoded = (
+        header if isinstance(header, bytes) else json.dumps(header).encode("utf-8")
+    )
+    path.write_bytes(struct.pack("<Q", len(encoded)) + encoded + payload)
+
+
+def _entry(start, stop, *, dtype="U8", shape=None):
+    return {
+        "dtype": dtype,
+        "shape": [stop - start] if shape is None else shape,
+        "data_offsets": [start, stop],
+    }
+
+
+@pytest.mark.parametrize(
+    ("header", "payload", "message"),
+    (
+        ({"x": _entry(1, 2)}, b"aa", "gap or overlap"),
+        ({"x": _entry(0, 2), "y": _entry(1, 3)}, b"abc", "gap or overlap"),
+        ({"x": _entry(0, 1)}, b"abc", "trailing bytes"),
+        ({"x": _entry(0, 4)}, b"abc", "offsets or byte size"),
+        ({"x": _entry(0, 1, shape=[True])}, b"a", "Invalid Safetensors shape"),
+        ({"x": _entry(0, 1, dtype="F8_E8M0")}, b"a", "Unsupported Safetensors dtype"),
+        ({"x": _entry(0, 1, dtype="F32")}, b"a", "offsets or byte size"),
+        ({"__metadata__": {"format": 1}}, b"", "Invalid Safetensors metadata"),
+        (b'{"x":{},"x":{}}', b"", "duplicate"),
+    ),
+)
+def test_bad_wire_header_fails_before_template_construction(
+    gpt2_checkpoint, monkeypatch, header, payload, message
+):
+    path, _ = gpt2_checkpoint
+    _write_raw(path / _SINGLE, header, payload)
+
+    def unexpected(*args):
+        pytest.fail("Invalid wire data reached template construction")
+
+    monkeypatch.setattr(stock_import, "_build_template", unexpected)
+    with pytest.raises(ValueError, match=message):
+        load_stock_model(path)
+
+
+@pytest.mark.parametrize("problem", ("missing", "extra", "shape", "dtype"))
+def test_binding_errors_stop_before_cpu_allocation(
+    gpt2_checkpoint, monkeypatch, problem
+):
+    path, reference = gpt2_checkpoint
+    tensors = {
+        name: value.detach().clone() for name, value in reference.state_dict().items()
+    }
+    if problem == "missing":
+        del tensors[_BIAS]
+        message = "Missing Safetensors tensor"
+    elif problem == "extra":
+        tensors["unexpected"] = torch.zeros(1)
+        message = "Unexpected Safetensors tensor"
+    elif problem == "shape":
+        tensors[_BIAS] = tensors[_BIAS].reshape(1, -1)
+        message = "shape or layout"
+    else:
+        tensors[_BIAS] = tensors[_BIAS].to(torch.int32)
+        message = "dtype does not match"
+    pytest.importorskip("safetensors.torch").save_file(tensors, path / _SINGLE)
+    stock_config = stock_import._stock_config
+    built = []
+
+    def observe(data):
+        constructor, config = stock_config(data)
+
+        def build(settings):
+            template = constructor(settings)
+            built.append(next(template.parameters()).device.type)
+            return template
+
+        return build, config
+
+    monkeypatch.setattr(stock_import, "_stock_config", observe)
+    with pytest.raises(ValueError, match=message):
+        load_stock_model(path)
+    assert built == ["meta"]
+
+
+@pytest.mark.parametrize("problem", ("equal", "conflict", "nonfinite"))
+def test_tied_names_in_two_shards_require_identical_finite_values(
+    gpt2_checkpoint, problem
+):
+    path, reference = gpt2_checkpoint
+    tensors = {
+        name: value.detach().clone() for name, value in reference.state_dict().items()
+    }
+    second = {_HEAD: tensors.pop(_HEAD)}
+    if problem == "conflict":
+        second[_HEAD][0, 0] += 1
+    elif problem == "nonfinite":
+        second[_HEAD][0, 0] = float("inf")
+    savers = pytest.importorskip("safetensors.torch")
+    (path / _SINGLE).unlink()
+    savers.save_file(tensors, path / "first.safetensors")
+    savers.save_file(second, path / "second.safetensors")
+    weight_map = dict.fromkeys(tensors, "first.safetensors")
+    weight_map[_HEAD] = "second.safetensors"
+    (path / _INDEX).write_text(json.dumps({"weight_map": weight_map}), encoding="utf-8")
+    if problem == "equal":
+        _assert_same(reference, load_stock_model(path))
+    else:
+        message = (
+            "Conflicting Safetensors values" if problem == "conflict" else "non-finite"
+        )
+        with pytest.raises(ValueError, match=message):
+            load_stock_model(path)
+
+
+@pytest.mark.parametrize("dtype", (torch.float16, torch.bfloat16))
+def test_narrow_floating_weights_widen_losslessly(tmp_path, dtype):
+    reference = _model("gpt2").to(dtype=dtype)
+    _save(reference, tmp_path)
+    _assert_same(reference.to(dtype=torch.float32), load_stock_model(tmp_path))
+
+
+@pytest.mark.parametrize(
+    "filename",
+    (
+        "../outside.safetensors",
+        "/outside.safetensors",
+        "sub\\outside.safetensors",
+        "C:outside.safetensors",
+    ),
+)
+def test_sharded_index_rejects_path_escape(gpt2_checkpoint, filename):
+    path, _ = gpt2_checkpoint
+    (path / _SINGLE).unlink()
+    (path / _INDEX).write_text(
+        json.dumps({"weight_map": {_EMBEDDING: filename}}), encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="unsafe Safetensors shard path"):
+        load_stock_model(path)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires local symlink support")
+def test_safetensors_symlink_and_remote_path_are_rejected(gpt2_checkpoint):
+    path, _ = gpt2_checkpoint
+    member = path / _SINGLE
+    outside = path.with_suffix(".safetensors")
+    member.rename(outside)
+    member.symlink_to(outside)
+    with pytest.raises(ValueError, match="Cannot open local stock model file"):
+        load_stock_model(path)
+    with pytest.raises(ValueError, match="real local directory"):
+        load_stock_model("https://invalid.example/model")
+
+
+def test_replaced_shard_is_not_loaded_after_successful_preflight(
+    gpt2_checkpoint, monkeypatch
+):
+    path, _ = gpt2_checkpoint
+    member = path / _SINGLE
+    alternate = path / "replacement.safetensors"
+    alternate.write_bytes(member.read_bytes())
+    template = stock_import._build_template
+
+    def replace_after_check(*args):
+        model = template(*args)
+        alternate.replace(member)
+        return model
+
+    monkeypatch.setattr(stock_import, "_build_template", replace_after_check)
+    with pytest.raises(ValueError, match="changed before loading"):
+        load_stock_model(path)
+
+
+def test_source_and_template_byte_limits(gpt2_checkpoint):
+    path, reference = gpt2_checkpoint
+    weights = (path / _SINGLE).read_bytes()
+    data_bytes = len(weights) - 8 - struct.unpack_from("<Q", weights)[0]
+    template_bytes = sum(
+        value.numel() * value.element_size()
+        for value in (*reference.parameters(), *reference.buffers())
+    )
+    _assert_same(
+        reference,
+        load_stock_model(
+            path, max_tensor_bytes=data_bytes, max_template_bytes=template_bytes
+        ),
+    )
+    with pytest.raises(ValueError, match="payload exceeds its byte limit"):
+        load_stock_model(path, max_tensor_bytes=data_bytes - 1)
+    with pytest.raises(ValueError, match="template tensor byte limit"):
+        load_stock_model(path, max_template_bytes=template_bytes - 1)
+
+
+def test_reads_tensor_payload_in_bounded_chunks(gpt2_checkpoint, monkeypatch):
+    path, reference = gpt2_checkpoint
+    original = torch.frombuffer
+    widths = []
+
+    def observe(buffer, *args, **kwargs):
+        widths.append(len(buffer))
+        return original(buffer, *args, **kwargs)
+
+    monkeypatch.setattr(stock_import, "_IO_BYTES", 64)
+    monkeypatch.setattr(torch, "frombuffer", observe)
+    _assert_same(reference, load_stock_model(path))
+    assert max(widths) == 64
+    assert len(widths) > len(reference.state_dict())
+
+
+@pytest.mark.parametrize("problem", ("nonfinite", "layer_count"))
+def test_invalid_config_fails_before_template_allocation(
+    gpt2_checkpoint, monkeypatch, problem
+):
+    path, _ = gpt2_checkpoint
+    config = path / "config.json"
+    data = json.loads(config.read_text(encoding="utf-8"))
+    if problem == "nonfinite":
+        data["layer_norm_epsilon"] = "overflow-placeholder"
+        encoded = json.dumps(data).replace('"overflow-placeholder"', "1e999")
+        message = "non-finite value"
+    else:
+        data["n_layer"] = 100_000
+        encoded = json.dumps(data)
+        message = "cannot cover the configured model layers"
+
+    def unexpected(*args):
+        pytest.fail("Invalid configuration reached template construction")
+
+    config.write_text(encoded, encoding="utf-8")
+    monkeypatch.setattr(stock_import, "_build_template", unexpected)
+    with pytest.raises(ValueError, match=message):
+        load_stock_model(path)
+
+
+def test_model_loading_never_uses_pickle_or_auto_model_and_ignores_generation_config(
+    gpt2_checkpoint, monkeypatch
+):
+    path, reference = gpt2_checkpoint
+    config = path / "config.json"
+    data = json.loads(config.read_text(encoding="utf-8"))
+    data.update(
+        {"trust_remote_code": True, "auto_map": {"AutoModelForCausalLM": "custom.Run"}}
+    )
+    config.write_text(json.dumps(data), encoding="utf-8")
+    (path / "custom.py").write_text(
+        "raise AssertionError('untrusted code executed')", encoding="utf-8"
+    )
+    (path / "generation_config.json").write_text("invalid json", encoding="utf-8")
+    transformers = pytest.importorskip("transformers")
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Stock loading attempted an unsafe checkpoint loader")
+
+    monkeypatch.setattr(torch, "load", unexpected)
+    monkeypatch.setattr(
+        transformers.AutoModelForCausalLM, "from_pretrained", unexpected
+    )
+    _assert_same(reference, load_stock_model(path))
+    (path / _SINGLE).rename(path / "pytorch_model.bin")
+    with pytest.raises(ValueError, match="requires exactly one"):
+        load_stock_model(path)
+
+
+def test_module_imports_with_transformers_and_safetensors_absent():
+    script = """
+import importlib.abc
+import sys
+
+class BlockOptional(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname.split('.')[0] in {'transformers', 'safetensors'}:
+            raise ModuleNotFoundError(fullname)
+
+sys.meta_path.insert(0, BlockOptional())
+from quik.stock_import import load_stock_model
+assert callable(load_stock_model)
+assert 'transformers' not in sys.modules and 'safetensors' not in sys.modules
+"""
+    repo = Path(stock_import.__file__).resolve().parents[1]
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert result.returncode == 0, result.stderr
