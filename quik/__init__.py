@@ -1,6 +1,6 @@
 """CPU and CUDA mixed-precision inference with physically packed weights."""
 
-from ._shards import inspect_sharded_model_checkpoint
+from ._shards import ShardPublicationDurabilityError, inspect_sharded_model_checkpoint
 from .archive import load_bundle, save_bundle
 from .budget import (
     PrecisionBudgetResult,
@@ -12,6 +12,7 @@ from .calibration import CalibrationResult, calibrate_projection
 from .causal import (
     CausalDocument,
     CausalWindow,
+    compare_causal_lm,
     evaluate_calibrated_causal_lm,
     evaluate_causal_lm,
     iter_causal_windows,
@@ -55,6 +56,9 @@ from .smoothing import (
     save_smoothed_projection,
     smoothing_factors,
 )
+from .stock_calibration import pack_stock_checkpoint
+from .stock_evaluation import iter_stock_token_documents, score_stock_checkpoint
+from .stock_import import load_stock_model
 
 __version__ = "2.0.0"
 __all__ = [
@@ -76,6 +80,7 @@ __all__ = [
     "ProgressiveStageReport",
     "ProjectionBindingPlan",
     "ProjectionShape",
+    "ShardPublicationDurabilityError",
     "SmoothedProjection",
     "SmoothingCalibrationResult",
     "SmoothingTrial",
@@ -83,6 +88,7 @@ __all__ = [
     "calibrate_model_progressively",
     "calibrate_projection",
     "calibrate_smoothed_projection",
+    "compare_causal_lm",
     "evaluate_calibrated_causal_lm",
     "evaluate_calibrated_model",
     "evaluate_causal_lm",
@@ -91,9 +97,12 @@ __all__ = [
     "inspect_sharded_model_checkpoint",
     "iter_cached_greedy",
     "iter_causal_windows",
+    "iter_stock_token_documents",
     "load_bundle",
     "load_model_checkpoint",
     "load_smoothed_projection",
+    "load_stock_model",
+    "pack_stock_checkpoint",
     "plan_precision_budget",
     "plan_projection_bindings",
     "rank_residual_columns",
@@ -102,6 +111,7 @@ __all__ = [
     "save_model_checkpoint",
     "save_sharded_model_checkpoint",
     "save_smoothed_projection",
+    "score_stock_checkpoint",
     "shard_model_checkpoint",
     "smoothing_factors",
 ]

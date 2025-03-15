@@ -16,8 +16,15 @@ from .archive import atomic_output, load_bundle, save_bundle
 from .calibration import calibrate_projection
 from .checkpoint import _DEFAULT_TENSOR_LIMIT, shard_model_checkpoint
 from .evaluation import evaluate_projection
+from .model_calibration import LayerCalibrationOptions
 from .projection import PackedProjection, rank_residual_columns, run_projections
-from .transformers_cli import add_decode_command
+from .stock_calibration import _DEFAULT_SAMPLE_BYTES, pack_stock_checkpoint
+from .stock_evaluation import (
+    _DEFAULT_DOCUMENT_TOKENS,
+    _DEFAULT_LINE_BYTES,
+    add_stock_evaluation_command,
+)
+from .transformers_cli import _TEMPLATE_LIMIT, add_decode_command
 
 # Larger outputs use the existing serial streaming path to bound host workspace.
 _MAX_JOINT_OUTPUT_VALUES = 1 << 20
@@ -233,17 +240,7 @@ def _evaluate(args):
     )
 
 
-def main(argv=None):
-    parser = argparse.ArgumentParser(
-        prog="quik", description="Run packed projections on CPU or NVIDIA CUDA."
-    )
-    commands = parser.add_subparsers(dest="command", required=True)
-
-    pack = commands.add_parser(
-        "pack", help="Calibrate and pack a floating-point NumPy weight matrix."
-    )
-    pack.add_argument("weight", type=Path)
-    pack.add_argument("bundle", type=Path)
+def _add_packing_options(pack):
     pack.add_argument("--bits", type=int, choices=(4, 8), default=4)
     pack.add_argument("--group-size", type=int, default=128)
     pack.add_argument(
@@ -275,8 +272,6 @@ def main(argv=None):
         choices=tuple(MIN_OFFSET_DTYPES),
         help="Arithmetic precision for minimum-offset activations (default: float16).",
     )
-    pack.add_argument("--bias", type=Path)
-    pack.add_argument("--calibration", type=Path)
     pack.add_argument(
         "--keep", type=int, default=0, help="Minimum floating input feature count."
     )
@@ -293,11 +288,6 @@ def main(argv=None):
         help="Rank floating features by weighted peaks or activation peaks alone.",
     )
     pack.add_argument(
-        "--fit-scales",
-        action="store_true",
-        help="Fit weight clipping on calibration outputs.",
-    )
-    pack.add_argument(
         "--weight-method",
         choices=("clip", "gptq", "sparsegpt"),
         default="clip",
@@ -307,6 +297,117 @@ def main(argv=None):
         "--gptq-block-size", type=int, help="Maximum Hessian block width."
     )
     pack.add_argument("--gptq-damping", type=float, help="Fractional Hessian damping.")
+
+
+def _pack_stock(args):
+    if len(set(args.layers)) != len(args.layers):
+        raise ValueError("Each --layer path must be distinct")
+    if args.weight_method == "clip" and (
+        args.gptq_block_size is not None or args.gptq_damping is not None
+    ):
+        raise ValueError("Hessian options require --weight-method gptq or sparsegpt")
+    options = LayerCalibrationOptions(
+        bits=args.bits,
+        group_size=args.group_size,
+        activation_bits=args.activation_bits,
+        activation_mode=args.activation_mode,
+        activation_dtype=args.activation_dtype,
+        sparsity=args.sparsity,
+        sparsity_selection=args.sparsity_selection,
+        keep=args.keep,
+        keep_fraction=args.keep_fraction,
+        residual_selection=args.residual_selection,
+        weight_method=args.weight_method,
+        **{
+            name: getattr(args, name)
+            for name in ("gptq_block_size", "gptq_damping")
+            if getattr(args, name) is not None
+        },
+    )
+    summary = pack_stock_checkpoint(
+        args.source,
+        args.documents,
+        args.destination,
+        layers=dict.fromkeys(args.layers, options),
+        context_size=args.context_size,
+        max_windows=args.max_windows,
+        max_rows=args.max_rows,
+        seed=args.seed,
+        max_template_bytes=args.max_template_bytes,
+        max_tensor_bytes=args.max_tensor_bytes,
+        max_sample_bytes=args.max_sample_bytes,
+        max_shard_bytes=args.max_shard_bytes,
+        max_line_bytes=args.max_line_bytes,
+        max_document_tokens=args.max_document_tokens,
+    )
+    print(json.dumps(summary, indent=2, allow_nan=False))
+
+
+def _add_stock_packing(commands):
+    parser = commands.add_parser(
+        "pack-stock",
+        help="Calibrate a local Safetensors model and save a packed checkpoint.",
+    )
+    parser.add_argument(
+        "source", type=Path, help="Local model directory including config.json."
+    )
+    parser.add_argument(
+        "documents", type=Path, help="Calibration JSONL token documents."
+    )
+    parser.add_argument(
+        "destination",
+        type=Path,
+        help="New file, or new directory with --max-shard-bytes.",
+    )
+    parser.add_argument(
+        "--layer",
+        required=True,
+        dest="layers",
+        action="append",
+        help="Named backbone projection. Repeat to pack more layers.",
+    )
+    parser.add_argument(
+        "--context-size",
+        required=True,
+        type=int,
+        help="Maximum tokens in each disjoint calibration window.",
+    )
+    parser.add_argument("--max-windows", type=int, default=32)
+    parser.add_argument(
+        "--max-rows", type=int, default=128, help="Rows sampled per target projection."
+    )
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--max-template-bytes", type=int, default=_TEMPLATE_LIMIT)
+    parser.add_argument("--max-tensor-bytes", type=int, default=_DEFAULT_TENSOR_LIMIT)
+    parser.add_argument("--max-sample-bytes", type=int, default=_DEFAULT_SAMPLE_BYTES)
+    parser.add_argument("--max-shard-bytes", type=int)
+    parser.add_argument("--max-line-bytes", type=int, default=_DEFAULT_LINE_BYTES)
+    parser.add_argument(
+        "--max-document-tokens", type=int, default=_DEFAULT_DOCUMENT_TOKENS
+    )
+    _add_packing_options(parser)
+    parser.set_defaults(handler=_pack_stock)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        prog="quik", description="Run packed projections on CPU or NVIDIA CUDA."
+    )
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    pack = commands.add_parser(
+        "pack", help="Calibrate and pack a floating-point NumPy weight matrix."
+    )
+    pack.add_argument("weight", type=Path)
+    pack.add_argument("bundle", type=Path)
+    _add_packing_options(pack)
+    pack.add_argument("--bias", type=Path)
+    pack.add_argument("--calibration", type=Path)
+    pack.add_argument(
+        "--fit-scales",
+        action="store_true",
+        help="Fit weight clipping on calibration outputs.",
+    )
     pack.add_argument("--name", default="projection")
     pack.set_defaults(handler=_pack)
 
@@ -410,6 +511,8 @@ def main(argv=None):
     shard.add_argument("--max-tensor-bytes", type=int, default=_DEFAULT_TENSOR_LIMIT)
     shard.set_defaults(handler=_shard_checkpoint)
     add_decode_command(commands)
+    _add_stock_packing(commands)
+    add_stock_evaluation_command(commands)
     args = parser.parse_args(argv)
     try:
         return args.handler(args) or 0

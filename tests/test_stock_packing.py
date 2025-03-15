@@ -1,0 +1,256 @@
+"""Exercise the complete local model path from Safetensors to CLI inference."""
+
+import json
+import math
+from copy import deepcopy
+
+import pytest
+import torch
+
+from quik import (
+    LayerCalibrationOptions,
+    PackedProjection,
+    load_model_checkpoint,
+    pack_stock_checkpoint,
+    save_model_checkpoint,
+)
+from quik.cli import main
+
+_FAMILIES = {
+    "gpt2": ("transformer.h.0.attn.c_attn", "scale_attn_weights", False),
+    "llama": ("model.layers.0.self_attn.q_proj", "rms_norm_eps", 0.2),
+    "opt": ("model.decoder.layers.0.self_attn.q_proj", "activation_function", "gelu"),
+    "falcon": (
+        "transformer.h.0.self_attention.query_key_value",
+        "layer_norm_epsilon",
+        0.2,
+    ),
+    "mistral": ("model.layers.0.self_attn.k_proj", "sliding_window", 3),
+}
+
+
+def _dense(family):
+    tr = pytest.importorskip("transformers")
+    pytest.importorskip("safetensors.torch")
+    common = dict(
+        vocab_size=37,
+        pad_token_id=0,
+        bos_token_id=1,
+        eos_token_id=2,
+        tie_word_embeddings=True,
+    )
+    torch.manual_seed(1294)
+    if family == "gpt2":
+        return tr.GPT2LMHeadModel(
+            tr.GPT2Config(n_embd=16, n_layer=1, n_head=2, n_positions=24, **common)
+        ).eval()
+    common.update(
+        hidden_size=16,
+        num_hidden_layers=1,
+        num_attention_heads=2,
+        max_position_embeddings=24,
+    )
+    if family == "opt":
+        return tr.OPTForCausalLM(tr.OPTConfig(ffn_dim=32, **common)).eval()
+    if family == "falcon":
+        return tr.FalconForCausalLM(
+            tr.FalconConfig(multi_query=True, num_kv_heads=1, **common)
+        ).eval()
+    common.update(num_key_value_heads=1, intermediate_size=32)
+    if family == "llama":
+        return tr.LlamaForCausalLM(tr.LlamaConfig(**common)).eval()
+    return tr.MistralForCausalLM(tr.MistralConfig(sliding_window=8, **common)).eval()
+
+
+def _source(root, family, *, split=False):
+    model = _dense(family)
+    directory, documents = root / "source", root / "fit.jsonl"
+    model.save_pretrained(
+        directory, safe_serialization=True, max_shard_size=2048 if split else "1GB"
+    )
+    documents.write_text(
+        '[]\n[3,1,4,1,5,9]\n{"tokens":[2,6,5],"score_mask":[false,true,true]}\n',
+        encoding="utf-8",
+    )
+    return model, directory, documents
+
+
+@pytest.mark.parametrize("family", list(_FAMILIES))
+def test_stock_files_to_calibrated_checkpoint_and_paired_score(
+    tmp_path, capsys, family
+):
+    sharded = family in ("llama", "falcon")
+    source, directory, calibration = _source(tmp_path, family, split=sharded)
+    name, key, changed = _FAMILIES[family]
+    output = tmp_path / "packed"
+    score = tmp_path / "heldout.jsonl"
+    score.write_text("[5,8,13,21,34]\n")
+    main(
+        [
+            "pack-stock",
+            str(directory),
+            str(calibration),
+            str(output),
+            "--layer",
+            name,
+            "--context-size",
+            "4",
+            "--max-rows",
+            "7",
+            "--group-size",
+            "8",
+            "--keep",
+            "1",
+            "--residual-selection",
+            "activation-peak",
+            "--activation-mode",
+            "affine",
+            "--activation-bits",
+            "4",
+            "--seed",
+            "17",
+            *(["--max-shard-bytes", "1024"] if sharded else []),
+        ]
+    )
+    report = json.loads(capsys.readouterr().out)
+    assert report["model_type"] == family
+    assert report["calibration"] == dict(
+        windows=3, tokens=9, documents=2, seed=17, context_size=4
+    )
+    assert report["layers"][name]["observed_rows"] == 9
+    assert report["layers"][name]["sampled_rows"] == 7
+    assert report["storage"]["sample_capacity_bytes"] == 4 * 16 * (7 + 1)
+    assert output.is_dir() == sharded
+    restored = load_model_checkpoint(output, source)
+    assert isinstance(restored.get_submodule(name), PackedProjection)
+    assert (
+        restored.get_input_embeddings().weight
+        is restored.get_output_embeddings().weight
+    )
+    args = [str(output), str(directory / "config.json"), str(score)]
+    main(
+        [
+            "score-stock",
+            *args,
+            "--reference",
+            str(directory),
+            "--workload",
+            "held-out",
+            "--context-size",
+            "5",
+        ]
+    )
+    metrics = json.loads(capsys.readouterr().out)
+    assert metrics["scored_tokens"] == 4
+    tokens = torch.tensor([[5, 8, 13, 21, 34]])
+    with torch.no_grad():
+        for label, model in [("dense", source), ("packed", restored)]:
+            logits = model(tokens, use_cache=False).logits[0, :-1].double()
+            expected = torch.nn.functional.cross_entropy(
+                logits, tokens[0, 1:], reduction="sum"
+            )
+            assert metrics[label]["negative_log_likelihood"] == pytest.approx(
+                expected.item(), abs=1e-6
+            )
+            assert metrics[label]["perplexity"] == pytest.approx(
+                math.exp(expected.item() / 4)
+            )
+    bad_template = deepcopy(source)
+    setattr(bad_template.config, key, changed)
+    with pytest.raises(ValueError, match="architecture metadata"):
+        load_model_checkpoint(output, bad_template)
+
+
+def test_pack_stock_limits_consumption_and_reproduces_file_bytes(tmp_path):
+    _, directory, docs = _source(tmp_path, "gpt2")
+    docs.write_text("[7,8,9,10,11,12,13]\ninvalid second record\n")
+    args = dict(
+        context_size=4,
+        max_windows=2,
+        max_rows=3,
+        seed=31,
+        layers={
+            "transformer.h.0.attn.c_attn": LayerCalibrationOptions(
+                group_size=8, weight_method="gptq"
+            ),
+            "transformer.h.0.mlp.c_fc": LayerCalibrationOptions(group_size=8, bits=8),
+        },
+    )
+    paths = [tmp_path / "first.qmc", tmp_path / "second.qmc"]
+    reports = [pack_stock_checkpoint(directory, docs, path, **args) for path in paths]
+    assert reports[0] == reports[1]
+    assert reports[0]["calibration"]["windows"] == 2
+    assert reports[0]["calibration"]["tokens"] == 7
+    assert paths[0].read_bytes() == paths[1].read_bytes()
+    with pytest.raises(ValueError, match="line 2"):
+        pack_stock_checkpoint(
+            directory, docs, tmp_path / "bad", **(args | {"max_windows": 3})
+        )
+    assert not (tmp_path / "bad").exists()
+
+
+@pytest.mark.parametrize(
+    "limit,reason",
+    [
+        ({"max_sample_bytes": 3}, "samples require"),
+        ({"max_tensor_bytes": 1}, "byte"),
+        ({"max_template_bytes": 1}, "template"),
+        ({"context_size": 99}, "exceeds"),
+        ({"max_rows": False}, "integer"),
+        ({"max_windows": 0}, "positive"),
+        ({"max_shard_bytes": -1}, "positive"),
+    ],
+)
+def test_reject_bad_limits_before_publication(tmp_path, limit, reason):
+    _, source, docs = _source(tmp_path, "gpt2")
+    output = tmp_path / "new"
+    with pytest.raises((ValueError, TypeError), match=reason):
+        pack_stock_checkpoint(
+            source,
+            docs,
+            output,
+            layers={_FAMILIES["gpt2"][0]: LayerCalibrationOptions(group_size=8)},
+            **({"context_size": 8} | limit),
+        )
+    assert not output.exists()
+
+
+def test_stock_cli_never_replaces_input_and_rejects_duplicate_layer(tmp_path, capsys):
+    _, source, docs = _source(tmp_path, "gpt2")
+    old = docs.read_bytes()
+    term = ["--context-size", "4", "--layer", _FAMILIES["gpt2"][0]]
+    for extras in ([], term[-2:]):
+        with pytest.raises(SystemExit) as exit_status:
+            main(["pack-stock", str(source), str(docs), str(docs), *term, *extras])
+        assert exit_status.value.code == 2
+        assert capsys.readouterr().out == ""
+        assert docs.read_bytes() == old
+
+
+def test_file_publication_loses_a_creation_race_without_overwriting(
+    tmp_path, monkeypatch
+):
+    from quik import archive
+
+    original, source, docs = _source(tmp_path, "gpt2")
+    path = tmp_path / "first.qmc"
+    pack_stock_checkpoint(
+        source,
+        docs,
+        path,
+        layers={_FAMILIES["gpt2"][0]: LayerCalibrationOptions()},
+        context_size=7,
+    )
+    packed = load_model_checkpoint(path, original)
+    out = tmp_path / "contested.qmc"
+    link = archive.os.link
+
+    def contender(source_path, target):
+        out.write_bytes(b"concurrent winner")
+        link(source_path, target)
+
+    monkeypatch.setattr(archive.os, "link", contender)
+    with pytest.raises(FileExistsError):
+        save_model_checkpoint(out, packed, overwrite=False)
+    assert out.read_bytes() == b"concurrent winner"
+    assert not list(tmp_path.glob(".quik-*"))

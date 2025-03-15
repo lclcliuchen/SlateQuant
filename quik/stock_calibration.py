@@ -1,0 +1,186 @@
+"""Build packed CPU checkpoints directly from local stock models and token IDs."""
+
+from collections.abc import Mapping
+from contextlib import closing
+from dataclasses import asdict
+from math import isfinite
+from pathlib import Path
+
+import torch
+
+from .causal import _registered_payload
+from .checkpoint import (
+    _DEFAULT_TENSOR_LIMIT,
+    save_model_checkpoint,
+    save_sharded_model_checkpoint,
+)
+from .generation import _configuration
+from .model import _resolve_targets, plan_projection_bindings
+from .model_calibration import (
+    _calibration_settings,
+    _packing_options,
+    _positive_integer,
+    calibrate_model,
+)
+from .stock_evaluation import (
+    _DEFAULT_DOCUMENT_TOKENS,
+    _DEFAULT_LINE_BYTES,
+    iter_stock_token_documents,
+)
+from .transformers_cli import _TEMPLATE_LIMIT
+
+_DEFAULT_SAMPLE_BYTES = 256 << 20
+
+
+def _inputs(documents, context_size, counts):
+    # There are no labels during calibration. Disjoint chunks sample every
+    # consumed token once without carrying activations across two documents.
+    for document in documents:
+        tokens = document.tokens
+        if not tokens:
+            continue
+        counts["documents"] += 1
+        for offset in range(0, len(tokens), context_size):
+            part = tokens[offset : offset + context_size]
+            counts["tokens"] += len(part)
+            yield torch.tensor([part], dtype=torch.long, device="cpu")
+
+
+def _backbone(model, inputs):
+    # Calibration needs the activations, never a vocabulary-sized logits matrix.
+    return model.base_model(
+        input_ids=inputs,
+        attention_mask=torch.ones_like(inputs),
+        use_cache=False,
+        return_dict=True,
+    )
+
+
+def _sample_budget(model, layers, max_rows, limit):
+    _, targets = _resolve_targets(model, layers)
+    prefix = model.base_model_prefix + "."
+    total = 0
+    for binding, _ in targets:
+        if not binding.name.startswith(prefix):
+            raise ValueError(f"Calibration requires backbone layers under {prefix!r}")
+        options = layers[binding.name]
+        keep, _ = _packing_options(binding, options)
+        peaks = bool(keep) and options.residual_selection == "activation-peak"
+        total += 4 * binding.inputs * (max_rows + int(peaks))
+    if total > limit:
+        raise ValueError(
+            f"Calibration samples require {total} bytes, above the {limit}-byte limit"
+        )
+    return total
+
+
+@torch.no_grad()
+def pack_stock_checkpoint(
+    source,
+    documents,
+    destination,
+    *,
+    layers,
+    context_size,
+    max_windows=32,
+    max_rows=128,
+    seed=0,
+    batch_rows=256,
+    max_template_bytes=_TEMPLATE_LIMIT,
+    max_tensor_bytes=_DEFAULT_TENSOR_LIMIT,
+    max_sample_bytes=_DEFAULT_SAMPLE_BYTES,
+    max_shard_bytes=None,
+    max_line_bytes=_DEFAULT_LINE_BYTES,
+    max_document_tokens=_DEFAULT_DOCUMENT_TOKENS,
+):
+    """Calibrate named backbone projections and publish a new file or shard directory.
+
+    The local model is owned by this call. Input documents contain token IDs,
+    optional scoring masks do not exclude activation rows from calibration.
+    """
+    from .stock_import import load_stock_model
+
+    if not isinstance(layers, Mapping) or not layers:
+        raise ValueError("Select at least one named backbone layer")
+    layers = dict(layers)
+    context_size = _positive_integer(context_size, "Calibration context size")
+    max_rows, max_windows, seed, batch_rows, _ = _calibration_settings(
+        max_rows, max_windows, seed, batch_rows, _backbone
+    )
+    sample_limit = _positive_integer(max_sample_bytes, "Calibration sample byte limit")
+    if max_shard_bytes is not None:
+        max_shard_bytes = _positive_integer(max_shard_bytes, "Shard byte limit")
+    destination = Path(destination)
+    if destination.exists() or destination.is_symlink():
+        raise FileExistsError(f"Checkpoint destination already exists: {destination}")
+    if not destination.parent.is_dir():
+        raise ValueError("Checkpoint destination needs an existing parent directory")
+    model = load_stock_model(
+        source, max_template_bytes=max_template_bytes, max_tensor_bytes=max_tensor_bytes
+    )
+    geometry = _configuration(model.config, 4)
+    if context_size > geometry.context:
+        raise ValueError(
+            f"Calibration context exceeds the model limit of {geometry.context}"
+        )
+    sample_bytes = _sample_budget(model, layers, max_rows, sample_limit)
+    counts = {"documents": 0, "tokens": 0}
+    with closing(
+        iter_stock_token_documents(
+            documents,
+            max_line_bytes=max_line_bytes,
+            max_document_tokens=max_document_tokens,
+            vocabulary_size=geometry.vocabulary,
+        )
+    ) as corpus:
+        result = calibrate_model(
+            model,
+            layers,
+            _inputs(corpus, context_size, counts),
+            max_rows=max_rows,
+            max_batches=max_windows,
+            seed=seed,
+            batch_rows=batch_rows,
+            forward=_backbone,
+        )
+
+    dense_bytes = _registered_payload(model)["logical_tensor_bytes"]
+    plan_projection_bindings(model, result.projections).apply()
+    summaries = {}
+    for name, report in result.layers.items():
+        record = asdict(report)
+        if any(
+            isinstance(value, float) and not isfinite(value)
+            for value in record.values()
+        ):
+            raise ValueError(f"Non-finite calibration metric for {name!r}")
+        record["shape"] = asdict(result.projections[name].shape)
+        summaries[name] = record
+    packed_bytes = _registered_payload(model)["logical_tensor_bytes"]
+    if max_shard_bytes is None:
+        save_model_checkpoint(
+            destination, model, max_tensor_bytes=max_tensor_bytes, overwrite=False
+        )
+    else:
+        save_sharded_model_checkpoint(
+            destination,
+            model,
+            max_tensor_bytes=max_tensor_bytes,
+            max_shard_bytes=max_shard_bytes,
+        )
+    return {
+        "model_type": model.config.model_type,
+        "storage": {
+            "format": "single" if max_shard_bytes is None else "sharded",
+            "dense_tensor_bytes": dense_bytes,
+            "packed_tensor_bytes": packed_bytes,
+            "sample_capacity_bytes": sample_bytes,
+        },
+        "calibration": {
+            **counts,
+            "windows": result.batches,
+            "seed": result.seed,
+            "context_size": context_size,
+        },
+        "layers": summaries,
+    }
