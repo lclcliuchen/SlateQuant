@@ -1,0 +1,368 @@
+import argparse
+import io
+import json
+import sys
+from copy import deepcopy
+from math import exp, fsum, log
+from types import ModuleType
+
+import pytest
+import torch
+from torch import nn
+
+from quik import (
+    PackedProjection,
+    plan_projection_bindings,
+    save_model_checkpoint,
+    save_sharded_model_checkpoint,
+    stock_evaluation,
+)
+from quik.causal import CausalDocument, compare_causal_lm
+from quik.stock_evaluation import (
+    add_stock_evaluation_command,
+    iter_stock_token_documents,
+    score_stock_checkpoint,
+)
+
+_CONTEXT = 5
+_STRIDE = 2
+_DOCUMENTS = [
+    ([2, 11, 4, 18, 7, 13, 20, 25], [True, True, False, True, True, False, True, True]),
+    ([8, 17, 3], [True, True, False]),
+]
+
+
+def _fixture(family, **overrides):
+    stock = pytest.importorskip("transformers")
+    common = dict(vocab_size=37, pad_token_id=0, tie_word_embeddings=True)
+    torch.manual_seed(27729)
+    if family == "gpt2":
+        config = stock.GPT2Config(
+            n_embd=16, n_layer=1, n_head=2, n_positions=24, **common, **overrides
+        )
+        return stock.GPT2LMHeadModel(config).eval(), "transformer.h.0.attn.c_attn"
+    settings = {
+        "hidden_size": 16,
+        "intermediate_size": 32,
+        "num_hidden_layers": 1,
+        "num_attention_heads": 2,
+        "num_key_value_heads": 1,
+        "head_dim": 8,
+        "max_position_embeddings": 24,
+        "sliding_window": 4,
+        **common,
+        **overrides,
+    }
+    config = stock.MistralConfig(**settings)
+    return stock.MistralForCausalLM(config).eval(), "model.layers.0.self_attn.o_proj"
+
+
+def _files(tmp_path, family="gpt2", storage="file"):
+    dense, layer = _fixture(family)
+    packed = deepcopy(dense)
+    projection = PackedProjection.from_linear(
+        packed.get_submodule(layer),
+        bits=4,
+        group_size=8,
+        activation_mode="affine",
+        activation_bits=4,
+        residual_columns=(1, 7),
+    )
+    plan_projection_bindings(packed, {layer: projection}).apply()
+    archive, config, documents = [
+        tmp_path / name for name in ("model.qmc", "config.json", "corpus.jsonl")
+    ]
+    if storage == "shards":
+        save_sharded_model_checkpoint(archive, packed, max_shard_bytes=509)
+    else:
+        save_model_checkpoint(archive, packed)
+    packed.config.to_json_file(config)
+    documents.write_text(
+        "\n".join(
+            json.dumps({"tokens": tokens, "score_mask": mask})
+            for tokens, mask in _DOCUMENTS
+        )
+        + "\n"
+    )
+    return dense, packed, (archive, config, documents)
+
+
+def _stock_loader(monkeypatch, model, path):
+    calls = []
+    replacement = ModuleType("quik.stock_import")
+
+    def load(directory, *, max_template_bytes, max_tensor_bytes):
+        calls.append((directory, max_template_bytes, max_tensor_bytes))
+        assert directory == path
+        return model
+
+    replacement.load_stock_model = load
+    monkeypatch.setitem(sys.modules, "quik.stock_import", replacement)
+    return calls
+
+
+@torch.no_grad()
+def _prefix_reference(model):
+    losses, predictions, labels = [], [], []
+    for tokens, mask in _DOCUMENTS:
+        for target in range(1, len(tokens)):
+            if not mask[target]:
+                continue
+            window = 0 if target < _CONTEXT else 1 + (target - _CONTEXT) // _STRIDE
+            batch = torch.tensor([tokens[window * _STRIDE : target]])
+            row = (
+                model(
+                    input_ids=batch,
+                    attention_mask=torch.ones_like(batch),
+                    use_cache=False,
+                    return_dict=True,
+                )
+                .logits[0, -1]
+                .double()
+                .tolist()
+            )
+            peak = max(row)
+            losses.append(
+                peak
+                + log(fsum(exp(value - peak) for value in row))
+                - row[tokens[target]]
+            )
+            predictions.append(row.index(peak))
+            labels.append(tokens[target])
+    return losses, predictions, labels
+
+
+def _assert_metrics(report, reference):
+    losses, predictions, labels = reference
+    assert report["scored_tokens"] == len(labels) == 6
+    assert report["negative_log_likelihood"] == pytest.approx(fsum(losses), abs=1e-6)
+    assert report["perplexity"] == pytest.approx(
+        exp(fsum(losses) / len(labels)), rel=1e-7
+    )
+    assert report["top1_correct"] == sum(
+        got == token for got, token in zip(predictions, labels, strict=True)
+    )
+
+
+@pytest.mark.parametrize("family,storage", [("gpt2", "file"), ("mistral", "shards")])
+def test_saved_checkpoint_matches_independent_prefix_oracle(
+    tmp_path, monkeypatch, family, storage
+):
+    dense, packed, paths = _files(tmp_path, family, storage)
+    reference_dir = tmp_path / "reference"
+    calls = _stock_loader(monkeypatch, dense, reference_dir)
+    kwargs = dict(
+        workload="held-out",
+        context_size=_CONTEXT,
+        stride=_STRIDE,
+        max_shard_bytes=509,
+        max_template_bytes=1_000_000,
+        max_tensor_bytes=1_000_000,
+    )
+    standalone = score_stock_checkpoint(*paths, **kwargs)
+    paired = score_stock_checkpoint(*paths, reference=reference_dir, **kwargs)
+    assert calls == [(reference_dir, 1_000_000, 1_000_000)]
+    assert standalone["model_type"] == paired["model_type"] == family
+    assert "dense" not in standalone and "comparison" not in standalone
+    assert "dense_model" not in standalone["storage"]
+    assert standalone["storage"]["packed_model"] == paired["storage"]["packed_model"]
+    assert standalone["packed"] == paired["packed"]
+    counters = {
+        "documents": 2,
+        "windows": 4,
+        "input_tokens": 11,
+        "scored_tokens": 6,
+        "model_input_tokens_per_variant": 17,
+        "reused_context_tokens_per_variant": 6,
+        "peak_window_tokens": 5,
+    }
+    assert {key: paired[key] for key in counters} == counters
+    expected_dense, expected_packed = (
+        _prefix_reference(dense),
+        _prefix_reference(packed),
+    )
+    _assert_metrics(paired["dense"], expected_dense)
+    _assert_metrics(paired["packed"], expected_packed)
+    difference = [
+        packed_loss - dense_loss
+        for packed_loss, dense_loss in zip(
+            expected_packed[0], expected_dense[0], strict=True
+        )
+    ]
+    assert paired["comparison"]["mean_nll_delta"] == pytest.approx(
+        fsum(difference) / 6, abs=1e-7
+    )
+    assert paired["comparison"]["mean_abs_target_nll_delta"] == pytest.approx(
+        fsum(map(abs, difference)) / 6,
+        abs=1e-7,
+    )
+    assert paired["comparison"]["top1_agreement_count"] == sum(
+        a == b for a, b in zip(expected_dense[1], expected_packed[1], strict=True)
+    )
+    json.dumps(paired, allow_nan=False)
+
+
+@pytest.mark.parametrize(
+    "family,changes,field",
+    [
+        ("mistral", {"sliding_window": 3}, "sliding_window"),
+        ("mistral", {"rope_theta": 30_000.0}, "rope_theta"),
+        ("gpt2", {"scale_attn_weights": False}, "scale_attn_weights"),
+        ("gpt2", {"attn_implementation": "eager"}, "attention_implementation"),
+    ],
+)
+def test_reference_preflights_inference_configuration_before_corpus(
+    tmp_path, monkeypatch, family, changes, field
+):
+    _, _, paths = _files(tmp_path, family)
+    reference, _ = _fixture(family, **changes)
+    directory = tmp_path / "dense"
+    _stock_loader(monkeypatch, reference, directory)
+
+    def unexpected_corpus(*args, **kwargs):
+        raise AssertionError("Read corpus with an incompatible reference")
+
+    monkeypatch.setattr(
+        stock_evaluation, "iter_stock_token_documents", unexpected_corpus
+    )
+    with pytest.raises(ValueError, match=f"inference configurations differ.*{field}"):
+        score_stock_checkpoint(
+            *paths, workload="mismatch", context_size=5, reference=directory
+        )
+
+
+@pytest.mark.parametrize(
+    "record,limit,error",
+    [
+        (b'{"tokens":[1,2],"tokens":[1,2]}', 10, "duplicate"),
+        (b'{"tokens":[1,2],"score_mask":[true,1]}', 10, "Boolean"),
+        (b"[true,2]", 10, "nonnegative int64"),
+        (b"[1,2,9223372036854775808]", 10, "nonnegative int64"),
+        (b"[1,2,3]", 2, "token limit"),
+        (b'{"tokens":[1,2],"score_mask":null}', 10, "JSON array"),
+    ],
+)
+def test_invalid_records_report_physical_line(tmp_path, record, limit, error):
+    tokens = tmp_path / "tokens.jsonl"
+    tokens.write_bytes(b"\n" + record + b"\n")
+    with pytest.raises(ValueError, match=f"JSONL line 2.*{error}"):
+        list(iter_stock_token_documents(tokens, max_document_tokens=limit))
+    with pytest.raises(ValueError, match="JSONL line 2 exceeds its byte limit"):
+        list(iter_stock_token_documents(tokens, max_line_bytes=2))
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        [37],
+        {"tokens": [2, 37], "score_mask": [False, False]},
+        [1, 2, 3, 4, 5, 37],
+    ],
+)
+def test_vocabulary_validation_covers_unscored_tokens_and_unconsumed_windows(
+    tmp_path, record
+):
+    _, _, (archive, config, tokens) = _files(tmp_path)
+    tokens.write_text(json.dumps(record) + "\n[1,2]\n")
+    with pytest.raises(
+        ValueError, match="JSONL line 1.*outside the model vocabulary of 37"
+    ):
+        score_stock_checkpoint(
+            archive,
+            config,
+            tokens,
+            workload="masked",
+            context_size=5,
+            max_windows=1,
+        )
+
+
+def test_window_limit_never_requests_second_jsonl_record(tmp_path, monkeypatch):
+    _, _, paths = _files(tmp_path)
+
+    class Counted(io.BytesIO):
+        def __init__(self):
+            super().__init__(b"[1,2,3,4,5,6]\ninvalid JSON\n")
+            self.reads = 0
+
+        def readline(self, limit):
+            self.reads += 1
+            assert self.reads == 1 and limit == 65
+            return super().readline(limit)
+
+    stream = Counted()
+    monkeypatch.setattr(
+        stock_evaluation, "open", lambda path, mode: stream, raising=False
+    )
+    report = score_stock_checkpoint(
+        *paths,
+        workload="bounded",
+        context_size=5,
+        stride=2,
+        max_windows=1,
+        max_line_bytes=64,
+    )
+    assert stream.closed and stream.reads == 1
+    assert report["documents"] == report["windows"] == 1
+    assert report["input_tokens"] == 5 and report["scored_tokens"] == 4
+
+
+def test_cli_handler_reports_stock_checkpoint_without_reference(tmp_path, capsys):
+    _, _, paths = _files(tmp_path)
+    parser = argparse.ArgumentParser()
+    add_stock_evaluation_command(parser.add_subparsers(required=True))
+    args = parser.parse_args(
+        [
+            "score-stock",
+            *map(str, paths),
+            "--workload",
+            "cli",
+            "--context-size",
+            "5",
+            "--stride",
+            "2",
+            "--max-windows",
+            "1",
+        ]
+    )
+    args.handler(args)
+    report = json.loads(capsys.readouterr().out)
+    assert report["windows"] == 1 and report["packed"]["scored_tokens"] == 3
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_loaded_pair_isolates_windows_and_restores_both_model_modes(fails):
+    dense, packed = nn.Sequential(nn.Identity()), nn.Sequential(nn.Identity())
+    dense[0].eval()
+    packed.eval()
+    packed[0].train()
+    states = [
+        [module.training for module in model.modules()] for model in (dense, packed)
+    ]
+    calls = []
+
+    def forward(model, window):
+        assert window.input_ids.tolist() == [1, 2, 3]
+        assert not any(module.training for module in model.modules())
+        calls.append(model)
+        window.input_ids.fill_(0)
+        vocab = 4 if not (fails and model is packed) else 5
+        return torch.zeros((1, 3, vocab), dtype=torch.float32)
+
+    arguments = (
+        dense,
+        packed,
+        [CausalDocument([1, 2, 3], [True, True, True])],
+    )
+    options = dict(workload="states", context_size=3, forward=forward)
+    if fails:
+        with pytest.raises(ValueError, match="same vocabulary"):
+            compare_causal_lm(*arguments, **options)
+    else:
+        report = compare_causal_lm(*arguments, **options)
+        assert report["comparison"]["top1_agreement_count"] == 2
+        assert report["comparison"]["mean_nll_delta"] == 0
+    assert calls == [dense, packed]
+    assert [
+        [module.training for module in model.modules()] for model in (dense, packed)
+    ] == states

@@ -1,6 +1,7 @@
 """Streaming next-token evaluation for local causal language models."""
 
 from collections.abc import Iterable, Mapping
+from contextlib import ExitStack
 from copy import deepcopy
 from dataclasses import dataclass
 from itertools import chain, islice, zip_longest
@@ -303,6 +304,7 @@ def _evaluate(
     max_windows,
     forward,
     output,
+    packed_model=None,
 ):
     if not isinstance(workload, str) or not workload.strip():
         raise ValueError("Workload must be a nonempty name")
@@ -325,14 +327,17 @@ def _evaluate(
 
     unique_tokens = window_count = scored_windows = scored_tokens = 0
     model_input_tokens = reused_context = peak = 0
-    comparison = _CausalComparison(projections is not None)
-    with _evaluation_mode(model):
+    comparison = _CausalComparison(projections is not None or packed_model is not None)
+    with ExitStack() as evaluation:
+        evaluation.enter_context(_evaluation_mode(model))
         storage = {"dense_model": _registered_payload(model)}
-        packed = None
+        packed = packed_model
         if projections is not None:
             packed, layers = _bound_copy(model, projections)
-            storage["packed_model"] = _registered_payload(packed)
             storage["replaced_layers"] = layers
+        if packed is not None:
+            evaluation.enter_context(_evaluation_mode(packed))
+            storage["packed_model"] = _registered_payload(packed)
         for window_count, window in enumerate(islice(windows(), max_windows), 1):
             length = len(window.input_ids)
             unique_tokens += length - window.prefix_tokens
@@ -443,4 +448,38 @@ def evaluate_calibrated_causal_lm(
         max_windows=max_windows,
         forward=forward,
         output=output,
+    )
+
+
+@torch.no_grad()
+def compare_causal_lm(
+    dense,
+    packed,
+    documents,
+    *,
+    workload,
+    context_size,
+    stride=None,
+    max_windows=None,
+    forward=None,
+    output=None,
+):
+    """Compare two loaded CPU models on the same stream of causal windows.
+
+    Each model receives its own copy of the window. Training flags are
+    restored after evaluation, including when either forward fails.
+    """
+    if not isinstance(packed, torch.nn.Module):
+        raise TypeError("Expected a packed torch.nn.Module")
+    return _evaluate(
+        dense,
+        None,
+        documents,
+        workload=workload,
+        context_size=context_size,
+        stride=stride,
+        max_windows=max_windows,
+        forward=forward,
+        output=output,
+        packed_model=packed,
     )
