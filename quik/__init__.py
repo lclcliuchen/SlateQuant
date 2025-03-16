@@ -56,6 +56,7 @@ from .smoothing import (
     save_smoothed_projection,
     smoothing_factors,
 )
+from .stock_blocks import StockBlockPlan
 from .stock_calibration import pack_stock_checkpoint
 from .stock_evaluation import iter_stock_token_documents, score_stock_checkpoint
 from .stock_import import load_stock_model
@@ -84,6 +85,7 @@ __all__ = [
     "SmoothedProjection",
     "SmoothingCalibrationResult",
     "SmoothingTrial",
+    "StockBlockPlan",
     "calibrate_model",
     "calibrate_model_progressively",
     "calibrate_projection",

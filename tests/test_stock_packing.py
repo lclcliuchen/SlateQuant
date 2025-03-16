@@ -10,6 +10,7 @@ import torch
 from quik import (
     LayerCalibrationOptions,
     PackedProjection,
+    StockBlockPlan,
     load_model_checkpoint,
     pack_stock_checkpoint,
     save_model_checkpoint,
@@ -29,7 +30,7 @@ _FAMILIES = {
 }
 
 
-def _dense(family):
+def _dense(family, *, depth=1):
     tr = pytest.importorskip("transformers")
     pytest.importorskip("safetensors.torch")
     common = dict(
@@ -42,11 +43,11 @@ def _dense(family):
     torch.manual_seed(1294)
     if family == "gpt2":
         return tr.GPT2LMHeadModel(
-            tr.GPT2Config(n_embd=16, n_layer=1, n_head=2, n_positions=24, **common)
+            tr.GPT2Config(n_embd=16, n_layer=depth, n_head=2, n_positions=24, **common)
         ).eval()
     common.update(
         hidden_size=16,
-        num_hidden_layers=1,
+        num_hidden_layers=depth,
         num_attention_heads=2,
         max_position_embeddings=24,
     )
@@ -62,8 +63,8 @@ def _dense(family):
     return tr.MistralForCausalLM(tr.MistralConfig(sliding_window=8, **common)).eval()
 
 
-def _source(root, family, *, split=False):
-    model = _dense(family)
+def _source(root, family, *, split=False, depth=1):
+    model = _dense(family, depth=depth)
     directory, documents = root / "source", root / "fit.jsonl"
     model.save_pretrained(
         directory, safe_serialization=True, max_shard_size=2048 if split else "1GB"
@@ -254,3 +255,119 @@ def test_file_publication_loses_a_creation_race_without_overwriting(
         save_model_checkpoint(out, packed, overwrite=False)
     assert out.read_bytes() == b"concurrent winner"
     assert not list(tmp_path.glob(".quik-*"))
+
+
+@pytest.mark.parametrize(
+    "family,count,down",
+    [
+        ("gpt2", 4, "mlp.c_proj"),
+        ("llama", 7, "mlp.down_proj"),
+        ("mistral", 7, "mlp.down_proj"),
+        ("opt", 6, "fc2"),
+        ("falcon", 4, "mlp.dense_4h_to_h"),
+    ],
+)
+def test_select_complete_blocks_with_wide_down_projections(
+    tmp_path, capsys, family, count, down
+):
+    original, directory, docs = _source(tmp_path, family, depth=2)
+    output = tmp_path / "packed"
+    main(
+        [
+            "pack-stock",
+            str(directory),
+            str(docs),
+            str(output),
+            "--all-blocks",
+            "--int8-down",
+            "--context-size",
+            "6",
+            "--group-size",
+            "8",
+            "--activation-bits",
+            "4",
+        ]
+    )
+    report = json.loads(capsys.readouterr().out)
+    assert len(report["layers"]) == count * 2
+    restored = load_model_checkpoint(output, original)
+    selected = {
+        name: layer
+        for name, layer in restored.named_modules()
+        if isinstance(layer, PackedProjection)
+    }
+    assert selected.keys() == report["layers"].keys()
+    assert sum(name.endswith("." + down) for name in selected) == 2
+    for name, layer in selected.items():
+        expected = 8 if name.endswith("." + down) else 4
+        assert layer.shape.bits == layer.shape.activation_bits == expected
+    assert (
+        restored.get_input_embeddings().weight
+        is restored.get_output_embeddings().weight
+    )
+    with torch.no_grad():
+        logits = restored(torch.tensor([[1, 2, 3]]), use_cache=False).logits
+    assert logits.shape == (1, 3, 37)
+    assert torch.isfinite(logits).all()
+
+
+def test_block_subset_maintains_model_order_and_skips_unselected_layers(
+    tmp_path, capsys
+):
+    original, source, docs = _source(tmp_path, "llama", depth=3)
+    output = tmp_path / "subset"
+    main(
+        [
+            "pack-stock",
+            str(source),
+            str(docs),
+            str(output),
+            "--block",
+            "2",
+            "--block",
+            "0",
+            "--context-size",
+            "6",
+        ]
+    )
+    names = list(json.loads(capsys.readouterr().out)["layers"])
+    assert [int(name.split(".")[2]) for name in names] == [0] * 7 + [2] * 7
+    restored = load_model_checkpoint(output, original)
+    for name, value in original.model.layers[1].state_dict().items():
+        assert torch.equal(value, restored.model.layers[1].state_dict()[name])
+
+
+@pytest.mark.parametrize(
+    "selection",
+    [
+        ["--all-blocks", "--block", "0"],
+        ["--layer", "transformer.h.0.attn.c_attn", "--int8-down"],
+        ["--block", "0", "--block", "0"],
+        ["--block", "1"],
+        ["--block", "-1"],
+    ],
+)
+def test_invalid_block_selection_cannot_publish(tmp_path, selection, capsys):
+    _, source, docs = _source(tmp_path, "gpt2")
+    output = tmp_path / "absent"
+    with pytest.raises(SystemExit) as error:
+        main(
+            [
+                "pack-stock",
+                str(source),
+                str(docs),
+                str(output),
+                "--context-size",
+                "4",
+                *selection,
+            ]
+        )
+    assert error.value.code == 2
+    assert capsys.readouterr().out == ""
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("blocks", [(), (True,), (0.0,), (0, 0), (-1,), "01"])
+def test_invalid_block_selection_rejected_by_python_api(blocks):
+    with pytest.raises(ValueError):
+        StockBlockPlan(blocks=blocks)

@@ -22,6 +22,7 @@ from .model_calibration import (
     _positive_integer,
     calibrate_model,
 )
+from .stock_blocks import StockBlockPlan
 from .stock_evaluation import (
     _DEFAULT_DOCUMENT_TOKENS,
     _DEFAULT_LINE_BYTES,
@@ -95,14 +96,16 @@ def pack_stock_checkpoint(
 ):
     """Calibrate named backbone projections and publish a new file or shard directory.
 
-    The local model is owned by this call. Input documents contain token IDs,
+    Pass a mapping of layer paths to options or a StockBlockPlan. The local
+    model is owned by this call. Input documents contain token IDs,
     optional scoring masks do not exclude activation rows from calibration.
     """
     from .stock_import import load_stock_model
 
-    if not isinstance(layers, Mapping) or not layers:
-        raise ValueError("Select at least one named backbone layer")
-    layers = dict(layers)
+    if not isinstance(layers, StockBlockPlan):
+        if not isinstance(layers, Mapping) or not layers:
+            raise ValueError("Select at least one named backbone layer")
+        layers = dict(layers)
     context_size = _positive_integer(context_size, "Calibration context size")
     max_rows, max_windows, seed, batch_rows, _ = _calibration_settings(
         max_rows, max_windows, seed, batch_rows, _backbone
@@ -123,6 +126,12 @@ def pack_stock_checkpoint(
         raise ValueError(
             f"Calibration context exceeds the model limit of {geometry.context}"
         )
+    if isinstance(layers, StockBlockPlan):
+        layers = {
+            name: options
+            for group in layers.groups(model.config)
+            for name, options in group.items()
+        }
     sample_bytes = _sample_budget(model, layers, max_rows, sample_limit)
     counts = {"documents": 0, "tokens": 0}
     with closing(

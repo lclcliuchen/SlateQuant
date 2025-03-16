@@ -18,6 +18,7 @@ from .checkpoint import _DEFAULT_TENSOR_LIMIT, shard_model_checkpoint
 from .evaluation import evaluate_projection
 from .model_calibration import LayerCalibrationOptions
 from .projection import PackedProjection, rank_residual_columns, run_projections
+from .stock_blocks import StockBlockPlan
 from .stock_calibration import _DEFAULT_SAMPLE_BYTES, pack_stock_checkpoint
 from .stock_evaluation import (
     _DEFAULT_DOCUMENT_TOKENS,
@@ -300,8 +301,10 @@ def _add_packing_options(pack):
 
 
 def _pack_stock(args):
-    if len(set(args.layers)) != len(args.layers):
+    if args.layers and len(set(args.layers)) != len(args.layers):
         raise ValueError("Each --layer path must be distinct")
+    if args.layers and args.int8_down:
+        raise ValueError("--int8-down requires --block or --all-blocks")
     if args.weight_method == "clip" and (
         args.gptq_block_size is not None or args.gptq_damping is not None
     ):
@@ -328,7 +331,15 @@ def _pack_stock(args):
         args.source,
         args.documents,
         args.destination,
-        layers=dict.fromkeys(args.layers, options),
+        layers=(
+            dict.fromkeys(args.layers, options)
+            if args.layers
+            else StockBlockPlan(
+                options,
+                blocks=None if args.all_blocks else tuple(args.block),
+                int8_down=args.int8_down,
+            )
+        ),
         context_size=args.context_size,
         max_windows=args.max_windows,
         max_rows=args.max_rows,
@@ -359,12 +370,28 @@ def _add_stock_packing(commands):
         type=Path,
         help="New file, or new directory with --max-shard-bytes.",
     )
-    parser.add_argument(
+    selection = parser.add_mutually_exclusive_group(required=True)
+    selection.add_argument(
         "--layer",
-        required=True,
         dest="layers",
         action="append",
         help="Named backbone projection. Repeat to pack more layers.",
+    )
+    selection.add_argument(
+        "--block",
+        type=int,
+        action="append",
+        help="Zero-based decoder block index. Repeat to pack more blocks.",
+    )
+    selection.add_argument(
+        "--all-blocks",
+        action="store_true",
+        help="Pack the attention and MLP projections in every decoder block.",
+    )
+    parser.add_argument(
+        "--int8-down",
+        action="store_true",
+        help="Set each selected block's MLP output to 8-bit weights and activations.",
     )
     parser.add_argument(
         "--context-size",
