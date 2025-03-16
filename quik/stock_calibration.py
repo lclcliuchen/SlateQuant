@@ -49,12 +49,15 @@ def _inputs(documents, context_size, counts):
 
 def _backbone(model, inputs):
     # Calibration needs the activations, never a vocabulary-sized logits matrix.
-    return model.base_model(
+    hidden = model.base_model(
         input_ids=inputs,
         attention_mask=torch.ones_like(inputs),
         use_cache=False,
         return_dict=True,
-    )
+    ).last_hidden_state
+    if not torch.isfinite(hidden).all():
+        raise ValueError("Non-finite decoder output during calibration")
+    return hidden
 
 
 def _sample_budget(model, layers, max_rows, limit):

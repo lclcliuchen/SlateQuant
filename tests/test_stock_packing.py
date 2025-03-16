@@ -371,3 +371,24 @@ def test_invalid_block_selection_cannot_publish(tmp_path, selection, capsys):
 def test_invalid_block_selection_rejected_by_python_api(blocks):
     with pytest.raises(ValueError):
         StockBlockPlan(blocks=blocks)
+
+
+def test_overflow_after_last_target_prevents_publication(tmp_path):
+    model = _dense("gpt2")
+    # Every parameter is finite, but final normalization overflows downstream
+    # of every sampled projection.
+    with torch.no_grad():
+        maximum = torch.finfo(torch.float32).max
+        model.transformer.ln_f.weight.fill_(maximum)
+        model.transformer.ln_f.bias.fill_(maximum)
+    source = tmp_path / "dense"
+    model.save_pretrained(source, safe_serialization=True)
+    docs = tmp_path / "tokens.jsonl"
+    docs.write_text("[3, 1, 4]\n")
+    output = tmp_path / "rejected"
+    with pytest.raises(RuntimeError, match="batch 1") as error:
+        pack_stock_checkpoint(
+            source, docs, output, layers=StockBlockPlan(), context_size=4
+        )
+    assert "Non-finite decoder output" in str(error.value.__cause__)
+    assert not output.exists()
