@@ -11,6 +11,7 @@ from quik import (
     LayerCalibrationOptions,
     PackedProjection,
     StockBlockPlan,
+    calibrate_model_progressively,
     load_model_checkpoint,
     pack_stock_checkpoint,
     save_model_checkpoint,
@@ -392,3 +393,96 @@ def test_overflow_after_last_target_prevents_publication(tmp_path):
         )
     assert "Non-finite decoder output" in str(error.value.__cause__)
     assert not output.exists()
+
+
+def test_progressive_block_replay_agrees_with_ordered_model_api(tmp_path):
+    dense, source, docs = _source(tmp_path, "llama", depth=3)
+    destination = tmp_path / "progressive"
+    policy = StockBlockPlan(
+        LayerCalibrationOptions(group_size=8, activation_bits=4),
+        blocks=(2, 0),
+        int8_down=True,
+    )
+    documents = [[3, 1, 4, 1, 5, 9], [2, 6, 5]]
+    summary = pack_stock_checkpoint(
+        source,
+        docs,
+        destination,
+        layers=policy,
+        progressive=True,
+        max_windows=2,
+        context_size=6,
+        max_rows=7,
+        seed=4,
+    )
+    assert summary["calibration"]["documents"] == 2
+    assert summary["calibration"]["tokens"] == 9
+    assert summary["storage"]["replay_capacity_bytes"] == 2 * 6 * 8
+    assert summary["storage"]["sample_capacity_bytes"] == 2 * (6 * 16 + 32) * 7 * 4
+    initial, final = summary["stages"]
+    assert initial["packed_prefix_groups"] == 0
+    assert final["packed_prefix_groups"] == 1
+    assert all(d["mean_squared_error"] == 0 for d in initial["drift"].values())
+    later = final["drift"]["model.layers.2.self_attn.q_proj"]
+    assert later["mean_squared_error"] > 0
+    assert later["paired_rows"] == 7
+    blocks = policy.groups(dense.config)
+    direct = calibrate_model_progressively(
+        dense,
+        {k: v for group in blocks for k, v in group.items()},
+        [tuple(group) for group in blocks],
+        [torch.tensor([tokens]) for tokens in documents],
+        max_batches=2,
+        max_rows=7,
+        seed=4,
+        forward=lambda model, x: model(x, use_cache=False).logits,
+    )
+    restored = load_model_checkpoint(destination, dense)
+    with torch.no_grad():
+        heldout = torch.tensor([[1, 5, 7, 18, 21]])
+        packed = restored(heldout, use_cache=False).logits
+        reference = direct.model(heldout, use_cache=False).logits
+        assert torch.equal(packed, reference)
+
+
+def test_progressive_budget_charges_one_shared_first_capture_and_token_replay(tmp_path):
+    _, source, docs = _source(tmp_path, "gpt2")
+    # GPT-2 QKV, attention output and MLP input each consume 16 features,
+    # the MLP output consumes 64. The extra row stores the per-column peak.
+    expected = (3 * 16 + 64) * 4 * (5 + 1) + 8 * 3 * 6
+    output = tmp_path / "packed"
+    options = dict(
+        context_size=6,
+        max_windows=3,
+        max_rows=5,
+        progressive=True,
+        layers=StockBlockPlan(
+            LayerCalibrationOptions(keep=1, residual_selection="activation-peak")
+        ),
+    )
+    with pytest.raises(ValueError, match=rf"require {expected} bytes"):
+        pack_stock_checkpoint(
+            source,
+            tmp_path / "unread",
+            output,
+            max_sample_bytes=expected - 1,
+            **options,
+        )
+    assert not output.exists()
+    summary = pack_stock_checkpoint(
+        source, docs, output, max_sample_bytes=expected, **options
+    )
+    assert len(summary["stages"]) == 1
+    assert output.is_file()
+
+
+def test_progressive_rejects_arbitrary_member_order_before_import(tmp_path):
+    with pytest.raises(ValueError, match="StockBlockPlan"):
+        pack_stock_checkpoint(
+            tmp_path / "missing",
+            tmp_path / "missing",
+            tmp_path / "unused",
+            layers={"lm_head": LayerCalibrationOptions()},
+            context_size=8,
+            progressive=True,
+        )

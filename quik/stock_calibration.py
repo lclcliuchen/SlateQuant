@@ -22,6 +22,7 @@ from .model_calibration import (
     _positive_integer,
     calibrate_model,
 )
+from .progressive import calibrate_model_progressively
 from .stock_blocks import StockBlockPlan
 from .stock_evaluation import (
     _DEFAULT_DOCUMENT_TOKENS,
@@ -60,22 +61,32 @@ def _backbone(model, inputs):
     return hidden
 
 
-def _sample_budget(model, layers, max_rows, limit):
+def _sample_budget(model, layers, groups, max_rows, replay_bytes, limit):
     _, targets = _resolve_targets(model, layers)
     prefix = model.base_model_prefix + "."
-    total = 0
+    capacities = {}
     for binding, _ in targets:
         if not binding.name.startswith(prefix):
             raise ValueError(f"Calibration requires backbone layers under {prefix!r}")
         options = layers[binding.name]
         keep, _ = _packing_options(binding, options)
         peaks = bool(keep) and options.residual_selection == "activation-peak"
-        total += 4 * binding.inputs * (max_rows + int(peaks))
+        capacities[binding.name] = 4 * binding.inputs * (max_rows + int(peaks))
+    if groups:
+        # The first stage has no packed prefix. Later stages pair fresh
+        # dense and packed-prefix rows and release both before moving on.
+        samples = max(
+            sum(capacities[name] for name in group) * (2 if index else 1)
+            for index, group in enumerate(groups)
+        )
+    else:
+        samples = sum(capacities.values())
+    total = samples + replay_bytes
     if total > limit:
         raise ValueError(
             f"Calibration samples require {total} bytes, above the {limit}-byte limit"
         )
-    return total
+    return samples
 
 
 @torch.no_grad()
@@ -86,6 +97,7 @@ def pack_stock_checkpoint(
     *,
     layers,
     context_size,
+    progressive=False,
     max_windows=32,
     max_rows=128,
     seed=0,
@@ -102,10 +114,17 @@ def pack_stock_checkpoint(
     Pass a mapping of layer paths to options or a StockBlockPlan. The local
     model is owned by this call. Input documents contain token IDs,
     optional scoring masks do not exclude activation rows from calibration.
+    In progressive mode, each block is calibrated using the packed prefix.
+    The sample budget covers paired activation reservoirs, peak profiles,
+    and retained token batches. Model weights and workspaces are separate.
     """
     from .stock_import import load_stock_model
 
+    if not isinstance(progressive, bool):
+        raise TypeError("progressive must be a boolean")
     if not isinstance(layers, StockBlockPlan):
+        if progressive:
+            raise ValueError("Progressive calibration needs a StockBlockPlan")
         if not isinstance(layers, Mapping) or not layers:
             raise ValueError("Select at least one named backbone layer")
         layers = dict(layers)
@@ -129,14 +148,26 @@ def pack_stock_checkpoint(
         raise ValueError(
             f"Calibration context exceeds the model limit of {geometry.context}"
         )
+    groups = ()
     if isinstance(layers, StockBlockPlan):
-        layers = {
-            name: options
-            for group in layers.groups(model.config)
-            for name, options in group.items()
-        }
-    sample_bytes = _sample_budget(model, layers, max_rows, sample_limit)
+        blocks = layers.groups(model.config)
+        layers = {name: opt for group in blocks for name, opt in group.items()}
+        if progressive:
+            groups = tuple(tuple(group) for group in blocks)
+    replay_bytes = 8 * context_size * max_windows if progressive else 0
+    sample_bytes = _sample_budget(
+        model, layers, groups, max_rows, replay_bytes, sample_limit
+    )
+    dense_bytes = _registered_payload(model)["logical_tensor_bytes"]
     counts = {"documents": 0, "tokens": 0}
+    settings = dict(
+        max_rows=max_rows,
+        max_batches=max_windows,
+        seed=seed,
+        batch_rows=batch_rows,
+        forward=_backbone,
+    )
+    details = {}
     with closing(
         iter_stock_token_documents(
             documents,
@@ -145,19 +176,16 @@ def pack_stock_checkpoint(
             vocabulary_size=geometry.vocabulary,
         )
     ) as corpus:
-        result = calibrate_model(
-            model,
-            layers,
-            _inputs(corpus, context_size, counts),
-            max_rows=max_rows,
-            max_batches=max_windows,
-            seed=seed,
-            batch_rows=batch_rows,
-            forward=_backbone,
-        )
-
-    dense_bytes = _registered_payload(model)["logical_tensor_bytes"]
-    plan_projection_bindings(model, result.projections).apply()
+        batches = _inputs(corpus, context_size, counts)
+        if progressive:
+            result = calibrate_model_progressively(
+                model, layers, groups, batches, **settings
+            )
+            model = result.model
+            details["stages"] = [asdict(stage) for stage in result.stages]
+        else:
+            result = calibrate_model(model, layers, batches, **settings)
+            plan_projection_bindings(model, result.projections).apply()
     summaries = {}
     for name, report in result.layers.items():
         record = asdict(report)
@@ -187,6 +215,7 @@ def pack_stock_checkpoint(
             "dense_tensor_bytes": dense_bytes,
             "packed_tensor_bytes": packed_bytes,
             "sample_capacity_bytes": sample_bytes,
+            "replay_capacity_bytes": replay_bytes,
         },
         "calibration": {
             **counts,
@@ -195,4 +224,5 @@ def pack_stock_checkpoint(
             "context_size": context_size,
         },
         "layers": summaries,
+        **details,
     }
