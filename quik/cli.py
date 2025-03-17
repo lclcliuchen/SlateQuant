@@ -305,6 +305,8 @@ def _pack_stock(args):
         raise ValueError("Each --layer path must be distinct")
     if args.layers and args.int8_down:
         raise ValueError("--int8-down requires --block or --all-blocks")
+    if args.layers and args.progressive:
+        raise ValueError("--progressive requires --block or --all-blocks")
     if args.weight_method == "clip" and (
         args.gptq_block_size is not None or args.gptq_damping is not None
     ):
@@ -341,6 +343,7 @@ def _pack_stock(args):
             )
         ),
         context_size=args.context_size,
+        progressive=args.progressive,
         max_windows=args.max_windows,
         max_rows=args.max_rows,
         seed=args.seed,
@@ -394,6 +397,11 @@ def _add_stock_packing(commands):
         help="Set each selected block's MLP output to 8-bit weights and activations.",
     )
     parser.add_argument(
+        "--progressive",
+        action="store_true",
+        help="Calibrate selected blocks in model order and measure packed-prefix drift.",
+    )
+    parser.add_argument(
         "--context-size",
         required=True,
         type=int,
@@ -406,7 +414,12 @@ def _add_stock_packing(commands):
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--max-template-bytes", type=int, default=_TEMPLATE_LIMIT)
     parser.add_argument("--max-tensor-bytes", type=int, default=_DEFAULT_TENSOR_LIMIT)
-    parser.add_argument("--max-sample-bytes", type=int, default=_DEFAULT_SAMPLE_BYTES)
+    parser.add_argument(
+        "--max-sample-bytes",
+        type=int,
+        default=_DEFAULT_SAMPLE_BYTES,
+        help="Upper bound on retained activation samples, peak profiles and token replay.",
+    )
     parser.add_argument("--max-shard-bytes", type=int)
     parser.add_argument("--max-line-bytes", type=int, default=_DEFAULT_LINE_BYTES)
     parser.add_argument(

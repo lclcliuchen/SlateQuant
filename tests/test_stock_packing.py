@@ -343,6 +343,7 @@ def test_block_subset_maintains_model_order_and_skips_unselected_layers(
     [
         ["--all-blocks", "--block", "0"],
         ["--layer", "transformer.h.0.attn.c_attn", "--int8-down"],
+        ["--layer", "transformer.h.0.attn.c_attn", "--progressive"],
         ["--block", "0", "--block", "0"],
         ["--block", "1"],
         ["--block", "-1"],
@@ -486,3 +487,40 @@ def test_progressive_rejects_arbitrary_member_order_before_import(tmp_path):
             context_size=8,
             progressive=True,
         )
+
+
+def test_progressive_cli_reports_drift_and_consumes_documents_once(tmp_path, capsys):
+    dense, source, docs = _source(tmp_path, "gpt2", depth=2)
+    docs.write_text("[1,3,5,7,9,11,13]\nunreadable suffix\n")
+    output = tmp_path / "shards"
+    main(
+        [
+            "pack-stock",
+            str(source),
+            str(docs),
+            str(output),
+            "--progressive",
+            "--all-blocks",
+            "--context-size",
+            "4",
+            "--max-windows",
+            "2",
+            "--max-shard-bytes",
+            "2048",
+            "--weight-method",
+            "gptq",
+            "--group-size",
+            "8",
+            "--int8-down",
+        ]
+    )
+    report = json.loads(capsys.readouterr().out)
+    assert report["calibration"]["tokens"] == 7
+    assert report["calibration"]["documents"] == 1
+    assert report["storage"]["format"] == "sharded"
+    assert [s["packed_prefix_groups"] for s in report["stages"]] == [0, 1]
+    layer = "transformer.h.1.attn.c_attn"
+    assert report["stages"][1]["drift"][layer]["paired_rows"] == 7
+    assert report["stages"][1]["drift"][layer]["max_absolute_error"] > 0
+    restored = load_model_checkpoint(output, dense)
+    assert isinstance(restored.get_submodule(layer), PackedProjection)
