@@ -1,0 +1,148 @@
+# From a local decoder to a packed checkpoint
+
+This workflow uses CPU PyTorch and local Safetensors. It supports the stock
+GPT-2, Llama, Mistral, OPT and Falcon causal language model classes. Use model
+weights you already have or train a small model with the included example.
+The loader reads local files and selects built-in classes. It does not fetch a
+tokenizer, load a Python module from the model directory, or load pickle files.
+
+## Run the whole pipeline
+
+From the repository root, install the optional dependencies, then keep the
+following run on one CPU thread. Start with a new output directory. The
+training example reads the current README as bytes and writes a small GPT-2
+and three disjoint data regions. The training region supplies random windows
+and a prompt. The two suffix regions supply calibration and held-out scoring.
+
+```sh
+python -m pip install '.[stock]'
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+export HF_HUB_OFFLINE=1
+python examples/train_byte_model.py README.md byte-run --steps 32 --seed 1294
+cd byte-run
+quik pack-stock dense fit.jsonl packed \
+  --all-blocks --progressive --int8-down --context-size 64 \
+  --max-rows 64 --bits 4 --activation-bits 4 --group-size 32 \
+  --weight-method gptq --keep 2 --seed 1294 > fit-report.json
+quik score-stock packed dense/config.json heldout.jsonl \
+  --reference dense --workload byte-suffix --context-size 64 \
+  --stride 32 > evaluation.json
+quik decode packed dense/config.json prompt.json \
+  --max-new-tokens 4 > generation.jsonl
+```
+
+The example uses 32 hidden units, four attention heads and two decoder
+blocks. It trains on 8,192 next-byte targets. The input file must contain
+256 to 1,048,576 bytes. The size of each suffix is the smaller of 512 bytes
+and a quarter of the file. The first token in a document supplies context,
+so a 512-byte held-out region yields 511 next-byte targets. The overlapped
+windows provide context without counting any target twice.
+
+To check the exported files, run the following in `byte-run`.
+
+```python
+import json
+from pathlib import Path
+
+def read(name):
+    return json.loads(Path(name).read_text(encoding="utf-8"))
+
+fit = read("fit-report.json")
+score = read("evaluation.json")
+assert len(fit["layers"]) == 8
+assert len(fit["stages"]) == 2
+assert score["scored_tokens"] == read("training.json")["heldout_bytes"] - 1
+assert score["comparison"]["top1_agreement_count"] <= score["scored_tokens"]
+for variant in ["dense", "packed"]:
+    print(variant, score[variant]["perplexity"], score[variant]["top1_accuracy"])
+print("Mean change in target loss", score["comparison"]["mean_nll_delta"])
+print("Logical bytes", fit["storage"])
+```
+
+The training report includes the SHA-256 of the exact input bytes. Record
+that digest, the seed, dependency versions and the run commands alongside
+any numerical comparison. Editing the source text changes the training data.
+A lower perplexity is better. `mean_nll_delta` is the packed mean loss minus
+the dense mean loss. The byte counts sum registered tensor payloads and
+exclude container metadata, temporary tensors and runtime overhead.
+
+## Use an existing model
+
+Supply a local directory with a `config.json` and either `model.safetensors`
+or a `model.safetensors.index.json` with its listed shards. Keep each shard
+in that directory. The reader validates the tensor names, shape, dtype,
+region boundaries and shared weights against the model definition before
+returning an evaluation-mode CPU model. Narrow floating data may be widened
+to the template dtype. Keep the exact configuration file for decoding.
+
+Provide a UTF-8 JSON Lines file. Each nonempty line is a document. Specify a
+list of token IDs or an object containing `tokens` and an optional Boolean
+`score_mask` with one entry per token. These two records are independent.
+
+```jsonl
+[3, 1, 4, 1, 5, 9]
+{"tokens":[2,6,5,3,5],"score_mask":[false,false,true,true,true]}
+```
+
+Use the same tokenizer and special-token policy for calibration, scoring
+and prompts. A masked token still contributes context. Calibration consumes
+disjoint windows and considers every activation row, even at masked
+positions. Scoring honors the mask on prediction targets. Decoding takes
+one JSON array rather than JSON Lines.
+
+## Select projections
+
+Choose exactly one of the three selection modes.
+
+| Mode | What is fitted |
+| --- | --- |
+| `--layer PATH` | One registered backbone projection. Repeat for distinct paths. |
+| `--block N` | All attention and feed-forward projections in zero-based block `N`. Repeat to select multiple blocks. |
+| `--all-blocks` | Every supported decoder block, in model order. |
+
+Block selection leaves embeddings, the vocabulary head and any input/output
+adapters unchanged. The `--int8-down` option gives the feed-forward output
+both eight-bit weights and eight-bit activations. It applies only to block
+selection. Other projections retain the requested precision.
+
+| Family | Prefix for block 0 | Projections per block | Feed-forward output |
+| --- | --- | ---: | --- |
+| GPT-2 | `transformer.h.0` | 4 | `mlp.c_proj` |
+| Llama, Mistral | `model.layers.0` | 7 | `mlp.down_proj` |
+| OPT | `model.decoder.layers.0` | 6 | `fc2` |
+| Falcon | `transformer.h.0` | 4 | `mlp.dense_4h_to_h` |
+
+Use `--progressive` with block selection to fit later blocks against earlier
+packed blocks. Each stage reports paired activation counts and the mean
+squared and maximum absolute differences between the dense and packed
+prefixes. The first selected block has no packed prefix. Nonzero drift in
+later stages measures the change reaching those inputs. Evaluate the final
+model on held-out data to determine its effect on predictions.
+
+## Plan resources and recover from an error
+
+| Limit | Default | Scope |
+| --- | ---: | --- |
+| `--max-template-bytes` | 4 GiB | Tensor capacity of the constructed CPU model |
+| `--max-tensor-bytes` | 32 GiB | Serialized tensor data, aggregated across shards |
+| `--max-sample-bytes` | 256 MiB | Activation samples, optional peak profiles and retained replay tokens |
+| `--max-rows` | 128 | Sampled activation rows per selected projection |
+| `--max-windows` on `pack-stock` | 32 | Input windows consumed before any progressive replay |
+| `--max-line-bytes` | 16 MiB | Raw JSONL record bytes, including its line ending |
+| `--max-document-tokens` | 1,048,576 | Tokens per consumed record |
+
+One-pass calibration retains a sample for every selected projection.
+Progressive calibration needs one set of samples for the first stage and
+two for each later stage. The capacity check takes the largest stage and
+adds eight bytes per possible replay token. It excludes working model copies,
+prompt parsing, attention intermediates and the fitting workspace. Fit
+fewer blocks or decrease the row and window limits to reduce memory use.
+
+With `--max-shard-bytes N` the output is a new directory of shards. Without it
+the output is a new file. Keep a previous checkpoint intact by choosing a
+fresh destination. A failed load or calibration produces no checkpoint. If
+the operation reports a durability error after a rename, inspect the published
+directory before retrying. Keep the input files unchanged throughout a run.
+
+See the [project guide](../README.md) for projection-level controls, the
+packed representation and CUDA inference.
