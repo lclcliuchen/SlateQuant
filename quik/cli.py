@@ -42,7 +42,19 @@ def _array(path):
     return torch.from_numpy(array.astype(np.float32, copy=False))
 
 
+def _check_output_path(output, *inputs):
+    resolved = output.resolve()
+    for source in inputs:
+        if source is None:
+            continue
+        if resolved == source.resolve() or (
+            output.exists() and source.exists() and output.samefile(source)
+        ):
+            raise ValueError(f"Projection output must differ from input {source}")
+
+
 def _pack(args):
+    _check_output_path(args.bundle, args.weight, args.bias, args.calibration)
     weight = _array(args.weight)
     bias = _array(args.bias) if args.bias is not None else None
     if args.calibration is None and (args.keep or args.keep_fraction):
@@ -120,6 +132,7 @@ def _execution_device(value):
 
 
 def _run(args):
+    _check_output_path(args.output, args.bundle, args.inputs)
     device = _execution_device(args.device)
     options = _inference_options(device, args)
     projection = _load_projection(args.bundle, args.name).to(device)
@@ -163,8 +176,7 @@ def _many_outputs(bundle, names, inputs, device, options):
 
 
 def _run_many(args):
-    if args.output.resolve() in {args.bundle.resolve(), args.inputs.resolve()}:
-        raise ValueError("Projection output must differ from the bundle and inputs")
+    _check_output_path(args.output, args.bundle, args.inputs)
     bundle = load_bundle(args.bundle)
     names = args.names or list(bundle)
     if len(names) != len(set(names)) or any(name not in bundle for name in names):
