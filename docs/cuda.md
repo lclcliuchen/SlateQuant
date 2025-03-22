@@ -32,17 +32,34 @@ output format on either device.
 quik run attention.quik activations.npy query.npy --name query --device cuda --cuda-quantize --cuda-mma
 ```
 
-`--cuda-quantize` fuses reduction, quantization, and packing for symmetric and
-affine A4/A8 activations. It writes packed codes and group metadata directly
+`--cuda-quantize` fuses reduction, quantization, and packing for symmetric,
+affine and minimum-offset A4/A8 activations. It writes packed codes and group metadata directly
 on the active PyTorch CUDA stream. The following projection consumes those
 buffers on the same stream, and `run-many` prepares them once for all selected
 projections. Pass `cuda_quantize=True` to a projection, `prepare_activations`,
 or `run_projections` in Python.
 
-The option retains the prelaunch finite-input check and uses the established
-PyTorch path for min-offset activations. The fused quantizer follows PyTorch
-CUDA's scalar-division rounding, including when calculating the activation
-scale. [PyTorch CUDA division implementation](https://github.com/pytorch/pytorch/blob/v2.9.0/aten/src/ATen/native/cuda/BinaryDivTrueKernel.cu)
+The prelaunch finite-input check applies to all modes. In minimum-offset
+mode, each warp handles one row and group. The reduction excludes retained
+floating features and padded positions. Each group stores its minimum, scale
+and signed offset. The group scale has a lower bound of `1e-6` before the
+conversion to FP16 or BF16. A scalar status read synchronizes with the
+kernel so overflow in the narrower arithmetic raises an error before the
+projection uses the codes.
+
+Scale calculation follows [PyTorch CUDA scalar division](https://github.com/pytorch/pytorch/blob/v2.9.0/aten/src/ATen/native/cuda/BinaryDivTrueKernel.cu)
+and multiplies the FP32 range by the rounded reciprocal of 15 or 255.
+Direct division can produce a different scale at a low-precision rounding
+boundary. Compare results with the same rounding convention and matching
+activation dtype. The default PyTorch path remains available by omitting
+`--cuda-quantize`.
+
+Run the minimum-offset device checks on an NVIDIA host from the repository
+root with the appropriate CUDA extra installed.
+
+```sh
+QUIK_REQUIRE_CUDA=1 python -m pytest -q -m cuda tests/test_cuda.py -k min_offset_native
+```
 
 ## Tile CUDA batches
 
