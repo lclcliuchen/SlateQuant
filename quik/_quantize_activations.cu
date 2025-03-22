@@ -4,6 +4,8 @@ namespace {
 
 constexpr unsigned int kWarpMask = 0xffffffffu;
 constexpr float kMinimumScale = 1.1754943508222875e-38f;
+constexpr float kMinOffsetStep = 1.0e-6f;
+constexpr float kFloatMax = 3.4028234663852886e38f;
 
 struct ActivationGroups {
   const float* rows;
@@ -17,6 +19,13 @@ struct ActivationGroups {
   long long input_stride;
   int width;
   int bits;
+};
+
+struct MinOffsetGroups {
+  ActivationGroups packed;
+  const bool* included;
+  float* minimums;
+  int* invalid;
 };
 
 __device__ __forceinline__ int clamp_code(int value, int lower, int upper) {
@@ -126,6 +135,143 @@ __device__ __forceinline__ void quantize(const ActivationGroups& groups) {
   }
 }
 
+__device__ __forceinline__ float round_fp16(float value) {
+  unsigned short narrowed;
+  float widened;
+  asm("cvt.rn.f16.f32 %0, %1;" : "=h"(narrowed) : "f"(value));
+  asm("cvt.f32.f16 %0, %1;" : "=f"(widened) : "h"(narrowed));
+  return widened;
+}
+
+template <bool bfloat16>
+__device__ __forceinline__ float round_metadata(float value) {
+  if (bfloat16) {
+    // RNE in the FP32 register representation also works before SM80.
+    unsigned int word = __float_as_uint(value);
+    if ((word & 0x7f800000u) == 0x7f800000u) {
+      return value;
+    }
+    word += 0x7fffu + ((word >> 16) & 1u);
+    return __uint_as_float(word & 0xffff0000u);
+  }
+  return round_fp16(value);
+}
+
+__device__ __forceinline__ bool finite(float value) {
+  return value >= -kFloatMax && value <= kFloatMax;
+}
+
+template <bool bfloat16>
+__device__ __forceinline__ int min_offset_code(
+    const float* input, const bool* included, long long stride, int k, int live,
+    float minimum, float scale, int shift, bool& invalid) {
+  if (k >= live || (included && !included[k])) {
+    return -shift;
+  }
+  const float source = round_metadata<bfloat16>(input[k * stride]);
+  const float difference = round_metadata<bfloat16>(source - minimum);
+  const float quotient = round_metadata<bfloat16>(__fdiv_rn(difference, scale));
+  if (!finite(quotient)) {
+    invalid = true;
+    return -shift;
+  }
+  // Bound before converting large intermediate values to int32.
+  const int limit = 2 * shift - 1;
+  const float bounded =
+      quotient < 0.0f
+          ? 0.0f
+          : (quotient > limit ? static_cast<float>(limit) : quotient);
+  return __float2int_rn(bounded) - shift;
+}
+
+template <bool bfloat16>
+__device__ __forceinline__ void quantize_min_offset(
+    const MinOffsetGroups& args) {
+  const ActivationGroups& groups = args.packed;
+  const int lane = threadIdx.x % warpSize;
+  const int warps = blockDim.x / warpSize;
+  const long long start =
+      static_cast<long long>(blockIdx.x) * warps + threadIdx.x / warpSize;
+  const long long stride = static_cast<long long>(gridDim.x) * warps;
+  const int shift = 1 << (groups.bits - 1);
+  const int codes_per_byte = 8 / groups.bits;
+  const int bytes = (groups.width + codes_per_byte - 1) / codes_per_byte;
+  const float reciprocal = groups.bits == 4 ? 1.0f / 15.0f : 1.0f / 255.0f;
+
+  for (long long tile = start; tile < groups.row_count * groups.groups;
+       tile += stride) {
+    const long long row = tile / groups.groups;
+    const long long column = (tile % groups.groups) * groups.width;
+    const long long remaining = groups.inputs - column;
+    const int live = remaining < groups.width ? remaining : groups.width;
+    const float* input =
+        groups.rows + row * groups.row_stride + column * groups.input_stride;
+    const bool* included = args.included ? args.included + column : nullptr;
+    float lower = kFloatMax;
+    float upper = -kFloatMax;
+    bool invalid = false;
+    for (int k = lane; k < live; k += warpSize) {
+      if (included && !included[k]) {
+        continue;
+      }
+      const float value =
+          round_metadata<bfloat16>(input[k * groups.input_stride]);
+      if (!finite(value)) {
+        invalid = true;
+        continue;
+      }
+      lower = value < lower ? value : lower;
+      upper = value > upper ? value : upper;
+    }
+    for (int distance = warpSize / 2; distance != 0; distance /= 2) {
+      const float low = __shfl_down_sync(kWarpMask, lower, distance);
+      const float high = __shfl_down_sync(kWarpMask, upper, distance);
+      lower = low < lower ? low : lower;
+      upper = high > upper ? high : upper;
+    }
+
+    float scale = 0.0f;
+    if (lane == 0) {
+      if (upper < lower) {
+        lower = upper = 0.0f;
+      }
+      // Match the FP32 scalar reciprocal multiply before rounding metadata.
+      const float step = (upper - lower) * reciprocal;
+      scale = round_metadata<bfloat16>(step < kMinOffsetStep ? kMinOffsetStep
+                                                             : step);
+      invalid |= !finite(scale);
+      groups.scales[tile] = scale;
+      groups.zero_points[tile] = -shift;
+      args.minimums[tile] = lower;
+    }
+    const float minimum = __shfl_sync(kWarpMask, lower, 0);
+    scale = __shfl_sync(kWarpMask, scale, 0);
+
+    unsigned char* packed = groups.codes + tile * bytes;
+    for (int i = lane; i < bytes; i += warpSize) {
+      const int k = i * codes_per_byte;
+      const int first =
+          min_offset_code<bfloat16>(input, included, groups.input_stride, k,
+                                    live, minimum, scale, shift, invalid);
+      if (codes_per_byte == 1) {
+        packed[i] = static_cast<unsigned char>(first);
+      } else {
+        const int second =
+            k + 1 < groups.width
+                ? min_offset_code<bfloat16>(input, included,
+                                            groups.input_stride, k + 1, live,
+                                            minimum, scale, shift, invalid)
+                : 0;
+        packed[i] =
+            static_cast<unsigned char>((first & 15) | ((second & 15) << 4));
+      }
+    }
+    if (invalid) {
+      atomicExch(args.invalid, 1);
+    }
+  }
+}
+
 }  // namespace
 
 extern "C" __global__ void quik_quantize_symmetric(
@@ -142,4 +288,22 @@ extern "C" __global__ void quik_quantize_affine(
     long long row_stride, long long input_stride, int width, int bits) {
   quantize<true>({rows, codes, scales, zero_points, row_count, inputs, groups,
                   row_stride, input_stride, width, bits});
+}
+
+extern "C" __global__ void quik_quantize_min_offset(
+    const float* rows, unsigned char* codes, float* scales, int* zero_points,
+    const bool* included, float* minimums, int* invalid, long long row_count,
+    long long inputs, long long groups, long long row_stride,
+    long long input_stride, int width, int bits, int bfloat16) {
+  const MinOffsetGroups args{
+      {rows, codes, scales, zero_points, row_count, inputs, groups, row_stride,
+       input_stride, width, bits},
+      included,
+      minimums,
+      invalid};
+  if (bfloat16) {
+    quantize_min_offset<true>(args);
+  } else {
+    quantize_min_offset<false>(args);
+  }
 }

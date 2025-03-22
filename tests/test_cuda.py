@@ -752,6 +752,96 @@ def cuda_device():
     return torch.device("cuda:0")
 
 
+def _launch_min_offset_entry(rows, geometry, included):
+    device = rows.device
+    shape = (rows.shape[0], geometry.groups)
+    width, bits = geometry.stored_width, geometry.activation_bits
+    codes = torch.empty(
+        (*shape, (width * bits + 7) // 8),
+        dtype=torch.uint8 if bits == 4 else torch.int8,
+        device=device,
+    )
+    scales = torch.empty(shape, dtype=torch.float32, device=device)
+    zeros = torch.empty(shape, dtype=torch.int32, device=device)
+    minimums = torch.empty_like(scales)
+    invalid = torch.zeros((), dtype=torch.int32, device=device)
+    cupy, kernel = cuda_backend._cuda_kernel(
+        "quik_quantize_min_offset", source_name="_quantize_activations.cu"
+    )
+    cuda_backend._launch(
+        cupy,
+        kernel,
+        device,
+        device.index,
+        1,
+        (rows, codes, scales, zeros, included, minimums, invalid),
+        (
+            np.int64(rows.shape[0]),
+            np.int64(geometry.inputs),
+            np.int64(geometry.groups),
+            np.int64(rows.stride(0)),
+            np.int64(rows.stride(1)),
+            np.int32(width),
+            np.int32(bits),
+            np.int32(geometry.activation_dtype == "bfloat16"),
+        ),
+    )
+    return (codes, scales, zeros, minimums), invalid
+
+
+@pytest.mark.cuda
+@pytest.mark.parametrize("bits", [4, 8])
+@pytest.mark.parametrize("precision", ["float16", "bfloat16"])
+def test_cuda_min_offset_native_entry_payload(cuda_device, bits, precision):
+    from quik._packing import pack_codes
+
+    geometry = ProjectionShape(
+        11, 5, bits, 5, activation_mode="min-offset", activation_dtype=precision
+    )
+    limit = (1 << bits) - 1
+    base = torch.tensor(
+        [
+            10.0,
+            10.5,
+            11.5,
+            10.0 + limit,
+            70000.0,
+            -3.0,
+            -2.0,
+            -0.0,
+            2.25,
+            8.25,
+            70000.0,
+        ],
+        device=cuda_device,
+    )
+    rows = torch.empty(17, 22, device=cuda_device)[:, ::2]
+    rows[:] = base
+    rows[::2].neg_()
+    rows[0].zero_()
+    included = torch.ones(11, dtype=torch.bool, device=cuda_device)
+    included[[4, 10]] = False
+
+    native, invalid = _launch_min_offset_entry(rows, geometry, included)
+    codes, *metadata = _grouped_activation_codes(rows, geometry, included)
+    expected = (pack_codes(codes, 4) if bits == 4 else codes, *metadata)
+    assert invalid.item() == 0
+    for left, right in zip(native, expected, strict=True):
+        torch.testing.assert_close(left, right, rtol=0, atol=0)
+
+
+@pytest.mark.cuda
+@pytest.mark.parametrize("precision", ["float16", "bfloat16"])
+def test_cuda_min_offset_native_entry_sets_overflow_status(cuda_device, precision):
+    geometry = ProjectionShape(
+        3, 5, 4, 3, activation_mode="min-offset", activation_dtype=precision
+    )
+    maximum = 65504.0 if precision == "float16" else 3.3895313892515355e38
+    rows = torch.tensor([[-maximum, maximum, 0.0]], device=cuda_device)
+    _, invalid = _launch_min_offset_entry(rows, geometry, None)
+    assert invalid.item() == 1
+
+
 @pytest.mark.cuda
 @pytest.mark.parametrize("bits", [4, 8])
 @pytest.mark.parametrize("mode", ["symmetric", "affine"])
