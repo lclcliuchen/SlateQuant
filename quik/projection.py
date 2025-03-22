@@ -233,17 +233,15 @@ def _grouped_activation_codes(rows, geometry, included=None):
 
 
 def _packed_activation_groups(rows, geometry, included, *, cuda_quantize=False):
-    if (
-        cuda_quantize
-        and rows.device.type == "cuda"
-        and geometry.activation_mode != "min-offset"
-    ):
+    if cuda_quantize and rows.device.type == "cuda":
         return _cuda_quantize_activations(
             rows,
             geometry.stored_width,
             geometry.groups,
             geometry.activation_bits,
             geometry.activation_mode,
+            included=included,
+            activation_dtype=geometry.activation_dtype,
         )
     codes, scales, zeros, offsets = _grouped_activation_codes(rows, geometry, included)
     if geometry.activation_bits == 4:

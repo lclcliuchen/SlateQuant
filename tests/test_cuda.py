@@ -676,7 +676,95 @@ def test_native_quantization_empty_and_bad_groups_skip_launch(monkeypatch):
         cuda_backend.quantize_activations(torch.zeros(3, 9), 5, 1, 4, "affine")
 
 
-def test_native_quantization_option_keeps_cpu_and_min_offset_paths(monkeypatch):
+@pytest.mark.parametrize("precision,invalid", [("float16", False), ("bfloat16", True)])
+def test_min_offset_quantization_abi_and_status(monkeypatch, precision, invalid):
+    rows = torch.arange(54, dtype=torch.float32).reshape(3, 18)[:, ::2]
+    included = (torch.arange(18) % 3 == 1)[1::2]
+    calls = []
+
+    def kernel(name, *, source_name):
+        assert (source_name, name) == (
+            "_quantize_activations.cu",
+            "quik_quantize_min_offset",
+        )
+        return "CuPy", "quantizer"
+
+    def launch(cupy, entry, device, index, blocks, arrays, dimensions):
+        assert (cupy, entry, device, index, blocks) == (
+            "CuPy",
+            "quantizer",
+            rows.device,
+            0,
+            2,
+        )
+        assert dimensions == (
+            3,
+            9,
+            2,
+            *rows.stride(),
+            5,
+            4,
+            int(precision == "bfloat16"),
+        )
+        source, codes, scales, zeros, mask, minimums, status = arrays
+        assert source.data_ptr() == rows.data_ptr()
+        assert mask.is_contiguous() and torch.equal(mask, included)
+        assert status.ndim == 0 and status.dtype == torch.int32 and status.item() == 0
+        status.fill_(int(invalid))
+        calls.append((codes, scales, zeros, minimums))
+
+    monkeypatch.setattr(cuda_backend, "require_cuda_device", lambda _: 0)
+    monkeypatch.setattr(cuda_backend, "_cuda_kernel", kernel)
+    monkeypatch.setattr(cuda_backend, "_launch", launch)
+
+    def quantize():
+        return cuda_backend.quantize_activations(
+            rows, 5, 2, 4, "min-offset", included=included, activation_dtype=precision
+        )
+
+    if invalid:
+        with pytest.raises(ValueError, match=f"must stay finite in {precision}"):
+            quantize()
+    else:
+        actual = quantize()
+        assert all(
+            buffer is expected
+            for buffer, expected in zip(actual, calls[0], strict=True)
+        )
+    ((codes, scales, zeros, minimums),) = calls
+    assert codes.shape == (3, 2, 3) and codes.dtype == torch.uint8
+    assert scales.shape == zeros.shape == minimums.shape == (3, 2)
+    assert scales.dtype == minimums.dtype == torch.float32
+    assert zeros.dtype == torch.int32
+
+
+def test_min_offset_empty_and_invalid_precision_or_mask_skip_launch(monkeypatch):
+    def reject_launch(*args, **kwargs):
+        pytest.fail("native quantization launched for empty or invalid inputs")
+
+    monkeypatch.setattr(cuda_backend, "require_cuda_device", reject_launch)
+    codes, scales, zeros, minimums = cuda_backend.quantize_activations(
+        torch.empty(0, 9), 5, 2, 8, "min-offset", activation_dtype="bfloat16"
+    )
+    assert codes.shape == (0, 2, 5) and codes.dtype == torch.int8
+    assert scales.shape == zeros.shape == minimums.shape == (0, 2)
+    with pytest.raises(ValueError, match="requires float16 or bfloat16"):
+        cuda_backend.quantize_activations(torch.zeros(3, 9), 5, 2, 8, "min-offset")
+    with pytest.raises(ValueError, match="one boolean mask value per input"):
+        cuda_backend.quantize_activations(
+            torch.zeros(3, 9),
+            5,
+            2,
+            8,
+            "min-offset",
+            included=torch.ones(8, dtype=torch.bool),
+            activation_dtype="float16",
+        )
+
+
+def test_native_quantization_preserves_cpu_and_routes_min_offset_only_when_requested(
+    monkeypatch,
+):
     from quik import projection as projection_module
 
     def reject_native(*args, **kwargs):
@@ -698,12 +786,34 @@ def test_native_quantization_option_keeps_cpu_and_min_offset_paths(monkeypatch):
         projection_module, "_grouped_activation_codes", lambda *args: marker
     )
     fake_cuda_rows = SimpleNamespace(device=torch.device("cuda:0"))
-    min_offset = ProjectionShape(5, 3, 8, 5, activation_mode="min-offset")
+    min_offset = ProjectionShape(
+        5, 3, 8, 5, activation_mode="min-offset", activation_dtype="bfloat16"
+    )
     actual = projection_module._packed_activation_groups(
-        fake_cuda_rows, min_offset, None, cuda_quantize=True
+        fake_cuda_rows, min_offset, None
     )
     assert all(
         buffer is expected for buffer, expected in zip(actual, marker, strict=True)
+    )
+    included = object()
+
+    def native(rows, width, groups, bits, mode, **kwargs):
+        assert (rows, width, groups, bits, mode) == (
+            fake_cuda_rows,
+            5,
+            1,
+            8,
+            "min-offset",
+        )
+        assert kwargs == {"included": included, "activation_dtype": "bfloat16"}
+        return marker
+
+    monkeypatch.setattr(projection_module, "_cuda_quantize_activations", native)
+    assert (
+        projection_module._packed_activation_groups(
+            fake_cuda_rows, min_offset, included, cuda_quantize=True
+        )
+        is marker
     )
 
 
@@ -840,6 +950,53 @@ def test_cuda_min_offset_native_entry_sets_overflow_status(cuda_device, precisio
     rows = torch.tensor([[-maximum, maximum, 0.0]], device=cuda_device)
     _, invalid = _launch_min_offset_entry(rows, geometry, None)
     assert invalid.item() == 1
+
+
+@pytest.mark.cuda
+@pytest.mark.parametrize(
+    "bits,precision,sparsity,width",
+    [(4, "float16", "dense", 65), (8, "bfloat16", "2:4", 64)],
+)
+def test_cuda_min_offset_native_raw_prepared_and_shared(
+    cuda_device, bits, precision, sparsity, width
+):
+    from quik import run_projections
+
+    generator = torch.Generator().manual_seed(7202)
+    options = {
+        "bits": bits,
+        "group_size": width,
+        "activation_mode": "min-offset",
+        "activation_dtype": precision,
+        "sparsity": sparsity,
+        "residual_columns": (3, 128, 129, 130),
+    }
+    layers = {
+        name: PackedProjection.from_weight(
+            torch.randn(outputs, 131, generator=generator),
+            bias=torch.randn(outputs, generator=generator),
+            **options,
+        ).to(cuda_device)
+        for name, outputs in (("key", 19), ("value", 7))
+    }
+    values = torch.randn(17, 262, generator=generator).to(cuda_device)[:, ::2]
+    values[:, 3] = 70000
+    values[:, 128:] = -70000
+    values[0].zero_()
+    first = layers["key"]
+    launch = {"fuse_cuda_epilogue": True, "cuda_tiled": True, "cuda_mma": True}
+    reference = first.prepare_activations(values)
+    prepared = first.prepare_activations(values, cuda_quantize=True)
+    for actual, expected in zip(prepared._groups, reference._groups, strict=True):
+        torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    shared = run_projections(layers, values, cuda_quantize=True, **launch)
+    for name, layer in layers.items():
+        expected = layer(reference, **launch)
+        torch.testing.assert_close(shared[name], expected, rtol=0, atol=0)
+        torch.testing.assert_close(
+            layer(values, cuda_quantize=True, **launch), expected, rtol=0, atol=0
+        )
+        torch.testing.assert_close(layer(prepared, **launch), expected, rtol=0, atol=0)
 
 
 @pytest.mark.cuda

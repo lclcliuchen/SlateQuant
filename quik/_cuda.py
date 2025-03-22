@@ -41,6 +41,7 @@ _DENSE_MMA_KERNEL_NAMES = {
 _QUANTIZATION_KERNEL_NAMES = {
     "symmetric": "quik_quantize_symmetric",
     "affine": "quik_quantize_affine",
+    "min-offset": "quik_quantize_min_offset",
 }
 
 
@@ -60,7 +61,7 @@ def require_cuda_device(device):
     return index
 
 
-@lru_cache(maxsize=19)
+@lru_cache(maxsize=20)
 def _cuda_kernel(name, *, source_name="_grouped_projection.cu"):
     try:
         import cupy
@@ -96,7 +97,9 @@ def _launch(cupy, kernel, device, index, blocks, arrays, dimensions, **options):
         kernel((blocks,), (_THREADS,), (*arguments, *dimensions), **options)
 
 
-def quantize_activations(rows, width, groups, bits, mode):
+def quantize_activations(
+    rows, width, groups, bits, mode, *, included=None, activation_dtype=None
+):
     """Pack validated finite FP32 rows directly on the active CUDA stream."""
     row_count, inputs = rows.shape
     if (
@@ -108,17 +111,37 @@ def quantize_activations(rows, width, groups, bits, mode):
         raise ValueError("CUDA quantization requires matching FP32 group geometry")
     name = _QUANTIZATION_KERNEL_NAMES.get(mode)
     if name is None:
-        raise ValueError("CUDA quantization supports symmetric and affine activations")
+        raise ValueError("CUDA quantization requires a supported activation mode")
     device = rows.device
+    min_offset = mode == "min-offset"
+    if min_offset:
+        if activation_dtype not in ("float16", "bfloat16"):
+            raise ValueError(
+                "CUDA min-offset quantization requires float16 or bfloat16"
+            )
+        if included is not None and (
+            not torch.is_tensor(included)
+            or included.device != device
+            or included.dtype != torch.bool
+            or included.layout != torch.strided
+            or included.is_nested
+            or included.shape != (inputs,)
+        ):
+            raise ValueError(
+                "CUDA min-offset requires one boolean mask value per input"
+            )
+    elif included is not None or activation_dtype is not None:
+        raise ValueError("A mask and activation dtype require min-offset quantization")
     code_width = (width * bits + 7) // 8
     dtype = torch.uint8 if bits == 4 else torch.int8
     codes = torch.empty((row_count, groups, code_width), dtype=dtype, device=device)
     scales = torch.empty((row_count, groups), dtype=torch.float32, device=device)
     offsets = (
         torch.empty((row_count, groups), dtype=torch.int32, device=device)
-        if mode == "affine"
+        if mode != "symmetric"
         else None
     )
+    minimums = torch.empty_like(scales) if min_offset else None
     if row_count:
         rows = rows.resolve_neg()
         index = require_cuda_device(device)
@@ -135,16 +158,18 @@ def quantize_activations(rows, width, groups, bits, mode):
             np.int32(width),
             np.int32(bits),
         )
-        _launch(
-            cupy,
-            kernel,
-            device,
-            index,
-            blocks,
-            (rows, codes, scales, offsets),
-            dimensions,
-        )
-    return codes, scales, offsets, None
+        arrays = (rows, codes, scales, offsets)
+        if min_offset:
+            invalid = torch.zeros((), dtype=torch.int32, device=device)
+            included = included.contiguous() if included is not None else None
+            arrays += (included, minimums, invalid)
+            dimensions += (np.int32(activation_dtype == "bfloat16"),)
+        _launch(cupy, kernel, device, index, blocks, arrays, dimensions)
+        if min_offset and invalid.item():
+            raise ValueError(
+                f"Min-offset activations must stay finite in {activation_dtype}"
+            )
+    return codes, scales, offsets, minimums
 
 
 def _tiled_blocks(rows, outputs):
