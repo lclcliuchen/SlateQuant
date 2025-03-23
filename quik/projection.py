@@ -9,6 +9,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from ._activations import MIN_OFFSET_DTYPES, min_offset_codes
+from ._cpu import integer_mm, use_int8_mm
 from ._cuda import MAX_FUSED_RESIDUALS
 from ._cuda import grouped_projection as _cuda_grouped_projection
 from ._cuda import quantize_activations as _cuda_quantize_activations
@@ -290,7 +291,6 @@ def _cpu_group_products(projections, rows, included, prepared_groups):
     if not row_count:
         return outputs
 
-    has_dense = any(layer.masks is None for layer in projections)
     has_sparse = any(layer.masks is not None for layer in projections)
     pairs = tuple(zip(projections, outputs, strict=True))
     batch_raw = (
@@ -304,12 +304,21 @@ def _cpu_group_products(projections, rows, included, prepared_groups):
         geometry, rows, included, prepared_groups, batch_raw=batch_raw
     )
     for group, (codes, scales, zeros, offsets) in enumerate(groups):
-        dense = codes.to(torch.int32) if has_dense else None
+        dense_wide = None
+        dense_native = None
         sparse = codes
         if has_sparse and codes.shape[1] < 4 * geometry.blocks:
             sparse = F.pad(codes, (0, 4 * geometry.blocks - codes.shape[1]))
         for layer, output in pairs:
             if layer.masks is None:
+                if use_int8_mm(codes, layer.shape.outputs):
+                    if dense_native is None:
+                        dense_native = codes.contiguous()
+                    dense = dense_native
+                else:
+                    if dense_wide is None:
+                        dense_wide = codes.to(torch.int32)
+                    dense = dense_wide
                 layer._accumulate_dense_group(
                     output, dense, scales, zeros, offsets, group
                 )
@@ -775,8 +784,8 @@ class PackedProjection(nn.Module):
     def _accumulate_dense_group(
         self, output, activations, activation_scales, zero_points, minimums, group
     ):
-        weights = self._integer_weights(group, activations.shape[1]).to(torch.int32)
-        dot = activations @ weights.T
+        weights = self._integer_weights(group, activations.shape[1])
+        dot = integer_mm(activations, weights)
         sums = (
             weights.sum(dim=-1, dtype=torch.int64) if zero_points is not None else None
         )
