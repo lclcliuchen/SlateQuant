@@ -14,11 +14,11 @@ def use_int8_mm(activations, outputs):
     rows, width = activations.shape
     return (
         _INT8_MM is not None
-        and activations.device.type == "cpu"
-        and activations.dtype == torch.int8
         and rows >= _MIN_INT8_ROWS
         and outputs >= _MIN_INT8_OUTPUTS
         and _MIN_INT8_WIDTH <= width <= _MAX_INT8_DOT_WIDTH
+        and activations.device.type == "cpu"
+        and activations.dtype == torch.int8
     )
 
 

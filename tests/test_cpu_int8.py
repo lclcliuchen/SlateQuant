@@ -1,7 +1,7 @@
 import pytest
 import torch
 
-from quik import PackedProjection, _cpu, run_projections
+from quik import PackedProjection, _cpu, projection, run_projections
 
 
 @pytest.mark.parametrize(
@@ -122,3 +122,100 @@ def test_unsupported_int8_backend_falls_back_without_changing_products(monkeypat
         _cpu.integer_mm(activations, weights), expected, rtol=0, atol=0
     )
     assert calls == [((4, 40), (40, 32))]
+
+
+@pytest.mark.parametrize(
+    ("bits", "mode", "activation_bits", "precision"),
+    [
+        (4, "symmetric", 4, None),
+        (4, "affine", 8, None),
+        (8, "min-offset", 8, "float16"),
+        (8, "min-offset", 8, "bfloat16"),
+    ],
+)
+def test_sparse_int8_expands_bounded_tiles_and_keeps_outputs_exact(
+    monkeypatch, bits, mode, activation_bits, precision
+):
+    rng = torch.Generator().manual_seed(8247)
+    values = torch.randn(35, 266, generator=rng)[:, ::2]
+    values[0, :64] = 0.0
+    values[0, 1] = -255.0
+    values[:, 3] = 70000
+    layer = PackedProjection.from_weight(
+        torch.randn(69, 133, generator=rng),
+        bits=bits,
+        group_size=64,
+        bias=torch.randn(69, generator=rng),
+        sparsity="2:4",
+        activation_mode=mode,
+        activation_bits=activation_bits,
+        activation_dtype=precision,
+        residual_columns=(3, 129, 132),
+    )
+    prepared = layer.prepare_activations(values)
+    original_buffers = {key: value.clone() for key, value in layer.state_dict().items()}
+    with monkeypatch.context() as disabled:
+        disabled.setattr(_cpu, "_INT8_MM", None)
+        expected = layer(prepared)
+
+    native = _cpu._INT8_MM
+    weights = PackedProjection._integer_weights
+    expansions = []
+    calls = []
+
+    def track_weight_tile(self, group, width, columns=slice(None)):
+        result = weights(self, group, width, columns)
+        assert result.dtype == torch.int8
+        assert result.numel() <= projection._SPARSE_TILE_ELEMENTS
+        expansions.append((group, width, result.shape[0]))
+        return result
+
+    def track_integer_dot(left, right):
+        calls.append((left.shape, right.shape, int(left.min())))
+        reference = (left.to(torch.int64) @ right.to(torch.int64)).to(torch.int32)
+        if native is not None:
+            try:
+                actual = native(left, right)
+            except NotImplementedError:
+                return reference
+            torch.testing.assert_close(actual, reference, rtol=0, atol=0)
+            return actual
+        return reference
+
+    monkeypatch.setattr(projection, "_SPARSE_TILE_ELEMENTS", 2048)
+    monkeypatch.setattr(_cpu, "_INT8_MM", track_integer_dot)
+    monkeypatch.setattr(PackedProjection, "_integer_weights", track_weight_tile)
+    for given in (values, prepared):
+        assert torch.equal(layer(given).view(torch.int32), expected.view(torch.int32))
+    assert (
+        expansions
+        == [(group, 64, size) for group in (0, 1) for size in (32, 32, 5)] * 2
+    )
+    assert [(left, right) for left, right, _ in calls] == [((32, 64), (64, 32))] * 8
+    if mode != "symmetric":
+        assert any(minimum == -128 for _, _, minimum in calls)
+    assert all(
+        torch.equal(value, original_buffers[key])
+        for key, value in layer.state_dict().items()
+    )
+
+
+def test_sparse_int8_uses_gather_when_budget_cannot_hold_native_width(monkeypatch):
+    generator = torch.Generator().manual_seed(4134)
+    layer = PackedProjection.from_weight(
+        torch.randn(50, 77, generator=generator),
+        group_size=64,
+        sparsity="2:4",
+    )
+    values = torch.randn(8, 77, generator=generator)
+    with monkeypatch.context() as disabled:
+        disabled.setattr(_cpu, "_INT8_MM", None)
+        expected = layer(values)
+
+    def unexpected(*args):
+        pytest.fail("The dense scratch budget should select the sparse gather path")
+
+    monkeypatch.setattr(projection, "_SPARSE_TILE_ELEMENTS", 31 * 64)
+    monkeypatch.setattr(_cpu, "_INT8_MM", unexpected)
+    monkeypatch.setattr(PackedProjection, "_integer_weights", unexpected)
+    assert torch.equal(layer(values).view(torch.int32), expected.view(torch.int32))

@@ -25,6 +25,8 @@ from .prepared import PreparedActivations, _ActivationLayout
 _CPU = torch.device("cpu")
 _CPU_ACTIVATION_TILE_ELEMENTS = 1 << 18
 _SPARSE_TILE_ELEMENTS = 1 << 18
+_SPARSE_INT8_OUTPUT_TILE = 512
+_SPARSE_INT8_ROW_TILE = 128
 _PACKED_STATE_METADATA = "quik_packed_projection"
 _PACKED_STATE_BUFFERS = (
     "codes",
@@ -292,6 +294,12 @@ def _cpu_group_products(projections, rows, included, prepared_groups):
         return outputs
 
     has_sparse = any(layer.masks is not None for layer in projections)
+    sparse_width = 4 * geometry.blocks
+    sparse_int8_columns = (
+        min(_SPARSE_INT8_OUTPUT_TILE, _SPARSE_TILE_ELEMENTS // sparse_width)
+        if has_sparse
+        else 0
+    )
     pairs = tuple(zip(projections, outputs, strict=True))
     batch_raw = (
         prepared_groups is None
@@ -305,26 +313,42 @@ def _cpu_group_products(projections, rows, included, prepared_groups):
     )
     for group, (codes, scales, zeros, offsets) in enumerate(groups):
         dense_wide = None
-        dense_native = None
-        sparse = codes
-        if has_sparse and codes.shape[1] < 4 * geometry.blocks:
-            sparse = F.pad(codes, (0, 4 * geometry.blocks - codes.shape[1]))
+        native_codes = None
+        sparse_padded = None
         for layer, output in pairs:
+            tile_outputs = layer.shape.outputs
+            if layer.masks is not None:
+                tile_outputs = min(tile_outputs, sparse_int8_columns)
+            native = use_int8_mm(codes, tile_outputs)
+            if native and native_codes is None:
+                native_codes = codes.contiguous()
             if layer.masks is None:
-                if use_int8_mm(codes, layer.shape.outputs):
-                    if dense_native is None:
-                        dense_native = codes.contiguous()
-                    dense = dense_native
-                else:
-                    if dense_wide is None:
-                        dense_wide = codes.to(torch.int32)
-                    dense = dense_wide
+                if not native and dense_wide is None:
+                    dense_wide = codes.to(torch.int32)
                 layer._accumulate_dense_group(
-                    output, dense, scales, zeros, offsets, group
+                    output,
+                    native_codes if native else dense_wide,
+                    scales,
+                    zeros,
+                    offsets,
+                    group,
+                )
+            elif native:
+                layer._accumulate_sparse_int8_group(
+                    output,
+                    native_codes,
+                    scales,
+                    zeros,
+                    offsets,
+                    group,
+                    tile_outputs,
                 )
             else:
+                if sparse_padded is None:
+                    padding = sparse_width - codes.shape[1]
+                    sparse_padded = F.pad(codes, (0, padding)) if padding else codes
                 layer._accumulate_sparse_group(
-                    output, sparse, scales, zeros, offsets, group
+                    output, sparse_padded, scales, zeros, offsets, group
                 )
     return outputs
 
@@ -753,13 +777,13 @@ class PackedProjection(nn.Module):
         packed._source_projection_kind = kind
         return packed
 
-    def _integer_weights(self, group, width):
-        signed = signed_codes(self.codes[:, group], self.shape.bits)
+    def _integer_weights(self, group, width, columns=slice(None)):
+        signed = signed_codes(self.codes[columns, group], self.shape.bits)
         if self.masks is None:
             return signed[:, :width]
         blocks = self.shape.blocks
-        positions = sparse_positions(self.masks[:, group], blocks)
-        dense = signed.new_zeros((self.shape.outputs, 4 * blocks))
+        positions = sparse_positions(self.masks[columns, group], blocks)
+        dense = signed.new_zeros((signed.shape[0], 4 * blocks))
         return dense.scatter_(1, positions, signed)[:, :width]
 
     @torch.no_grad()
@@ -785,7 +809,11 @@ class PackedProjection(nn.Module):
         self, output, activations, activation_scales, zero_points, minimums, group
     ):
         weights = self._integer_weights(group, activations.shape[1])
-        dot = integer_mm(activations, weights)
+        dot = (
+            activations @ weights.to(torch.int32).T
+            if activations.dtype == torch.int32
+            else integer_mm(activations, weights)
+        )
         sums = (
             weights.sum(dim=-1, dtype=torch.int64) if zero_points is not None else None
         )
@@ -799,6 +827,46 @@ class PackedProjection(nn.Module):
                 minimums,
             )
         )
+
+    def _accumulate_sparse_int8_group(
+        self,
+        output,
+        activations,
+        activation_scales,
+        zero_points,
+        minimums,
+        group,
+        column_batch,
+    ):
+        # Expand one output tile. The row limit bounds the dot and epilogue scratch.
+        width = activations.shape[1]
+        row_batch = min(
+            _SPARSE_INT8_ROW_TILE,
+            _SPARSE_TILE_ELEMENTS // max(width, column_batch),
+        )
+        for column in range(0, self.shape.outputs, column_batch):
+            columns = slice(column, column + column_batch)
+            weights = self._integer_weights(group, width, columns).contiguous()
+            sums = (
+                weights.sum(dim=-1, dtype=torch.int64)
+                if zero_points is not None
+                else None
+            )
+            for row in range(0, activations.shape[0], row_batch):
+                batch = slice(row, row + row_batch)
+                dot = integer_mm(activations[batch], weights)
+                zeros = zero_points[batch] if zero_points is not None else None
+                offsets = minimums[batch] if minimums is not None else None
+                output[batch, columns].add_(
+                    _rescale_products(
+                        dot,
+                        activation_scales[batch],
+                        self.scales[columns, group],
+                        zeros,
+                        sums,
+                        offsets,
+                    )
+                )
 
     def _accumulate_sparse_group(
         self, output, activations, activation_scales, zero_points, minimums, group
