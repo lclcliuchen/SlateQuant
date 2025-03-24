@@ -43,11 +43,11 @@ class _LogitMetrics:
         }
 
 
-def _projection_output_batches(projection, rows, weight, bias, batch_rows):
+def _projection_output_batches(projection, rows, weight, bias, batch_rows, **options):
     device = projection.codes.device
     for start in range(0, len(rows), batch_rows):
         batch = rows[start : start + batch_rows]
-        actual = projection(batch.to(device)).to(
+        actual = projection(batch.to(device), **options).to(
             device=weight.device, dtype=torch.float64
         )
         yield actual, F.linear(batch.double(), weight, bias)
@@ -87,6 +87,37 @@ def _storage_report(projection, weight, bias):
     }
 
 
+def _reference_inputs(projection, weight, inputs, workload, bias):
+    if not isinstance(projection, PackedProjection):
+        raise TypeError("Expected a PackedProjection")
+    if not isinstance(workload, str) or not workload.strip():
+        raise ValueError("Workload must be a nonempty name")
+    weight = _finite_float(weight, "Reference weight")
+    if weight.shape != (projection.shape.outputs, projection.shape.inputs):
+        raise ValueError(
+            "Reference weight must match the projection's [outputs, inputs] shape"
+        )
+    rows = _matching_input_rows(weight, inputs, "Evaluation")
+    if bias is None and projection.bias is not None:
+        bias = projection.bias.detach().cpu()
+    if bias is not None:
+        bias = _finite_float(bias, "Reference bias")
+        if bias.shape != (projection.shape.outputs,):
+            raise ValueError(
+                "Reference bias must contain one value per projection output"
+            )
+    return weight, rows, bias
+
+
+def _kernel_options(device, **requested):
+    for name, flag in requested.items():
+        if not isinstance(flag, bool):
+            raise TypeError(f"{name} must be a boolean")
+        if flag and device.type != "cuda":
+            raise ValueError(f"{name} requires a CUDA projection")
+    return {key: True for key, flag in requested.items() if flag}
+
+
 @torch.no_grad()
 def evaluate_projection(
     projection,
@@ -98,36 +129,31 @@ def evaluate_projection(
     atol=0.0,
     rtol=0.0,
     batch_rows=256,
+    fuse_cuda_epilogue=False,
+    cuda_tiled=False,
+    cuda_mma=False,
+    cuda_quantize=False,
 ):
-    """Compare packed CPU or CUDA output with a dense CPU float64 projection.
+    """Compare the selected inference path with a dense CPU float64 projection.
 
     Both paths use float32 input values. When bias is omitted, the reference
     uses the bias stored in the projection. Errors are measured over every
-    output element, and payload bytes exclude bundle metadata.
+    output element, and payload bytes exclude bundle metadata. CUDA options
+    are requests, and ineligible shapes retain their regular fallbacks.
     """
-    if not isinstance(projection, PackedProjection):
-        raise TypeError("Expected a PackedProjection")
-    if not isinstance(workload, str) or not workload.strip():
-        raise ValueError("Workload must be a nonempty name")
-    weight = _finite_float(weight, "Reference weight")
-    if weight.shape != (projection.shape.outputs, projection.shape.inputs):
-        raise ValueError(
-            "Reference weight must match the projection's [outputs, inputs] shape"
-        )
-    rows = _matching_input_rows(weight, inputs, "Evaluation")
+    weight, rows, bias = _reference_inputs(projection, weight, inputs, workload, bias)
+    options = _kernel_options(
+        projection.codes.device,
+        fuse_cuda_epilogue=fuse_cuda_epilogue,
+        cuda_tiled=cuda_tiled,
+        cuda_mma=cuda_mma,
+        cuda_quantize=cuda_quantize,
+    )
     batch_rows = _integer(batch_rows, "Evaluation batch size")
     if batch_rows < 1:
         raise ValueError("Evaluation batch size must be positive")
     atol = _tolerance(atol, "Absolute tolerance")
     rtol = _tolerance(rtol, "Relative tolerance")
-    if bias is None and projection.bias is not None:
-        bias = projection.bias.detach().cpu()
-    if bias is not None:
-        bias = _finite_float(bias, "Reference bias")
-        if bias.shape != (projection.shape.outputs,):
-            raise ValueError(
-                "Reference bias must contain one value per projection output"
-            )
     storage = _storage_report(projection, weight, bias)
     reference_bias = bias.double() if bias is not None else None
     count = len(rows) * projection.shape.outputs
@@ -135,7 +161,7 @@ def evaluate_projection(
     cumulative = [0] * len(_TOLERANCE_MULTIPLIERS)
 
     for actual, expected in _projection_output_batches(
-        projection, rows, weight.double(), reference_bias, batch_rows
+        projection, rows, weight.double(), reference_bias, batch_rows, **options
     ):
         if not torch.isfinite(actual).all():
             raise ValueError("Packed projection produced non-finite output")
@@ -155,6 +181,7 @@ def evaluate_projection(
     return {
         "workload": workload,
         "device": str(projection.codes.device),
+        **({"requested_cuda_options": options} if options else {}),
         "projection": geometry,
         "input_rows": len(rows),
         "output_values": count,

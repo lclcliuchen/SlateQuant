@@ -106,3 +106,19 @@ def test_evaluation_rejects_nonfinite_output_and_reference_shape_mismatch():
         evaluate_projection(projection, weights.T, weights, workload="mismatch")
     with pytest.raises(ValueError, match="non-finite output"):
         evaluate_projection(projection, weights, weights, workload="overflow")
+
+
+@pytest.mark.parametrize(
+    "name", ["cuda_quantize", "cuda_tiled", "cuda_mma", "fuse_cuda_epilogue"]
+)
+def test_evaluate_rejects_cuda_switches_on_cpu_and_non_boolean_arguments(name):
+    weights = torch.ones(3, 8)
+    projection = PackedProjection.from_weight(weights)
+    x = torch.randn(5, 8)
+    with pytest.raises(ValueError, match=f"{name} requires a CUDA projection"):
+        evaluate_projection(projection, weights, x, workload="cpu", **{name: True})
+    with pytest.raises(TypeError, match=name):
+        evaluate_projection(projection, weights, x, workload="cpu", **{name: 1})
+    assert "requested_cuda_options" not in evaluate_projection(
+        projection, weights, x, workload="cpu", **{name: False}
+    )

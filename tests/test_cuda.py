@@ -1682,3 +1682,35 @@ def test_run_cli_executes_a_bundle_on_cuda(tmp_path, cuda_device):
         == 0
     )
     np.testing.assert_array_equal(np.load(output, allow_pickle=False), [[889.0]])
+
+
+@pytest.mark.cuda
+def test_selected_cuda_path_is_scored_against_dense_outputs(cuda_device):
+    generator = torch.Generator().manual_seed(284)
+    weights = torch.randn((32, 127), generator=generator)
+    values = torch.randn((19, 127), generator=generator)
+    layer = PackedProjection.from_weight(
+        weights,
+        group_size=64,
+        activation_mode="min-offset",
+        bits=4,
+        residual_columns=(2,),
+    ).to(cuda_device)
+    requested = dict(
+        cuda_quantize=True, cuda_tiled=True, cuda_mma=True, fuse_cuda_epilogue=True
+    )
+    actual = torch.cat(
+        [layer(batch.to(cuda_device), **requested).cpu() for batch in values.split(16)]
+    )
+    reference = values.double() @ weights.double().T
+    error = actual.double() - reference
+    report = evaluate_projection(
+        layer, weights, values, workload="mixed-tiles", batch_rows=16, **requested
+    )
+    assert report["requested_cuda_options"] == requested
+    assert report["error"]["mean_squared_error"] == pytest.approx(
+        error.square().mean().item()
+    )
+    assert report["error"]["max_absolute_error"] == pytest.approx(
+        error.abs().amax().item()
+    )
