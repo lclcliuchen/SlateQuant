@@ -25,7 +25,7 @@ from .checkpoint import (
     shard_model_checkpoint,
 )
 from .evaluation import evaluate_projection
-from .generation import GreedyToken, iter_cached_greedy
+from .generation import GreedyToken, ScoredToken, iter_cached_greedy, iter_cached_scores
 from .model import LinearBinding, ProjectionBindingPlan, plan_projection_bindings
 from .model_calibration import (
     LayerCalibrationOptions,
@@ -82,6 +82,7 @@ __all__ = [
     "ProgressiveStageReport",
     "ProjectionBindingPlan",
     "ProjectionShape",
+    "ScoredToken",
     "ShardPublicationDurabilityError",
     "SmoothedProjection",
     "SmoothingCalibrationResult",
@@ -100,6 +101,7 @@ __all__ = [
     "evaluate_smoothed_projection",
     "inspect_sharded_model_checkpoint",
     "iter_cached_greedy",
+    "iter_cached_scores",
     "iter_causal_windows",
     "iter_stock_token_documents",
     "load_bundle",

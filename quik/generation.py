@@ -1,4 +1,4 @@
-"""Bounded greedy decoding with the stock Transformers causal KV cache."""
+"""Bounded generation and continuation scoring with a stock causal KV cache."""
 
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -25,6 +25,18 @@ class GreedyToken:
     cached_tokens: int
     cache_bytes: int
     logits: torch.Tensor | None = None
+
+
+@dataclass(frozen=True)
+class ScoredToken:
+    """One observed continuation token, its prediction and the causal cache size."""
+
+    token_id: int
+    predicted_id: int
+    position: int
+    cached_tokens: int
+    cache_bytes: int
+    negative_log_likelihood: float
 
 
 @dataclass(frozen=True)
@@ -284,13 +296,65 @@ def iter_cached_greedy(
     Sliding Mistral reports the retained KV length separately from position.
     LongRoPE requests that would change scale after caching keys are rejected.
     """
+    yield from _iter_cached(
+        model,
+        prompt_tokens,
+        max_new_tokens=max_new_tokens,
+        context_size=context_size,
+        prefill_chunk_size=prefill_chunk_size,
+        max_cache_bytes=max_cache_bytes,
+        eos_token_ids=eos_token_ids,
+        return_logits=return_logits,
+        continuation=None,
+    )
+
+
+def iter_cached_scores(
+    model,
+    prompt_tokens,
+    continuation_tokens,
+    *,
+    context_size=None,
+    prefill_chunk_size=128,
+    max_cache_bytes=_DEFAULT_CACHE_BYTES,
+):
+    """Score every token of a fixed continuation after a nonempty prompt.
+
+    Each step forwards the observed token so that different models see the
+    same prefixes. Targets may include EOS. The final target is scored but
+    never forwarded. Log probabilities use float64 arithmetic.
+    """
+    yield from _iter_cached(
+        model,
+        prompt_tokens,
+        max_new_tokens=None,
+        context_size=context_size,
+        prefill_chunk_size=prefill_chunk_size,
+        max_cache_bytes=max_cache_bytes,
+        eos_token_ids=(),
+        return_logits=False,
+        continuation=iter(continuation_tokens),
+    )
+
+
+def _iter_cached(
+    model,
+    prompt_tokens,
+    *,
+    max_new_tokens,
+    context_size,
+    prefill_chunk_size,
+    max_cache_bytes,
+    eos_token_ids,
+    return_logits,
+    continuation,
+):
     if not isinstance(model, nn.Module):
         raise TypeError("Expected a torch.nn.Module")
     if any(module.training for module in model.modules()):
         raise ValueError("Set the model to evaluation mode before cached decoding")
     if not isinstance(return_logits, bool):
         raise TypeError("return_logits must be a Boolean")
-    new_tokens = _positive_integer(max_new_tokens, "Maximum new tokens")
     chunk_size = _positive_integer(prefill_chunk_size, "Prefill chunk size")
     cache_limit = _positive_integer(max_cache_bytes, "KV cache byte limit")
     if _registered_payload(model)["uninitialized_tensors"]:
@@ -307,6 +371,19 @@ def iter_cached_greedy(
     )
     if context > geometry.context:
         raise ValueError("Context size exceeds the model context limit")
+    if continuation is not None:
+        targets = tuple(
+            _token_id(token, geometry.vocabulary, "Continuation token ID")
+            for token in islice(continuation, context)
+        )
+        if not targets or len(targets) >= context:
+            raise ValueError(
+                "Continuation must be nonempty and leave room for a prompt"
+            )
+        new_tokens = len(targets)
+    else:
+        targets = None
+        new_tokens = _positive_integer(max_new_tokens, "Maximum new tokens")
     allowed_prompt = context - new_tokens
     if allowed_prompt < 1:
         raise ValueError(
@@ -340,10 +417,16 @@ def iter_cached_greedy(
             geometry,
         )
     for position in range(len(prompt), len(prompt) + new_tokens):
-        token = logits.argmax().item()
-        yield GreedyToken(
-            token, position, retained, used, logits if return_logits else None
-        )
+        prediction = logits.argmax().item()
+        if targets is None:
+            token = prediction
+            yield GreedyToken(
+                token, position, retained, used, logits if return_logits else None
+            )
+        else:
+            token = targets[position - len(prompt)]
+            loss = -logits.double().log_softmax(-1)[token].item()
+            yield ScoredToken(token, prediction, position, retained, used, loss)
         if token in eos or position + 1 == len(prompt) + new_tokens:
             return
         cache, logits, retained, used = _forward_chunk(

@@ -12,6 +12,7 @@ from quik import (
     PackedProjection,
     StockBlockPlan,
     calibrate_model_progressively,
+    iter_cached_scores,
     load_model_checkpoint,
     pack_stock_checkpoint,
     save_model_checkpoint,
@@ -524,3 +525,69 @@ def test_progressive_cli_reports_drift_and_consumes_documents_once(tmp_path, cap
     assert report["stages"][1]["drift"][layer]["max_absolute_error"] > 0
     restored = load_model_checkpoint(output, dense)
     assert isinstance(restored.get_submodule(layer), PackedProjection)
+
+
+@pytest.mark.parametrize("family", list(_FAMILIES))
+@pytest.mark.parametrize("packed", [True, False])
+def test_cache_scores_follow_observed_continuation_with_eos(tmp_path, family, packed):
+    model, source, docs = _source(tmp_path, family)
+    if packed:
+        output = tmp_path / "cache"
+        pack_stock_checkpoint(
+            source, docs, output, layers=StockBlockPlan(), context_size=6, max_rows=6
+        )
+        model = load_model_checkpoint(output, model)
+    prompt = [1, 3, 4, 6, 9, 11, 13, 14, 21]
+    truth = [2, 19, 4, 36, 17]
+    observed_inputs = []
+
+    def record(module, args, kwargs):
+        observed_inputs.extend(kwargs["input_ids"][0].tolist())
+
+    with model.register_forward_pre_hook(record, with_kwargs=True):
+        result = list(
+            iter_cached_scores(model, iter(prompt), iter(truth), prefill_chunk_size=3)
+        )
+    assert observed_inputs == prompt + truth[:-1]
+    assert [step.token_id for step in result] == truth
+    assert any(step.token_id != step.predicted_id for step in result)
+    with torch.no_grad():
+        for step in result:
+            prefix = (prompt + truth)[: step.position]
+            inputs = torch.tensor([prefix])
+            logits = (
+                model(inputs, attention_mask=torch.ones_like(inputs), use_cache=False)
+                .logits[0, -1]
+                .double()
+            )
+            loss = torch.nn.functional.cross_entropy(
+                logits, torch.tensor(step.token_id)
+            )
+            assert step.predicted_id == int(logits.argmax())
+            assert step.negative_log_likelihood == pytest.approx(loss.item(), abs=3e-6)
+            expected_cache = (
+                min(7, step.position) if family == "mistral" else step.position
+            )
+            assert step.cached_tokens == expected_cache
+
+
+def test_cache_score_preflight_validates_every_target_and_limits_iterator():
+    model = _dense("gpt2")
+    calls = []
+    visits = []
+
+    def targets():
+        for i in range(99):
+            visits.append(i)
+            yield 1
+
+    with model.register_forward_pre_hook(lambda m, args: calls.append(args)):
+        for bad in [[], [1, 37], [2, -1], [3, False], [2.5], [3, 4, 1]]:
+            with pytest.raises(ValueError):
+                list(iter_cached_scores(model, [1, 2], bad, context_size=4))
+        with pytest.raises(ValueError, match="Continuation"):
+            list(iter_cached_scores(model, [1], targets(), context_size=5))
+        with pytest.raises(ValueError, match="KV cache"):
+            list(iter_cached_scores(model, [1], [2], max_cache_bytes=1))
+    assert calls == []
+    assert visits == list(range(5))
