@@ -454,3 +454,42 @@ def test_evaluation_cli_emits_json_and_enforces_requested_tolerance(tmp_path):
         text=True,
     )
     assert json.loads(passed.stdout)["error"]["within_tolerance"] is True
+
+
+def test_benchmark_cli_uses_named_layer_and_distinct_reference_bias(tmp_path, capsys):
+    weights = torch.tensor([[1.0, -2.0], [-3.0, 4.0]])
+    projection = PackedProjection.from_weight(weights, bias=torch.ones(2))
+    bundle = tmp_path / "layer.quik"
+    save_bundle(bundle, {"selected": projection})
+    paths = [tmp_path / f"{name}.npy" for name in ("w", "x", "b")]
+    for path, data in zip(
+        paths, (weights, torch.zeros(7, 2), torch.zeros(2)), strict=True
+    ):
+        np.save(path, data.numpy())
+    command = [
+        "benchmark",
+        str(bundle),
+        str(paths[0]),
+        str(paths[1]),
+        "--name",
+        "selected",
+        "--workload",
+        "batch",
+        "--repeats",
+        "3",
+        "--warmup",
+        "0",
+    ]
+    assert main(command) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["projection_name"] == "selected"
+    assert result["input_rows"] == 7
+    assert result["error"]["mean_squared_error"] == 0
+    assert len(result["timings"]["direct"]["samples_ns"]) == 3
+    assert main([*command, "--bias", str(paths[2])]) == 0
+    override = json.loads(capsys.readouterr().out)
+    assert override["error"]["mean_squared_error"] == 1
+    with pytest.raises(SystemExit) as error:
+        main([*command, "--repeats", "0"])
+    assert error.value.code == 2
+    assert capsys.readouterr().out == ""

@@ -13,6 +13,7 @@ from ._activations import MIN_OFFSET_DTYPES
 from ._cuda import require_cuda_device
 from ._shards import _DEFAULT_SHARD_BYTES, inspect_sharded_model_checkpoint
 from .archive import atomic_output, load_bundle, save_bundle
+from .benchmark import benchmark_projection
 from .calibration import calibrate_projection
 from .checkpoint import _DEFAULT_TENSOR_LIMIT, shard_model_checkpoint
 from .evaluation import evaluate_projection
@@ -258,20 +259,34 @@ def _shard_checkpoint(args):
     )
 
 
-def _evaluate(args):
+def _measure_inputs(args):
     device = _execution_device(args.device)
     options = _inference_options(device, args)
     projection = _load_projection(args.bundle, args.name).to(device)
+    return {
+        "projection": projection,
+        "weight": _array(args.weight),
+        "inputs": _array(args.inputs),
+        "workload": args.workload,
+        "bias": _array(args.bias) if args.bias is not None else None,
+        **options,
+    }
+
+
+def _benchmark(args):
+    report = benchmark_projection(
+        **_measure_inputs(args), warmup=args.warmup, repeats=args.repeats
+    )
+    report["projection_name"] = args.name
+    print(json.dumps(report, indent=2, allow_nan=False))
+
+
+def _evaluate(args):
     report = evaluate_projection(
-        projection,
-        _array(args.weight),
-        _array(args.inputs),
-        workload=args.workload,
-        bias=_array(args.bias) if args.bias is not None else None,
+        **_measure_inputs(args),
         atol=args.atol,
         rtol=args.rtol,
         batch_rows=args.batch_rows,
-        **options,
     )
     report["projection_name"] = args.name
     print(json.dumps(report, indent=2, allow_nan=False))
@@ -521,17 +536,29 @@ def main(argv=None):
     evaluate = commands.add_parser(
         "evaluate", help="Measure output error and stored tensor bytes."
     )
-    evaluate.add_argument("bundle", type=Path)
-    evaluate.add_argument("weight", type=Path)
-    evaluate.add_argument("inputs", type=Path)
-    evaluate.add_argument(
-        "--workload", required=True, help="Name for the evaluation input set."
+    benchmark = commands.add_parser(
+        "benchmark",
+        help="Time direct, prepared and dense projections on the same input.",
     )
-    evaluate.add_argument("--name", default="projection")
-    _add_inference_options(evaluate)
-    evaluate.add_argument(
-        "--bias", type=Path, help="Use this bias for the dense reference."
+    for command in (evaluate, benchmark):
+        command.add_argument("bundle", type=Path)
+        command.add_argument("weight", type=Path)
+        command.add_argument("inputs", type=Path)
+        command.add_argument(
+            "--workload", required=True, help="Name for the evaluation input set."
+        )
+        command.add_argument("--name", default="projection")
+        _add_inference_options(command)
+        command.add_argument(
+            "--bias", type=Path, help="Use this bias for the dense reference."
+        )
+    benchmark.add_argument(
+        "--warmup", type=int, default=2, help="Untimed rounds after the first calls."
     )
+    benchmark.add_argument(
+        "--repeats", type=int, default=9, help="Recorded rounds per operation."
+    )
+    benchmark.set_defaults(handler=_benchmark)
     evaluate.add_argument(
         "--atol", type=float, default=0.0, help="Absolute error tolerance (default: 0)."
     )
