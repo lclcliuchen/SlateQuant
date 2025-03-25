@@ -63,3 +63,29 @@ def test_existing_distinct_destination_can_be_replaced(tmp_path, operands):
     main(["pack", str(weight), str(bundle)])
     main(["run", str(bundle), str(samples), str(out)])
     np.testing.assert_allclose(np.load(out), np.full((5, 3), 8.0), atol=1e-5)
+
+
+@pytest.mark.parametrize(
+    "flag",
+    ["--cuda-tiled", "--cuda-mma", "--cuda-quantize", "--fuse-cuda-epilogue"],
+)
+def test_evaluation_rejects_unavailable_cuda_modes(operands, tmp_path, capsys, flag):
+    weight, _, inputs = operands
+    bundle = tmp_path / "layer"
+    main(["pack", str(weight), str(bundle)])
+    with pytest.raises(SystemExit) as error:
+        main(
+            [
+                "evaluate",
+                str(bundle),
+                str(weight),
+                str(inputs),
+                "--workload",
+                "cpu",
+                flag,
+            ]
+        )
+    assert error.value.code == 2
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert "requires a CUDA" in output.err

@@ -141,6 +141,32 @@ def _run(args):
         np.save(stream, output.cpu().numpy(), allow_pickle=False)
 
 
+def _add_inference_options(command):
+    command.add_argument(
+        "--device", default="cpu", help="Execution device (cpu, cuda, or cuda:<index>)."
+    )
+    command.add_argument(
+        "--fuse-cuda-epilogue",
+        action="store_true",
+        help="Fuse supported residual and bias additions into the CUDA kernel.",
+    )
+    command.add_argument(
+        "--cuda-tiled",
+        action="store_true",
+        help="Use shared-memory CUDA kernels for eligible packed projections.",
+    )
+    command.add_argument(
+        "--cuda-mma",
+        action="store_true",
+        help="Use CUDA warp MMA for eligible dense integer and structured 2:4 projections.",
+    )
+    command.add_argument(
+        "--cuda-quantize",
+        action="store_true",
+        help="Quantize and pack symmetric, affine or minimum-offset activations on CUDA.",
+    )
+
+
 def _inference_options(device, args):
     options = {"fuse_cuda_epilogue": args.fuse_cuda_epilogue}
     for option in ("cuda_tiled", "cuda_mma", "cuda_quantize"):
@@ -233,9 +259,9 @@ def _shard_checkpoint(args):
 
 
 def _evaluate(args):
-    projection = _load_projection(args.bundle, args.name).to(
-        _execution_device(args.device)
-    )
+    device = _execution_device(args.device)
+    options = _inference_options(device, args)
+    projection = _load_projection(args.bundle, args.name).to(device)
     report = evaluate_projection(
         projection,
         _array(args.weight),
@@ -245,6 +271,7 @@ def _evaluate(args):
         atol=args.atol,
         rtol=args.rtol,
         batch_rows=args.batch_rows,
+        **options,
     )
     report["projection_name"] = args.name
     print(json.dumps(report, indent=2, allow_nan=False))
@@ -468,14 +495,7 @@ def main(argv=None):
     run.add_argument("inputs", type=Path)
     run.add_argument("output", type=Path)
     run.add_argument("--name", default="projection")
-    run.add_argument(
-        "--device", default="cpu", help="Execution device (cpu, cuda, or cuda:<index>)."
-    )
-    run.add_argument(
-        "--fuse-cuda-epilogue",
-        action="store_true",
-        help="Fuse supported residual and bias additions into the CUDA kernel.",
-    )
+    _add_inference_options(run)
     run.set_defaults(handler=_run)
 
     many = commands.add_parser(
@@ -487,31 +507,8 @@ def main(argv=None):
     many.add_argument(
         "--name", dest="names", action="append", help="projection to include, in order"
     )
-    many.add_argument(
-        "--device", default="cpu", help="Execution device (cpu, cuda, or cuda:<index>)."
-    )
-    many.add_argument(
-        "--fuse-cuda-epilogue",
-        action="store_true",
-        help="Fuse supported residual and bias additions into the CUDA kernel.",
-    )
+    _add_inference_options(many)
     many.set_defaults(handler=_run_many)
-    for command in (run, many):
-        command.add_argument(
-            "--cuda-tiled",
-            action="store_true",
-            help="Use shared-memory CUDA kernels for eligible packed projections.",
-        )
-        command.add_argument(
-            "--cuda-mma",
-            action="store_true",
-            help="Use CUDA warp MMA for eligible dense integer and structured 2:4 projections.",
-        )
-        command.add_argument(
-            "--cuda-quantize",
-            action="store_true",
-            help="Quantize and pack symmetric or affine activations in a single CUDA launch.",
-        )
 
     inspect = commands.add_parser(
         "inspect",
@@ -531,9 +528,7 @@ def main(argv=None):
         "--workload", required=True, help="Name for the evaluation input set."
     )
     evaluate.add_argument("--name", default="projection")
-    evaluate.add_argument(
-        "--device", default="cpu", help="Execution device (cpu, cuda, or cuda:<index>)."
-    )
+    _add_inference_options(evaluate)
     evaluate.add_argument(
         "--bias", type=Path, help="Use this bias for the dense reference."
     )
