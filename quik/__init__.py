@@ -2,6 +2,7 @@
 
 from ._shards import ShardPublicationDurabilityError, inspect_sharded_model_checkpoint
 from .archive import load_bundle, save_bundle
+from .benchmark import benchmark_projection
 from .budget import (
     PrecisionBudgetResult,
     PrecisionCandidate,
@@ -86,6 +87,7 @@ __all__ = [
     "SmoothingCalibrationResult",
     "SmoothingTrial",
     "StockBlockPlan",
+    "benchmark_projection",
     "calibrate_model",
     "calibrate_model_progressively",
     "calibrate_projection",
