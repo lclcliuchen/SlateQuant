@@ -6,6 +6,7 @@ import torch
 
 from quik import (
     PackedProjection,
+    benchmark_cached_continuation,
     checkpoint,
     inspect_sharded_model_checkpoint,
     iter_cached_greedy,
@@ -268,3 +269,126 @@ def test_decode_cli_uses_fresh_sharded_template_without_copy(
     assert caught.value.code == 2
     output = capsys.readouterr()
     assert not output.out and "checkpoint shard hash mismatch" in output.err.lower()
+
+
+@pytest.mark.parametrize("architecture", ["gpt2", "llama"])
+def test_fixed_continuation_benchmark_uses_identical_prefixes_and_fresh_caches(
+    architecture,
+):
+    dense, name = fixture(architecture)
+    candidate = pack(dense, name)
+    prompt, continuation = [1, 7, 4, 2], [4, 1, 9, 32]
+    order = []
+    inputs = {"reference": [], "candidate": []}
+
+    def observe(which):
+        def remember(module, args, kwargs):
+            if kwargs["past_key_values"] is None:
+                order.append(which)
+            inputs[which].extend(kwargs["input_ids"][0].tolist())
+
+        return remember
+
+    with (
+        candidate.register_forward_pre_hook(observe("candidate"), with_kwargs=True),
+        dense.register_forward_pre_hook(observe("reference"), with_kwargs=True),
+    ):
+        report = benchmark_cached_continuation(
+            candidate,
+            iter(prompt),
+            iter(continuation),
+            workload="common-prefix",
+            reference=dense,
+            prefill_chunk_size=3,
+            warmup=1,
+            repeats=2,
+        )
+    assert order == ["candidate", "reference"] * 3 + ["reference", "candidate"]
+    assert report["scored_tokens"] == 4
+    assert report["prompt_tokens"] == 4
+    assert len(report["token_sha256"]) == 64
+    assert json.loads(json.dumps(report, allow_nan=False)) == report
+    output_losses = {}
+    for label, model in (("candidate", candidate), ("reference", dense)):
+        assert inputs[label] == (prompt + continuation[:-1]) * 4
+        record = report[label]
+        assert record["peak_cached_tokens"] == 7
+        assert record["peak_cache_bytes"] == 7 * (
+            256 if architecture == "gpt2" else 128
+        )
+        times = record["timings"]
+        assert all(t["first_call_ns"] > 0 for t in times.values())
+        assert all(len(t["samples_ns"]) == 2 for t in times.values())
+        for i, total in enumerate(times["complete"]["samples_ns"]):
+            assert (
+                total
+                == times["first_score"]["samples_ns"][i]
+                + times["following_scores"]["samples_ns"][i]
+            )
+        tokens = torch.tensor([prompt + continuation])
+        with torch.no_grad():
+            logits = (
+                model(tokens, use_cache=False).logits[0, len(prompt) - 1 : -1].double()
+            )
+        labels = torch.tensor(continuation)
+        expected = torch.nn.functional.cross_entropy(logits, labels)
+        output_losses[label] = float(expected)
+        assert record["mean_negative_log_likelihood"] == pytest.approx(
+            expected.item(), abs=1e-6
+        )
+        assert record["top1_correct"] == int((logits.argmax(-1) == labels).sum())
+    assert report["comparison"]["mean_nll_delta"] == pytest.approx(
+        output_losses["candidate"] - output_losses["reference"], abs=2e-6
+    )
+
+
+def test_single_target_has_no_cached_followup_latency():
+    model, _ = fixture("llama")
+    measured = benchmark_cached_continuation(
+        model, [1, 2, 3], [4], workload="single", warmup=0, repeats=1
+    )
+    assert "reference" not in measured
+    assert "comparison" not in measured
+    times = measured["candidate"]["timings"]
+    assert times["following_scores"] is None
+    assert times["complete"] == times["first_score"]
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"context_size": 1},
+        {"context_size": 21},
+        {"context_size": 3},
+        {"prompt_tokens": []},
+        {"continuation_tokens": []},
+        {"workload": " "},
+        {"prefill_chunk_size": 0},
+        {"max_cache_bytes": 1},
+    ],
+)
+def test_cached_benchmark_rejects_invalid_inputs_before_forward(kwargs):
+    model, _ = fixture("gpt2")
+    calls = []
+    args = dict(prompt_tokens=[1, 2], continuation_tokens=[5, 6], workload="invalid")
+    with model.register_forward_pre_hook(lambda m, args: calls.append(m)):
+        with pytest.raises(ValueError):
+            benchmark_cached_continuation(model, **(args | kwargs))
+    assert not calls
+
+
+def test_cached_benchmark_rejects_nondeterminism_in_the_warmup():
+    model, _ = fixture("gpt2")
+    calls = []
+
+    def change_logits(module, args, result):
+        calls.append(1)
+        if len(calls) == 2:
+            result.logits[..., 8] = 10
+
+    with model.register_forward_hook(change_logits):
+        with pytest.raises(ValueError, match="between trials"):
+            benchmark_cached_continuation(
+                model, [3, 4], [8], workload="unstable", warmup=1, repeats=1
+            )
+    assert len(calls) == 2

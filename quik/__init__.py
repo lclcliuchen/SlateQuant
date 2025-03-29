@@ -9,6 +9,7 @@ from .budget import (
     PrecisionTrial,
     plan_precision_budget,
 )
+from .cached_benchmark import benchmark_cached_continuation
 from .calibration import CalibrationResult, calibrate_projection
 from .causal import (
     CausalDocument,
@@ -88,6 +89,7 @@ __all__ = [
     "SmoothingCalibrationResult",
     "SmoothingTrial",
     "StockBlockPlan",
+    "benchmark_cached_continuation",
     "benchmark_projection",
     "calibrate_model",
     "calibrate_model_progressively",
