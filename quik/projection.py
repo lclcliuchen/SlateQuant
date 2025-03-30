@@ -24,6 +24,7 @@ from .prepared import PreparedActivations, _ActivationLayout
 
 _CPU = torch.device("cpu")
 _CPU_ACTIVATION_TILE_ELEMENTS = 1 << 18
+_CPU_SINGLE_ROW_WEIGHT_ELEMENTS = 1 << 18
 _SPARSE_TILE_ELEMENTS = 1 << 18
 _SPARSE_INT8_OUTPUT_TILE = 512
 _SPARSE_INT8_ROW_TILE = 128
@@ -281,11 +282,69 @@ def _cpu_activation_groups(geometry, rows, included, prepared_groups, *, batch_r
         )
 
 
+def _cpu_single_row_products(projections, groups, *, packed):
+    geometry = projections[0].shape
+    width = geometry.stored_width
+    tail = geometry.inputs - (geometry.groups - 1) * width
+    codes, scales, zeros, minimums = groups
+    if packed and geometry.activation_bits == 4:
+        codes = signed_codes(codes, 4)
+    activations = codes[0, :, :width].to(torch.int32).unsqueeze(2)
+    activation_steps = scales.T
+    zero_points = zeros.T if zeros is not None else None
+    activation_minimums = minimums.T if minimums is not None else None
+
+    outputs = []
+    for layer in projections:
+        weights = signed_codes(layer.codes, layer.shape.bits)[..., :width].to(
+            torch.int32
+        )
+        if tail < width:
+            weights[:, -1, tail:].zero_()
+        dot = torch.bmm(weights.transpose(0, 1), activations).squeeze(2)
+        sums = weights.sum(dim=-1, dtype=torch.int64).T if zeros is not None else None
+        scaled = _rescale_products(
+            dot,
+            activation_steps,
+            layer.scales.T,
+            zero_points,
+            sums,
+            activation_minimums,
+        )
+        output = torch.zeros(layer.shape.outputs, dtype=torch.float64, device=_CPU)
+        # Use the same FP64 group accumulation order as the streaming path.
+        for group in scaled.unbind(0):
+            output.add_(group)
+        outputs.append(output.unsqueeze(0))
+    return outputs
+
+
 def _cpu_group_products(projections, rows, included, prepared_groups):
     geometry = projections[0].shape
     row_count = (
         rows.shape[0] if prepared_groups is None else prepared_groups[0].shape[0]
     )
+    if (
+        row_count == 1
+        and geometry.groups > 1
+        and all(
+            layer.masks is None
+            and layer.codes.numel() * (8 // layer.shape.bits)
+            <= _CPU_SINGLE_ROW_WEIGHT_ELEMENTS
+            for layer in projections
+        )
+    ):
+        packed = prepared_groups is not None
+        groups = (
+            prepared_groups
+            if packed
+            else _grouped_activation_codes(rows, geometry, included)
+        )
+        try:
+            return _cpu_single_row_products(projections, groups, packed=packed)
+        except NotImplementedError:
+            pass
+
     outputs = [
         torch.zeros((row_count, layer.shape.outputs), dtype=torch.float64, device=_CPU)
         for layer in projections
@@ -303,7 +362,7 @@ def _cpu_group_products(projections, rows, included, prepared_groups):
     pairs = tuple(zip(projections, outputs, strict=True))
     batch_raw = (
         prepared_groups is None
-        and len(projections) > 1
+        and (len(projections) > 1 or row_count == 1)
         and geometry.groups > 1
         and row_count * geometry.groups * geometry.stored_width
         <= _CPU_ACTIVATION_TILE_ELEMENTS
