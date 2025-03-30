@@ -14,6 +14,7 @@ from ._cuda import require_cuda_device
 from ._shards import _DEFAULT_SHARD_BYTES, inspect_sharded_model_checkpoint
 from .archive import atomic_output, load_bundle, save_bundle
 from .benchmark import benchmark_projection
+from .cached_benchmark import add_cached_benchmark_command
 from .calibration import calibrate_projection
 from .checkpoint import _DEFAULT_TENSOR_LIMIT, shard_model_checkpoint
 from .evaluation import evaluate_projection
@@ -585,6 +586,7 @@ def main(argv=None):
     shard.add_argument("--max-tensor-bytes", type=int, default=_DEFAULT_TENSOR_LIMIT)
     shard.set_defaults(handler=_shard_checkpoint)
     add_decode_command(commands)
+    add_cached_benchmark_command(commands)
     _add_stock_packing(commands)
     add_stock_evaluation_command(commands)
     args = parser.parse_args(argv)

@@ -591,3 +591,71 @@ def test_cache_score_preflight_validates_every_target_and_limits_iterator():
             list(iter_cached_scores(model, [1], [2], max_cache_bytes=1))
     assert calls == []
     assert visits == list(range(5))
+
+
+def test_cli_reports_fixed_token_timings_from_packed_shards_and_stock_files(
+    tmp_path, capsys
+):
+    _, source, docs = _source(tmp_path, "llama", split=True)
+    output = tmp_path / "shards"
+    pack_stock_checkpoint(
+        source,
+        docs,
+        output,
+        layers=StockBlockPlan(),
+        context_size=4,
+        max_shard_bytes=512,
+    )
+    tokens = tmp_path / "heldout.json"
+    tokens.write_text("[9, 10, 11, 3, 4, 8, 7, 6]")
+    command = [
+        "benchmark-stock",
+        str(output),
+        str(source / "config.json"),
+        str(tokens),
+        "--workload",
+        "paired",
+        "--prompt-length",
+        "3",
+        "--max-targets",
+        "4",
+        "--warmup",
+        "0",
+        "--repeats",
+        "2",
+        "--prefill-chunk-size",
+        "2",
+    ]
+    assert main(command + ["--reference", str(source)]) == 0
+    paired = json.loads(capsys.readouterr().out)
+    assert paired["scored_tokens"] == 4
+    assert paired["context_size"] == 7
+    assert paired["comparison"]["top1_agreement_count"] <= 4
+    assert (
+        paired["candidate"]["peak_cache_bytes"]
+        == paired["reference"]["peak_cache_bytes"]
+    )
+    assert main(command) == 0
+    single = json.loads(capsys.readouterr().out)
+    assert single["token_sha256"] == paired["token_sha256"]
+    assert "reference" not in single
+    assert (
+        single["candidate"]["mean_negative_log_likelihood"]
+        == paired["candidate"]["mean_negative_log_likelihood"]
+    )
+    for option in (
+        "--max-token-bytes",
+        "--max-template-bytes",
+        "--max-cache-bytes",
+        "--max-shard-bytes",
+    ):
+        with pytest.raises(SystemExit) as error:
+            main([*command, option, "1"])
+        assert error.value.code == 2
+        assert not capsys.readouterr().out
+    # Even a target excluded by the scoring cap must be a valid token.
+    tokens.write_text("[9, 10, 11, 3, 4, 8, 7, 37]")
+    with pytest.raises(SystemExit) as error:
+        main(command)
+    assert error.value.code == 2
+    assert "Benchmark token ID" in capsys.readouterr().err

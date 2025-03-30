@@ -5,12 +5,14 @@ from hashlib import sha256
 from itertools import islice
 from json import dumps
 from math import fsum, isfinite
+from pathlib import Path
 from time import perf_counter_ns
 
 import torch
 
 from .benchmark import _counts, _environment, _summary
 from .causal import _registered_payload
+from .checkpoint import _DEFAULT_TENSOR_LIMIT
 from .generation import (
     _DEFAULT_CACHE_BYTES,
     _configuration,
@@ -18,7 +20,8 @@ from .generation import (
     iter_cached_scores,
 )
 from .model_calibration import _positive_integer
-from .stock_evaluation import _check_reference
+from .stock_evaluation import _check_reference, _load_score_pair
+from .transformers_cli import _PROMPT_LIMIT, _TEMPLATE_LIMIT, _json_file
 
 
 def _measure_scores(model, prompt, continuation, settings):
@@ -181,3 +184,75 @@ def benchmark_cached_continuation(
             ),
         }
     return report
+
+
+def _run_cached_benchmark(args):
+    _counts(args.warmup, args.repeats)
+    if not args.workload.strip():
+        raise ValueError("Workload must be a nonempty name")
+    width = _positive_integer(args.prompt_length, "Prompt length")
+    limit = _positive_integer(args.max_token_bytes, "Token JSON byte limit")
+    tokens = _json_file(args.tokens, limit, "benchmark token")
+    if not isinstance(tokens, list) or len(tokens) <= width:
+        raise ValueError("Expected one token array including a prompt and continuation")
+    count = len(tokens) - width
+    if args.max_targets is not None:
+        count = min(count, _positive_integer(args.max_targets, "Target limit"))
+    context = width + count
+    packed, reference, geometry = _load_score_pair(
+        args.checkpoint,
+        args.config,
+        args.reference,
+        context,
+        max_template_bytes=args.max_template_bytes,
+        max_tensor_bytes=args.max_tensor_bytes,
+        max_shard_bytes=args.max_shard_bytes,
+    )
+    for token in tokens:
+        _token_id(token, geometry.vocabulary, "Benchmark token ID")
+    report = benchmark_cached_continuation(
+        packed,
+        tokens[:width],
+        tokens[width:context],
+        workload=args.workload,
+        reference=reference,
+        context_size=context,
+        prefill_chunk_size=args.prefill_chunk_size,
+        max_cache_bytes=args.max_cache_bytes,
+        warmup=args.warmup,
+        repeats=args.repeats,
+    )
+    print(dumps(report, indent=2, allow_nan=False))
+
+
+def add_cached_benchmark_command(commands):
+    parser = commands.add_parser(
+        "benchmark-stock", help="Time fixed-token scoring with fresh CPU KV caches."
+    )
+    parser.add_argument("checkpoint", type=Path, help="Packed file or shard directory.")
+    parser.add_argument("config", type=Path, help="Matching local config.json.")
+    parser.add_argument("tokens", type=Path, help="One JSON array of token IDs.")
+    parser.add_argument(
+        "--workload", required=True, help="Name of the request profile."
+    )
+    parser.add_argument(
+        "--reference", type=Path, help="Local dense Safetensors directory."
+    )
+    parser.add_argument(
+        "--prompt-length",
+        required=True,
+        type=int,
+        help="Number of initial input tokens.",
+    )
+    parser.add_argument(
+        "--max-targets", type=int, help="Score at most this many IDs after the prompt."
+    )
+    parser.add_argument("--prefill-chunk-size", type=int, default=128)
+    parser.add_argument("--max-cache-bytes", type=int, default=_DEFAULT_CACHE_BYTES)
+    parser.add_argument("--max-token-bytes", type=int, default=_PROMPT_LIMIT)
+    parser.add_argument("--max-template-bytes", type=int, default=_TEMPLATE_LIMIT)
+    parser.add_argument("--max-tensor-bytes", type=int, default=_DEFAULT_TENSOR_LIMIT)
+    parser.add_argument("--max-shard-bytes", type=int)
+    parser.add_argument("--warmup", type=int, default=1)
+    parser.add_argument("--repeats", type=int, default=5)
+    parser.set_defaults(handler=_run_cached_benchmark)

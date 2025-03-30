@@ -152,6 +152,48 @@ def _check_reference(dense, packed, context_size):
         )
 
 
+def _load_score_pair(
+    checkpoint,
+    config,
+    reference,
+    context_size,
+    *,
+    max_template_bytes,
+    max_tensor_bytes,
+    max_shard_bytes,
+):
+    """Check the requested context before allocating a matching reference model."""
+    template_limit = _positive_integer(max_template_bytes, "Template tensor byte limit")
+    tensor_limit = _positive_integer(max_tensor_bytes, "Checkpoint tensor byte limit")
+    if max_shard_bytes is not None:
+        max_shard_bytes = _positive_integer(
+            max_shard_bytes, "Checkpoint shard byte limit"
+        )
+    model_class, model_config = _stock_config(
+        _json_file(Path(config), _CONFIG_LIMIT, "model configuration")
+    )
+    geometry = _configuration(model_config, 4)
+    if context_size > geometry.context:
+        raise ValueError(
+            f"Context size exceeds the model context limit of {geometry.context}"
+        )
+    packed = _load_owned_model_checkpoint(
+        checkpoint,
+        lambda: _build_template(model_class, model_config, template_limit),
+        max_tensor_bytes=tensor_limit,
+        max_shard_bytes=max_shard_bytes,
+    )
+    if reference is not None:
+        from .stock_import import load_stock_model
+
+        dense = load_stock_model(
+            reference, max_template_bytes=template_limit, max_tensor_bytes=tensor_limit
+        )
+    else:
+        dense = None
+    return packed, dense, geometry
+
+
 def score_stock_checkpoint(
     checkpoint,
     config,
@@ -180,26 +222,17 @@ def score_stock_checkpoint(
     max_document_tokens = _positive_integer(
         max_document_tokens, "Token document token limit"
     )
-    template_limit = _positive_integer(max_template_bytes, "Template tensor byte limit")
-    tensor_limit = _positive_integer(max_tensor_bytes, "Checkpoint tensor byte limit")
-    if max_shard_bytes is not None:
-        max_shard_bytes = _positive_integer(
-            max_shard_bytes, "Checkpoint shard byte limit"
-        )
-    model_class, model_config = _stock_config(
-        _json_file(Path(config), _CONFIG_LIMIT, "model configuration")
-    )
-    geometry = _configuration(model_config, 4)
-    if context_size > geometry.context:
-        raise ValueError(
-            f"Context size exceeds the model context limit of {geometry.context}"
-        )
-    packed = _load_owned_model_checkpoint(
+    packed, dense, geometry = _load_score_pair(
         checkpoint,
-        lambda: _build_template(model_class, model_config, template_limit),
-        max_tensor_bytes=tensor_limit,
+        config,
+        reference,
+        context_size,
+        max_template_bytes=max_template_bytes,
+        max_tensor_bytes=max_tensor_bytes,
         max_shard_bytes=max_shard_bytes,
     )
+    if dense is not None:
+        _check_reference(dense, packed, context_size)
     options = {
         "workload": workload,
         "context_size": context_size,
@@ -207,15 +240,6 @@ def score_stock_checkpoint(
         "max_windows": max_windows,
         "forward": stock_causal_forward,
     }
-    if reference is not None:
-        from .stock_import import load_stock_model
-
-        dense = load_stock_model(
-            reference, max_template_bytes=template_limit, max_tensor_bytes=tensor_limit
-        )
-        _check_reference(dense, packed, context_size)
-    else:
-        dense = None
     with closing(
         iter_stock_token_documents(
             documents,
@@ -230,7 +254,7 @@ def score_stock_checkpoint(
             report = evaluate_causal_lm(packed, corpus, **options)
             report["packed"] = report.pop("dense")
             report["storage"]["packed_model"] = report["storage"].pop("dense_model")
-    report["model_type"] = model_config.model_type
+    report["model_type"] = packed.config.model_type
     return report
 
 
