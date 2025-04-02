@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from math import isfinite
 
 import torch
+from torch.nn import functional as F
 
 from ._gptq import (
     _DEFAULT_BLOCK_SIZE,
@@ -24,6 +25,9 @@ from .projection import (
     rank_residual_columns,
 )
 
+_SCORE_CACHE_BYTES = 8 << 20
+_SCORE_CACHE_BATCHES = 128
+
 
 @dataclass(frozen=True)
 class CalibrationResult:
@@ -39,11 +43,39 @@ class CalibrationResult:
     sparsegpt_mean_squared_error: float | None = None
 
 
-def _output_mse(projection, rows, weight, bias, batch_rows):
+def _prepared_scoring_batches(projection, rows, weight, bias, batch_rows):
+    geometry = projection.shape
+    codes = (geometry.stored_width * geometry.activation_bits + 7) // 8
+    metadata = (
+        1
+        + (geometry.activation_mode != "symmetric")
+        + (geometry.activation_mode == "min-offset")
+    )
+    row_bytes = (
+        geometry.groups * (codes + 4 * metadata)
+        + 4 * projection.residual_columns.numel()
+        + 8 * geometry.outputs
+    )
+    batch_count = (len(rows) + batch_rows - 1) // batch_rows
+    if len(rows) * row_bytes > _SCORE_CACHE_BYTES or batch_count > _SCORE_CACHE_BATCHES:
+        return None
+    return tuple(
+        (projection.prepare_activations(batch), F.linear(batch.double(), weight, bias))
+        for batch in rows.split(batch_rows)
+    )
+
+
+def _output_mse(projection, rows, weight, bias, batch_rows, *, prepared_batches=None):
     squared_error = 0.0
-    for actual, expected in _projection_output_batches(
-        projection, rows, weight, bias, batch_rows
-    ):
+    batches = (
+        _projection_output_batches(projection, rows, weight, bias, batch_rows)
+        if prepared_batches is None
+        else (
+            (projection(inputs).double(), expected)
+            for inputs, expected in prepared_batches
+        )
+    )
+    for actual, expected in batches:
         squared_error += (actual - expected).square().sum().item()
     return squared_error / (len(rows) * weight.shape[0])
 
@@ -117,15 +149,15 @@ def calibrate_projection(
     best = PackedProjection._pack_weight(source, shape, **options)
     reference_weight = source.double()
     reference_bias = best.bias.double() if best.bias is not None else None
-    baseline = _output_mse(best, rows, reference_weight, reference_bias, batch_rows)
+    reference = (rows, reference_weight, reference_bias, batch_rows)
+    prepared_batches = _prepared_scoring_batches(best, *reference)
+    baseline = _output_mse(best, *reference, prepared_batches=prepared_batches)
     best_error = baseline
     for clip in (0.875, 0.75, 0.625, 0.5):
         candidate = PackedProjection._pack_weight(
             source, shape, weight_clip=clip, **options
         )
-        error = _output_mse(
-            candidate, rows, reference_weight, reference_bias, batch_rows
-        )
+        error = _output_mse(candidate, *reference, prepared_batches=prepared_batches)
         if error < best_error:
             best, best_clip, best_error = candidate, clip, error
     if not isfinite(best_error):
@@ -146,11 +178,7 @@ def calibrate_projection(
             batch_rows=batch_rows,
         )
         candidate_mse = _output_mse(
-            candidate,
-            rows,
-            reference_weight,
-            reference_bias,
-            batch_rows,
+            candidate, *reference, prepared_batches=prepared_batches
         )
         if isfinite(candidate_mse):
             feedback_mse = candidate_mse

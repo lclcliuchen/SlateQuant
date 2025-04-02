@@ -2,7 +2,7 @@ import pytest
 import torch
 from torch.nn import functional as F
 
-from quik import PackedProjection, calibrate_projection
+from quik import PackedProjection, calibrate_projection, calibration
 
 
 def test_clipping_recovers_useful_small_weights_on_calibration_and_held_out_rows():
@@ -71,3 +71,100 @@ def test_calibration_validates_batch_size_shape_and_finite_outputs():
         calibrate_projection(weights, torch.empty(0, 2))
     with pytest.raises(ValueError, match="No clipping candidate"):
         calibrate_projection(weights, torch.tensor([[1e38, 1e38]]))
+
+
+@pytest.mark.parametrize(
+    ("method", "sparsity", "bits", "activation_bits", "mode", "precision"),
+    [
+        ("clip", "dense", 4, 4, "symmetric", None),
+        ("gptq", "dense", 4, 8, "affine", None),
+        ("sparsegpt", "2:4", 8, 8, "min-offset", "bfloat16"),
+    ],
+)
+def test_calibration_reuses_inputs_and_reference_with_exact_streaming_result(
+    monkeypatch, method, sparsity, bits, activation_bits, mode, precision
+):
+    generator = torch.Generator().manual_seed(72584)
+    weights = torch.randn(7, 39, generator=generator)
+    samples = torch.randn(17, 78, generator=generator)[:, ::2]
+    samples[:, 4:8] = 0.875 * samples[:, :4] + 0.125 * samples[:, 4:8]
+    samples[:, 2] = 70000
+    options = {
+        "weight_method": method,
+        "sparsity": sparsity,
+        "bits": bits,
+        "activation_bits": activation_bits,
+        "activation_mode": mode,
+        "activation_dtype": precision,
+        "bias": torch.randn(7, generator=generator),
+        "group_size": 8,
+        "batch_rows": 7,
+        "residual_columns": (2, 38),
+    }
+    if method != "clip":
+        options["gptq_block_size"] = 8
+    with monkeypatch.context() as uncached:
+        uncached.setattr(calibration, "_SCORE_CACHE_BYTES", 0)
+        streaming = calibrate_projection(weights, samples, **options)
+
+    prepare = PackedProjection.prepare_activations
+    linear = F.linear
+    prepared = []
+    references = []
+
+    def track_prepare(self, batch):
+        prepared.append(len(batch))
+        return prepare(self, batch)
+
+    def track_linear(inputs, coefficient, bias=None):
+        if coefficient.shape == weights.shape:
+            assert inputs.dtype == coefficient.dtype == torch.float64
+            references.append(len(inputs))
+        return linear(inputs, coefficient, bias)
+
+    monkeypatch.setattr(PackedProjection, "prepare_activations", track_prepare)
+    monkeypatch.setattr(F, "linear", track_linear)
+    cached = calibrate_projection(weights, samples, **options)
+    assert prepared == references == [7, 7, 3]
+    for field in (
+        "weight_clip",
+        "mean_squared_error",
+        "baseline_mean_squared_error",
+        "weight_method",
+        "clip_mean_squared_error",
+        "gptq_mean_squared_error",
+        "sparsegpt_mean_squared_error",
+    ):
+        assert getattr(cached, field) == getattr(streaming, field)
+    torch.testing.assert_close(
+        cached.projection.state_dict(),
+        streaming.projection.state_dict(),
+        rtol=0,
+        atol=0,
+    )
+
+
+def test_calibration_score_cache_respects_bytes_and_batch_count(monkeypatch):
+    weight = torch.ones(2, 5, dtype=torch.float64)
+    layer = PackedProjection.from_weight(
+        weight, group_size=4, activation_mode="min-offset", residual_columns=(2,)
+    )
+    rows = torch.arange(15.0).reshape(3, 5)
+    max_bytes = 3 * (2 * (2 + 4 * 3) + 4 + 8 * 2)
+    monkeypatch.setattr(calibration, "_SCORE_CACHE_BYTES", max_bytes)
+    batches = calibration._prepared_scoring_batches(layer, rows, weight, None, 2)
+    assert batches is not None
+    assert (
+        sum(inputs.payload_bytes + target.nbytes for inputs, target in batches)
+        == max_bytes
+    )
+
+    def unexpected(*args):
+        pytest.fail("Activation capture should not allocate past either cache bound")
+
+    monkeypatch.setattr(PackedProjection, "prepare_activations", unexpected)
+    monkeypatch.setattr(calibration, "_SCORE_CACHE_BYTES", max_bytes - 1)
+    assert calibration._prepared_scoring_batches(layer, rows, weight, None, 2) is None
+    monkeypatch.setattr(calibration, "_SCORE_CACHE_BYTES", max_bytes)
+    monkeypatch.setattr(calibration, "_SCORE_CACHE_BATCHES", 1)
+    assert calibration._prepared_scoring_batches(layer, rows, weight, None, 2) is None
