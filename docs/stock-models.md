@@ -132,6 +132,14 @@ prefixes. The first selected block has no packed prefix. Nonzero drift in
 later stages measures the change reaching those inputs. Evaluate the final
 model on held-out data to determine its effect on predictions.
 
+The importer owns both decoder graphs. They have separate module registries
+and share the unmodified dense weights and buffers. Each block replacement
+changes only the packed graph. This avoids copying the full parameter set at
+each stage. When you pass your own model and forward adapter to
+[`calibrate_model_progressively`](calibration.md#calibrate-layers-in-forward-order),
+the library isolates the copies so your adapter cannot modify the original
+parameters through those graphs.
+
 ## Plan resources and recover from an error
 
 | Limit | Default | Scope |
@@ -147,8 +155,8 @@ model on held-out data to determine its effect on predictions.
 One-pass calibration retains a sample for every selected projection.
 Progressive calibration needs one set of samples for the first stage and
 two for each later stage. The capacity check takes the largest stage and
-adds eight bytes per possible replay token. It excludes working model copies,
-prompt parsing, attention intermediates and the fitting workspace. Fit
+adds eight bytes per possible replay token. It excludes model tensors, prompt
+parsing, attention intermediates and the fitting workspace. Fit
 fewer blocks or decrease the row and window limits to reduce memory use.
 
 With `--max-shard-bytes N` the output is a new directory of shards. Without it
