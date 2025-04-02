@@ -9,7 +9,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from ._activations import MIN_OFFSET_DTYPES, min_offset_codes
-from ._cpu import integer_mm, use_int8_mm
+from ._cpu import integer_mm, sparse_tile_weights, use_int8_mm, use_sparse_mm
 from ._cuda import MAX_FUSED_RESIDUALS
 from ._cuda import grouped_projection as _cuda_grouped_projection
 from ._cuda import quantize_activations as _cuda_quantize_activations
@@ -372,30 +372,32 @@ def _cpu_group_products(projections, rows, included, prepared_groups):
     )
     for group, (codes, scales, zeros, offsets) in enumerate(groups):
         dense_wide = None
-        native_codes = None
+        tile_codes = None
         sparse_padded = None
         for layer, output in pairs:
             tile_outputs = layer.shape.outputs
             if layer.masks is not None:
                 tile_outputs = min(tile_outputs, sparse_int8_columns)
-            native = use_int8_mm(codes, tile_outputs)
-            if native and native_codes is None:
-                native_codes = codes.contiguous()
+                tiled = use_sparse_mm(codes, tile_outputs)
+            else:
+                tiled = use_int8_mm(codes, tile_outputs)
+            if tiled and tile_codes is None:
+                tile_codes = codes.contiguous()
             if layer.masks is None:
-                if not native and dense_wide is None:
+                if not tiled and dense_wide is None:
                     dense_wide = codes.to(torch.int32)
                 layer._accumulate_dense_group(
                     output,
-                    native_codes if native else dense_wide,
+                    tile_codes if tiled else dense_wide,
                     scales,
                     zeros,
                     offsets,
                     group,
                 )
-            elif native:
+            elif tiled:
                 layer._accumulate_sparse_int8_group(
                     output,
-                    native_codes,
+                    tile_codes,
                     scales,
                     zeros,
                     offsets,
@@ -905,7 +907,9 @@ class PackedProjection(nn.Module):
         )
         for column in range(0, self.shape.outputs, column_batch):
             columns = slice(column, column + column_batch)
-            weights = self._integer_weights(group, width, columns).contiguous()
+            weights = sparse_tile_weights(
+                self._integer_weights(group, width, columns)
+            ).contiguous()
             sums = (
                 weights.sum(dim=-1, dtype=torch.int64)
                 if zero_points is not None

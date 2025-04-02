@@ -146,6 +146,7 @@ def test_single_row_budget_counts_unused_weight_nibbles(monkeypatch):
 
 def test_single_row_int8_opt_in_is_independent_of_the_existing_batch_gate(monkeypatch):
     monkeypatch.setattr(_cpu, "_INT8_MM", object())
+    monkeypatch.setattr(_cpu, "_WIDEN_INT8_CPU_DOTS", False)
     cases = {
         (rows, width): torch.empty(rows, width, dtype=torch.int8)
         for rows, width in ((1, 32), (1, 31), (2, 32), (4, 32))

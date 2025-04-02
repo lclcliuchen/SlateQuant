@@ -20,6 +20,7 @@ from quik import PackedProjection, _cpu, projection, run_projections
 def test_cpu_int8_dispatch_thresholds(
     monkeypatch, rows, width, outputs, dtype, device, expected
 ):
+    monkeypatch.setattr(_cpu, "_WIDEN_INT8_CPU_DOTS", False)
     monkeypatch.setattr(_cpu, "_INT8_MM", object())
     activations = torch.empty((rows, width), dtype=dtype, device=device)
     assert _cpu.use_int8_mm(activations, outputs) is expected
@@ -48,6 +49,7 @@ def test_signed_int8_dot_stays_exact_at_the_accumulator_bound():
 def test_dense_native_products_match_int32_for_shared_prepared_and_raw_inputs(
     monkeypatch, mode, bits, activation_bits, precision
 ):
+    monkeypatch.setattr(_cpu, "_WIDEN_INT8_CPU_DOTS", False)
     rng = torch.Generator().manual_seed(1923)
     options = {
         "group_size": 33,
@@ -108,6 +110,7 @@ def test_dense_native_products_match_int32_for_shared_prepared_and_raw_inputs(
 
 
 def test_unsupported_int8_backend_falls_back_without_changing_products(monkeypatch):
+    monkeypatch.setattr(_cpu, "_WIDEN_INT8_CPU_DOTS", False)
     activations = torch.arange(160, dtype=torch.int32).to(torch.int8).reshape(4, 40)
     weights = torch.arange(1280, dtype=torch.int32).to(torch.int8).reshape(32, 40)
     expected = activations.to(torch.int32) @ weights.to(torch.int32).T
@@ -136,6 +139,7 @@ def test_unsupported_int8_backend_falls_back_without_changing_products(monkeypat
 def test_sparse_int8_expands_bounded_tiles_and_keeps_outputs_exact(
     monkeypatch, bits, mode, activation_bits, precision
 ):
+    monkeypatch.setattr(_cpu, "_WIDEN_INT8_CPU_DOTS", False)
     rng = torch.Generator().manual_seed(8247)
     values = torch.randn(35, 266, generator=rng)[:, ::2]
     values[0, :64] = 0.0
@@ -201,6 +205,7 @@ def test_sparse_int8_expands_bounded_tiles_and_keeps_outputs_exact(
 
 
 def test_sparse_int8_uses_gather_when_budget_cannot_hold_native_width(monkeypatch):
+    monkeypatch.setattr(_cpu, "_WIDEN_INT8_CPU_DOTS", False)
     generator = torch.Generator().manual_seed(4134)
     layer = PackedProjection.from_weight(
         torch.randn(50, 77, generator=generator),
@@ -219,3 +224,70 @@ def test_sparse_int8_uses_gather_when_budget_cannot_hold_native_width(monkeypatc
     monkeypatch.setattr(_cpu, "_INT8_MM", unexpected)
     monkeypatch.setattr(PackedProjection, "_integer_weights", unexpected)
     assert torch.equal(layer(values).view(torch.int32), expected.view(torch.int32))
+
+
+def test_macos_torch28_keeps_bounded_sparse_tiles_and_widens_dot_products(monkeypatch):
+    generator = torch.Generator().manual_seed(8093)
+    values = torch.randn(39, 129, generator=generator)
+    values[0, 0] = -255
+    values[:, 3] = 70000
+    options = {
+        "bits": 8,
+        "group_size": 64,
+        "activation_mode": "min-offset",
+        "residual_columns": (3, 128),
+    }
+    layers = {
+        "query": PackedProjection.from_weight(
+            torch.randn(67, 129, generator=generator), **options
+        ),
+        "key": PackedProjection.from_weight(
+            torch.randn(67, 129, generator=generator), sparsity="2:4", **options
+        ),
+    }
+    with monkeypatch.context() as fallback:
+        fallback.setattr(_cpu, "_INT8_MM", None)
+        fallback.setattr(_cpu, "_WIDEN_INT8_CPU_DOTS", False)
+        expected_batch = run_projections(layers, values)
+        expected_row = run_projections(layers, values[:1])
+
+    def reject_native(*args):
+        pytest.fail("macOS arm64 Torch 2.8 should widen signed dot operands")
+
+    monkeypatch.setattr(_cpu, "_INT8_MM", reject_native)
+    monkeypatch.setattr(_cpu, "_WIDEN_INT8_CPU_DOTS", True)
+    monkeypatch.setattr(_cpu, "_FAST_SINGLE_ROW_INT8", False)
+    monkeypatch.setattr(projection, "_SPARSE_TILE_ELEMENTS", 2048)
+    dots = []
+    integer_mm = projection.integer_mm
+
+    def check_tile(activation, weight):
+        assert activation.dtype == torch.int8
+        assert weight.dtype == torch.int32
+        assert weight.numel() <= projection._SPARSE_TILE_ELEMENTS
+        assert activation.shape[0] * weight.shape[0] <= projection._SPARSE_TILE_ELEMENTS
+        dots.append((activation.shape[0], weight.shape[0], int(activation.min())))
+        actual = integer_mm(activation, weight)
+        expected = activation.to(torch.int64) @ weight.to(torch.int64).T
+        torch.testing.assert_close(actual.to(torch.int64), expected, rtol=0, atol=0)
+        return actual
+
+    monkeypatch.setattr(projection, "integer_mm", check_tile)
+    for name, actual in run_projections(layers, values[:1]).items():
+        assert torch.equal(
+            actual.view(torch.int32), expected_row[name].view(torch.int32)
+        )
+    assert dots == []
+    for name, actual in run_projections(layers, values).items():
+        assert torch.equal(
+            actual.view(torch.int32), expected_batch[name].view(torch.int32)
+        )
+    assert [(rows, columns) for rows, columns, _ in dots] == [
+        (32, 32),
+        (7, 32),
+        (32, 32),
+        (7, 32),
+        (32, 3),
+        (7, 3),
+    ] * 2
+    assert any(minimum == -128 for _, _, minimum in dots)
