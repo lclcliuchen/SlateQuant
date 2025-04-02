@@ -659,3 +659,87 @@ def test_cli_reports_fixed_token_timings_from_packed_shards_and_stock_files(
         main(command)
     assert error.value.code == 2
     assert "Benchmark token ID" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("family", list(_FAMILIES))
+def test_owned_progressive_reuses_tensor_storage_and_matches_fresh_model_replays(
+    tmp_path, monkeypatch, family
+):
+    from dataclasses import asdict
+    from itertools import chain
+
+    from quik import load_stock_model, progressive, stock_calibration
+
+    _, source, docs = _source(tmp_path, family, depth=2)
+    reference = load_stock_model(source)
+    steps = 2
+    policy = StockBlockPlan(
+        LayerCalibrationOptions(
+            group_size=8, activation_bits=4, weight_method="gptq", keep=1
+        ),
+        int8_down=True,
+    )
+    groups = policy.groups(reference.config)
+    settings = dict(max_rows=5, seed=11)
+    oracle = calibrate_model_progressively(
+        reference,
+        {k: v for block in groups for k, v in block.items()},
+        [tuple(block) for block in groups],
+        [torch.tensor([[3, 1, 4, 1, 5, 9]]), torch.tensor([[2, 6, 5]])],
+        max_batches=steps,
+        forward=stock_calibration._backbone,
+        **settings,
+    )
+    saved = tmp_path / "oracle.qmc"
+    save_model_checkpoint(saved, oracle.model)
+    dense_tensors = []
+    observed = []
+    original_prefix = stock_calibration._stock_prefix
+
+    def tracking(model):
+        prefix = original_prefix(model)
+        observed.append((model, prefix))
+        assert {id(m) for m in model.modules()}.isdisjoint(
+            id(m) for m in prefix.modules()
+        )
+        for pairs in (
+            (model.named_parameters(), prefix.named_parameters()),
+            (model.named_buffers(), prefix.named_buffers()),
+        ):
+            for (name, a), (other, b) in zip(*pairs, strict=True):
+                assert name == other and a is b
+        dense_tensors.extend(
+            (tensor, tensor._version)
+            for tensor in chain(model.parameters(), model.buffers())
+        )
+        return prefix
+
+    def no_full_copy(*args, **kwargs):
+        pytest.fail(
+            "the owned calibration pipeline should never clone all dense tensors"
+        )
+
+    monkeypatch.setattr(stock_calibration, "_stock_prefix", tracking)
+    monkeypatch.setattr(progressive, "_private_model", no_full_copy)
+    out = tmp_path / "candidate.qmc"
+    report = pack_stock_checkpoint(
+        source,
+        docs,
+        out,
+        layers=policy,
+        progressive=True,
+        max_windows=steps,
+        context_size=6,
+        **settings,
+    )
+    assert len(observed) == 1
+    original, prefix = observed[0]
+    assert all(tensor._version == version for tensor, version in dense_tensors)
+    assert not any(isinstance(layer, PackedProjection) for layer in original.modules())
+    assert all(
+        isinstance(prefix.get_submodule(name), PackedProjection)
+        for group in groups
+        for name in group
+    )
+    assert [asdict(stage) for stage in oracle.stages] == report["stages"]
+    assert out.read_bytes() == saved.read_bytes()

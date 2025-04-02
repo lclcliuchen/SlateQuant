@@ -2,7 +2,9 @@
 
 from collections.abc import Mapping
 from contextlib import closing
+from copy import deepcopy
 from dataclasses import asdict
+from itertools import chain
 from math import isfinite
 from pathlib import Path
 
@@ -22,7 +24,7 @@ from .model_calibration import (
     _positive_integer,
     calibrate_model,
 )
-from .progressive import calibrate_model_progressively
+from .progressive import _calibrate_stages
 from .stock_blocks import StockBlockPlan
 from .stock_evaluation import (
     _DEFAULT_DOCUMENT_TOKENS,
@@ -59,6 +61,16 @@ def _backbone(model, inputs):
     if not torch.isfinite(hidden).all():
         raise ValueError("Non-finite decoder output during calibration")
     return hidden
+
+
+def _stock_prefix(model):
+    """Separate module registries while sharing the importer's read-only tensors."""
+    shared = {id(value): value for value in chain(model.parameters(), model.buffers())}
+    prefix = deepcopy(model, shared)
+    originals = {id(module) for module in model.modules()}
+    if any(id(module) in originals for module in prefix.modules()):
+        raise ValueError("Stock decoder must have independent module registries")
+    return prefix
 
 
 def _sample_budget(model, layers, groups, max_rows, replay_bytes, limit):
@@ -178,8 +190,13 @@ def pack_stock_checkpoint(
     ) as corpus:
         batches = _inputs(corpus, context_size, counts)
         if progressive:
-            result = calibrate_model_progressively(
-                model, layers, groups, batches, **settings
+            result = _calibrate_stages(
+                model,
+                layers,
+                groups,
+                batches,
+                owned_prefix=_stock_prefix(model),
+                **settings,
             )
             model = result.model
             details["stages"] = [asdict(stage) for stage in result.stages]

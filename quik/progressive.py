@@ -183,8 +183,7 @@ def _activation_drift(dense, progressed):
     return reports
 
 
-def _validate_packed_replay(model, projections, batches, stages, expected, forward):
-    candidate = _private_model(model, projections)
+def _validate_packed_replay(candidate, batches, stages, expected, forward):
     replay = _traced_forward(forward, stages, [], expected)
     for number, batch in enumerate(_replay(batches), 1):
         try:
@@ -225,6 +224,35 @@ def calibrate_model_progressively(
     follow the same order and input shapes after each replacement.
     Only isolated CPU model copies and replay snapshots are changed.
     """
+    return _calibrate_stages(
+        model,
+        layers,
+        groups,
+        calibration_batches,
+        owned_prefix=None,
+        max_rows=max_rows,
+        max_batches=max_batches,
+        seed=seed,
+        batch_rows=batch_rows,
+        forward=forward,
+    )
+
+
+def _calibrate_stages(
+    model,
+    layers,
+    groups,
+    calibration_batches,
+    *,
+    owned_prefix,
+    max_rows,
+    max_batches,
+    seed,
+    batch_rows,
+    forward,
+):
+    # Public callers may have stateful forward adapters. Only the local stock
+    # importer owns both graphs and may reuse a prefix across stages.
     if not isinstance(model, nn.Module):
         raise TypeError("Expected a torch.nn.Module")
     ordered, group_stages = _group_order(layers, groups)
@@ -238,11 +266,11 @@ def calibrate_model_progressively(
     )
     if _registered_payload(model)["uninitialized_tensors"]:
         raise ValueError("Progressive calibration needs materialized CPU model tensors")
-    initial = _private_model(model, {})
-    _, targets = _resolve_targets(initial, layers)
+    initial = model if owned_prefix is not None else _private_model(model, {})
+    paths, targets = _resolve_targets(initial, layers)
     for binding, _ in targets:
         _packing_options(binding, layers[binding.name])
-    del targets
+    del paths, targets
     batches = _bounded_batches(
         calibration_batches, max_batches, "fit", operation=_OPERATION
     )
@@ -253,7 +281,11 @@ def calibrate_model_progressively(
     trace = None
     for index, group in enumerate(ordered):
         options = {name: layers[name] for name in group}
-        reference = initial if index == 0 else _private_model(model, {})
+        if index == 0:
+            reference = initial
+            del initial
+        else:
+            reference = model if owned_prefix is not None else _private_model(model, {})
         dense, trace = _capture(
             reference,
             options,
@@ -264,12 +296,12 @@ def calibrate_model_progressively(
             stages=group_stages,
             expected=trace,
         )
-        if index == 0:
-            del initial
         del reference
         if projections:
             progressed, _ = _capture(
-                _private_model(model, projections),
+                owned_prefix
+                if owned_prefix is not None
+                else _private_model(model, projections),
                 options,
                 batches,
                 max_rows=max_rows,
@@ -282,13 +314,26 @@ def calibrate_model_progressively(
             progressed = dense
         drift = _activation_drift(dense[2], progressed[2])
         fitted = _fit_model_calibration(*progressed, seed=seed, batch_rows=batch_rows)
-        projections.update(fitted.projections)
+        if owned_prefix is None:
+            projections.update(fitted.projections)
+        else:
+            plan_projection_bindings(owned_prefix, fitted.projections).apply()
+            projections.update(
+                {name: owned_prefix.get_submodule(name) for name in group}
+            )
         layer_reports.update(fitted.layers)
         stage_reports.append(ProgressiveStageReport(group, index, drift))
-        del dense, progressed
+        del dense, progressed, fitted
 
-    _validate_packed_replay(model, projections, batches, group_stages, trace, forward)
-    packed = _private_model(model, projections)
+    candidate = (
+        owned_prefix if owned_prefix is not None else _private_model(model, projections)
+    )
+    _validate_packed_replay(candidate, batches, group_stages, trace, forward)
+    del candidate
+    # A user-supplied forward may mutate its input even in evaluation mode.
+    packed = (
+        owned_prefix if owned_prefix is not None else _private_model(model, projections)
+    )
     return ProgressiveCalibrationResult(
         packed,
         projections,
