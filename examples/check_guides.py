@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from contextlib import nullcontext
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -50,10 +51,10 @@ def run_example(script, folder):
     subprocess.run([sys.executable, "-c", script], cwd=folder, check=True, timeout=90)
 
 
-def stock_run(script, folder):
+def run_steps(script, folder):
     # Use only the documented training and inference commands. The build
     # environment already installed the package and controls its dependencies.
-    commands = (line.strip() for line in script.replace("\\\n", " ").splitlines())
+    commands = iter(script.replace("\\\n", " ").splitlines())
     for line in commands:
         args = shlex.split(line)
         if (
@@ -62,25 +63,42 @@ def stock_run(script, folder):
             or args[:4] == ["python", "-m", "pip", "install"]
         ):
             continue
-        if args == ["cd", "byte-run"]:
-            folder /= "byte-run"
+        if args == ["mkdir", "bench-run"]:
+            (folder / "bench-run").mkdir()
+            continue
+        if args in (["cd", "byte-run"], ["cd", "bench-run"]):
+            folder /= args[1]
+            continue
+        if args == ["python", "-", "<<PY"]:
+            source = []
+            for row in commands:
+                if row == "PY":
+                    break
+                source.append(row)
+            else:
+                raise ValueError("Unclosed Python input")
+            run_example("\n".join(source), folder)
             continue
         if args[:2] == ["python", "examples/train_byte_model.py"]:
             args[:2] = [sys.executable, str(ROOT / args[1])]
             subprocess.run(args, cwd=folder, check=True, timeout=90)
             continue
-        if args[0] != "quik" or args[-2] != ">" or Path(args[-1]).name != args[-1]:
+        if len(args) < 2 or args[0] != "quik":
             raise ValueError(f"Unexpected command in CPU workflow: {line}")
-        with (folder / args[-1]).open("xb") as output:
+        out = nullcontext()
+        if args[-2] == ">":
+            if Path(args[-1]).name != args[-1]:
+                raise ValueError("Expected a report filename")
+            out = (folder / args[-1]).open("xb")
+            args = args[:-2]
+        with out as output:
             subprocess.run(
-                [sys.executable, "-m", "quik", *args[1:-2]],
+                [sys.executable, "-m", "quik", *args[1:]],
                 cwd=folder,
                 stdout=output,
                 check=True,
                 timeout=90,
             )
-    records = (folder / "generation.jsonl").read_text(encoding="utf-8").splitlines()
-    assert [json.loads(line)["position"] for line in records] == list(range(16, 20))
     return folder
 
 
@@ -106,7 +124,21 @@ def main():
             if language == "python":
                 run_example(code, folder)
         cpu = dict(guides["stock-models.md"])
-        run_example(cpu["python"], stock_run(cpu["sh"], folder))
+        decoder = run_steps(cpu["sh"], folder)
+        run_example(cpu["python"], decoder)
+        records = (
+            (decoder / "generation.jsonl").read_text(encoding="utf-8").splitlines()
+        )
+        assert [json.loads(line)["position"] for line in records] == list(range(16, 20))
+        layer, checks, chunked = guides["benchmarks.md"]
+        run_example(checks[1], run_steps(layer[1], folder))
+        run_steps(chunked[1], decoder)
+        reports = [
+            json.loads((decoder / filename).read_text(encoding="utf-8"))
+            for filename in ("timing.json", "chunked.json")
+        ]
+        assert reports[0]["token_sha256"] == reports[1]["token_sha256"]
+        assert reports[0]["prefill_chunk_size"] != reports[1]["prefill_chunk_size"]
 
 
 if __name__ == "__main__":
