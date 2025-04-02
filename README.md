@@ -14,6 +14,7 @@ loss and stream greedy decoding.
 | Run an offline GPT-2, Llama, Mistral, OPT or Falcon workflow | [Stock decoder guide](docs/stock-models.md) |
 | Bind projections, restore a model or stream cached tokens | [Model integration](docs/models.md) |
 | Choose precision under a storage limit or measure residual error | [Calibration and evaluation](docs/calibration.md) |
+| Measure projection latency and fixed-token decoding | [Benchmark protocol](docs/benchmarks.md) |
 | Install GPU dependencies and select a CUDA execution path | [CUDA inference](docs/cuda.md) |
 | Inspect the bytes used by dense and 2:4 projection bundles | [Storage format](docs/format.md) |
 

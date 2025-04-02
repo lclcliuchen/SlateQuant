@@ -29,6 +29,9 @@ quik score-stock packed dense/config.json heldout.jsonl \
   --stride 32 > evaluation.json
 quik decode packed dense/config.json prompt.json \
   --max-new-tokens 4 > generation.jsonl
+quik benchmark-stock packed dense/config.json heldout.jsonl \
+  --reference dense --workload fixed-prefix --prompt-length 16 \
+  --max-targets 8 --warmup 1 --repeats 5 > timing.json
 ```
 
 The example uses 32 hidden units, four attention heads and two decoder
@@ -57,6 +60,11 @@ for variant in ["dense", "packed"]:
     print(variant, score[variant]["perplexity"], score[variant]["top1_accuracy"])
 print("Mean change in target loss", score["comparison"]["mean_nll_delta"])
 print("Logical bytes", fit["storage"])
+timing = read("timing.json")
+assert timing["scored_tokens"] == 8
+for side in ["reference", "candidate"]:
+    times = timing[side]["timings"]
+    print(side, times["following_scores"]["scores_per_second"])
 ```
 
 The training report includes the SHA-256 of the exact input bytes. Record
@@ -65,6 +73,11 @@ any numerical comparison. Editing the source text changes the training data.
 A lower perplexity is better. `mean_nll_delta` is the packed mean loss minus
 the dense mean loss. The byte counts sum registered tensor payloads and
 exclude container metadata, temporary tensors and runtime overhead.
+
+Here `heldout.jsonl` contains a single JSON array. The benchmark treats
+its first 16 tokens as context and scores the next eight targets, always
+feeding the observed token. The [benchmark protocol](benchmarks.md)
+describes the intervals and the differences from free-running generation.
 
 ## Use an existing model
 
