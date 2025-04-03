@@ -8,6 +8,8 @@ from torch import nn
 
 from quik import (
     LayerCalibrationOptions,
+    PrecisionBudgetEstimate,
+    estimate_precision_budget,
     load_bundle,
     plan_projection_bindings,
     save_bundle,
@@ -124,6 +126,67 @@ def _tensor_bytes(model):
 
 def _prediction(result):
     return result["prediction"]
+
+
+def test_layout_prices_dense_aliases_without_copy_or_forward(monkeypatch):
+    model = TinyBudgetBlock().eval()
+    groups, *_ = _fixtures()
+    groups["first"]["full"] = groups["second"]["full"] = None
+    versions = [tensor._version for tensor in model.parameters()]
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Estimation must only inspect the model layout")
+
+    monkeypatch.setattr(TinyBudgetBlock, "forward", unexpected)
+    monkeypatch.setattr(TinyBudgetBlock, "__deepcopy__", unexpected, raising=False)
+    assert estimate_precision_budget(model, groups) == PrecisionBudgetEstimate(
+        original_model_bytes=560,
+        fixed_model_bytes=128,
+        minimum_model_bytes=272,
+        maximum_model_bytes=560,
+        layer_bytes={
+            "first": {"full": 288, "w4a8": 96, "w8a4": 128},
+            "second": {"full": 144, "w4a8": 48, "w8a4": 64},
+        },
+    )
+    assert versions == [tensor._version for tensor in model.parameters()]
+    assert model.first is model.alias
+
+
+@pytest.mark.parametrize("sparsity", ["dense", "2:4"])
+@pytest.mark.parametrize("bits", [4, 8])
+def test_layout_matches_fitted_storage_for_padded_residual_weights(bits, sparsity):
+    model = nn.Sequential(nn.Linear(11, 5, bias=False)).eval()
+    option = LayerCalibrationOptions(
+        bits=bits, group_size=8, sparsity=sparsity, keep=2, activation_bits=4
+    )
+    groups = {"0": {"compressed": option}}
+    estimate = estimate_precision_budget(model, groups)
+    data = torch.arange(22).float().reshape(2, 11)
+    result = plan_precision_budget(
+        model,
+        groups,
+        [data],
+        [data.flip(0)],
+        max_model_bytes=estimate.minimum_model_bytes,
+        workload="planned tensor bytes",
+    )
+    assert estimate.maximum_model_bytes == estimate.minimum_model_bytes
+    assert estimate.original_model_bytes == 11 * 5 * 4
+    assert estimate.layer_bytes["0"]["compressed"] == _tensor_bytes(result.model)
+    assert result.measured_model_bytes == estimate.minimum_model_bytes
+
+
+def test_layout_rejects_mutable_training_state_and_ambiguous_layer_paths():
+    model = TinyBudgetBlock()
+    groups, *_ = _fixtures()
+    with pytest.raises(ValueError, match="evaluation mode"):
+        estimate_precision_budget(model, groups)
+    assert model.training
+    with pytest.raises(ValueError, match="tied module"):
+        estimate_precision_budget(model.eval(), {**groups, "alias": groups["first"]})
+    with pytest.raises(ValueError, match="shares a parameter"):
+        estimate_precision_budget(model, {"skip": groups["first"]})
 
 
 def test_real_budget_allocation_counts_aliases_and_unselected_ties_once(tmp_path):

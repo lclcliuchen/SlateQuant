@@ -4,9 +4,11 @@ from ._shards import ShardPublicationDurabilityError, inspect_sharded_model_chec
 from .archive import load_bundle, save_bundle
 from .benchmark import benchmark_projection
 from .budget import (
+    PrecisionBudgetEstimate,
     PrecisionBudgetResult,
     PrecisionCandidate,
     PrecisionTrial,
+    estimate_precision_budget,
     plan_precision_budget,
 )
 from .cached_benchmark import benchmark_cached_continuation
@@ -75,6 +77,7 @@ __all__ = [
     "LinearBinding",
     "ModelCalibrationResult",
     "PackedProjection",
+    "PrecisionBudgetEstimate",
     "PrecisionBudgetResult",
     "PrecisionCandidate",
     "PrecisionTrial",
@@ -96,6 +99,7 @@ __all__ = [
     "calibrate_projection",
     "calibrate_smoothed_projection",
     "compare_causal_lm",
+    "estimate_precision_budget",
     "evaluate_calibrated_causal_lm",
     "evaluate_calibrated_model",
     "evaluate_causal_lm",

@@ -28,6 +28,17 @@ from .projection import PackedProjection, ProjectionShape, _integer
 
 
 @dataclass(frozen=True)
+class PrecisionBudgetEstimate:
+    """Logical tensor bytes for each supported allocation before fitting."""
+
+    original_model_bytes: int
+    fixed_model_bytes: int
+    minimum_model_bytes: int
+    maximum_model_bytes: int
+    layer_bytes: dict[str, dict[str, int]]
+
+
+@dataclass(frozen=True)
 class PrecisionCandidate:
     option: str
     paths: tuple[str, ...]
@@ -253,6 +264,50 @@ def _option_mapping(layer_options):
     return dict(sorted(groups.items()))
 
 
+def _precision_layout(model, groups, original):
+    _, targets = _resolve_targets(model, groups)
+    fixed = _fixed_payload(model, targets)
+    estimates = {
+        binding.name: {
+            label: _estimated_payload(binding, layer, option)
+            for label, option in groups[binding.name].items()
+        }
+        for binding, layer in targets
+    }
+    return targets, PrecisionBudgetEstimate(
+        original_model_bytes=original,
+        fixed_model_bytes=fixed,
+        minimum_model_bytes=fixed
+        + sum(min(row.values()) for row in estimates.values()),
+        maximum_model_bytes=fixed
+        + sum(max(row.values()) for row in estimates.values()),
+        layer_bytes=estimates,
+    )
+
+
+def _original_payload(model):
+    payload = _registered_payload(model)
+    if payload["uninitialized_tensors"]:
+        raise ValueError(
+            "Precision budgeting needs materialized registered model tensors"
+        )
+    return payload["logical_tensor_bytes"]
+
+
+def estimate_precision_budget(model, layer_options):
+    """Price named packing choices on an evaluation-mode CPU model.
+
+    This inspects registered tensors and geometry without copying the model,
+    running a forward pass or reading examples. Count a shared layer once by
+    supplying any one of its registered paths. The bounds exclude checkpoint
+    headers, runtime temporaries and calibration samples.
+    """
+    if not isinstance(model, nn.Module):
+        raise TypeError("Expected a torch.nn.Module")
+    groups = _option_mapping(layer_options)
+    return _precision_layout(model, groups, _original_payload(model))[1]
+
+
 def _bounded_batches(batches, max_batches, phase, *, operation="Precision budget"):
     data = []
     for index, batch in enumerate(islice(batches, max_batches), 1):
@@ -465,23 +520,10 @@ def plan_precision_budget(
         raise ValueError("Calibration seed must be nonnegative")
 
     groups = _option_mapping(layer_options)
-    payload = _registered_payload(model)
-    if payload["uninitialized_tensors"]:
-        raise ValueError(
-            "Precision budgeting needs materialized registered model tensors"
-        )
-    original = payload["logical_tensor_bytes"]
+    original = _original_payload(model)
     reference = _copy_model(model)
-    _, targets = _resolve_targets(reference, groups)
-    fixed = _fixed_payload(reference, targets)
-    estimates = {
-        binding.name: {
-            label: _estimated_payload(binding, layer, option)
-            for label, option in groups[binding.name].items()
-        }
-        for binding, layer in targets
-    }
-    minimum = fixed + sum(min(choices.values()) for choices in estimates.values())
+    targets, layout = _precision_layout(reference, groups, original)
+    fixed, minimum = layout.fixed_model_bytes, layout.minimum_model_bytes
     if minimum > budget:
         return PrecisionBudgetResult(
             "infeasible",
@@ -503,7 +545,7 @@ def plan_precision_budget(
         reference,
         targets,
         groups,
-        estimates,
+        layout.layer_bytes,
         packed,
         fits,
         rank,
