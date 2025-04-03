@@ -29,6 +29,14 @@ copies of the same batches. The helpers restore training flags when they finish.
 For models with multiple inputs, pass `forward(model, batch)`. Use `output(result)`
 to select the output tensor from a structured model response.
 
+During fitting, each projection tries multiple clipping thresholds against
+the same sampled rows. When the prepared activations and FP64 reference
+outputs together fit in 8 MiB of tensor payload and at most 128 batches,
+the scorer reuses them for that projection. Larger samples stream through
+each trial with the same row order and reduction. The limit covers these
+retained tensors only. Weight packing, solver state and temporary outputs
+also need memory.
+
 ### Calibrate layers in forward order
 
 ```python
