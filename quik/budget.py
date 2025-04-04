@@ -21,6 +21,7 @@ from .model_calibration import (
     _packing_options,
     _positive_integer,
     _run_batch,
+    _sample_capacity,
     calibrate_model,
     evaluate_calibrated_model,
 )
@@ -36,6 +37,12 @@ class PrecisionBudgetEstimate:
     minimum_model_bytes: int
     maximum_model_bytes: int
     layer_bytes: dict[str, dict[str, int]]
+    fit_round_bytes: tuple[int, ...] = ()
+
+    @property
+    def sample_capacity_bytes(self):
+        """Largest simultaneous activation reservoir allocation in any fit round."""
+        return max(self.fit_round_bytes, default=0)
 
 
 @dataclass(frozen=True)
@@ -228,9 +235,9 @@ def _fixed_payload(model, targets):
     return sum(_payload_bytes(tensor) for tensor in fixed.values())
 
 
-def _estimated_payload(binding, layer, option):
+def _estimated_payload(binding, layer, option, max_rows):
     if option is None:
-        return _payload_bytes(layer.weight) + _payload_bytes(layer.bias)
+        return _payload_bytes(layer.weight) + _payload_bytes(layer.bias), 0
     keep, _ = _packing_options(binding, option)
     shape = ProjectionShape(
         binding.inputs,
@@ -246,7 +253,7 @@ def _estimated_payload(binding, layer, option):
     size += keep * (8 + 4 * shape.outputs) + _payload_bytes(layer.bias)
     if shape.sparsity == "2:4":
         size += prod(shape.mask_shape)
-    return size
+    return size, _sample_capacity(binding, option, keep, max_rows)
 
 
 def _option_mapping(layer_options):
@@ -264,16 +271,17 @@ def _option_mapping(layer_options):
     return dict(sorted(groups.items()))
 
 
-def _precision_layout(model, groups, original):
+def _precision_layout(model, groups, original, max_rows):
     _, targets = _resolve_targets(model, groups)
     fixed = _fixed_payload(model, targets)
-    estimates = {
-        binding.name: {
-            label: _estimated_payload(binding, layer, option)
-            for label, option in groups[binding.name].items()
-        }
-        for binding, layer in targets
-    }
+    estimates, samples = {}, {}
+    for binding, layer in targets:
+        name = binding.name
+        row = estimates[name] = {}
+        for label, option in groups[name].items():
+            row[label], samples[name, label] = _estimated_payload(
+                binding, layer, option, max_rows
+            )
     return targets, PrecisionBudgetEstimate(
         original_model_bytes=original,
         fixed_model_bytes=fixed,
@@ -282,6 +290,10 @@ def _precision_layout(model, groups, original):
         maximum_model_bytes=fixed
         + sum(max(row.values()) for row in estimates.values()),
         layer_bytes=estimates,
+        fit_round_bytes=tuple(
+            sum(samples[name, label] for name, (label, _) in selected.items())
+            for selected in _fit_rounds(groups)
+        ),
     )
 
 
@@ -294,18 +306,20 @@ def _original_payload(model):
     return payload["logical_tensor_bytes"]
 
 
-def estimate_precision_budget(model, layer_options):
+def estimate_precision_budget(model, layer_options, *, max_rows=128):
     """Price named packing choices on an evaluation-mode CPU model.
 
     This inspects registered tensors and geometry without copying the model,
     running a forward pass or reading examples. Count a shared layer once by
     supplying any one of its registered paths. The bounds exclude checkpoint
-    headers, runtime temporaries and calibration samples.
+    headers and runtime temporaries. Per-round calibration sample capacities
+    count the FP32 rows and optional peak profiles separately.
     """
     if not isinstance(model, nn.Module):
         raise TypeError("Expected a torch.nn.Module")
     groups = _option_mapping(layer_options)
-    return _precision_layout(model, groups, _original_payload(model))[1]
+    max_rows = _positive_integer(max_rows, "Sample capacity")
+    return _precision_layout(model, groups, _original_payload(model), max_rows)[1]
 
 
 def _bounded_batches(batches, max_batches, phase, *, operation="Precision budget"):
@@ -334,10 +348,8 @@ def _bounded_batches(batches, max_batches, phase, *, operation="Precision budget
     return tuple(data)
 
 
-def _fit_candidates(model, groups, fit, max_rows, seed, forward):
+def _fit_rounds(groups):
     # Fit at most one choice per layer per replay, using the same seeded rows.
-    packed = {name: {} for name in groups}
-    fits = {name: {} for name in groups}
     choices = {
         name: [
             (label, option) for label, option in options.items() if option is not None
@@ -345,11 +357,17 @@ def _fit_candidates(model, groups, fit, max_rows, seed, forward):
         for name, options in groups.items()
     }
     for index in range(max(len(values) for values in choices.values())):
-        selected = {
+        yield {
             name: options[index]
             for name, options in choices.items()
             if index < len(options)
         }
+
+
+def _fit_candidates(model, groups, fit, max_rows, seed, forward):
+    packed = {name: {} for name in groups}
+    fits = {name: {} for name in groups}
+    for selected in _fit_rounds(groups):
         data = (_copy_evaluation_batch(value, i) for i, value in enumerate(fit, 1))
         result = calibrate_model(
             _copy_model(model),
@@ -522,7 +540,7 @@ def plan_precision_budget(
     groups = _option_mapping(layer_options)
     original = _original_payload(model)
     reference = _copy_model(model)
-    targets, layout = _precision_layout(reference, groups, original)
+    targets, layout = _precision_layout(reference, groups, original, max_rows)
     fixed, minimum = layout.fixed_model_bytes, layout.minimum_model_bytes
     if minimum > budget:
         return PrecisionBudgetResult(

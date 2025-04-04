@@ -22,6 +22,7 @@ from .model_calibration import (
     _calibration_settings,
     _packing_options,
     _positive_integer,
+    _sample_capacity,
     calibrate_model,
 )
 from .progressive import _calibrate_stages
@@ -82,8 +83,7 @@ def _sample_budget(model, layers, groups, max_rows, replay_bytes, limit):
             raise ValueError(f"Calibration requires backbone layers under {prefix!r}")
         options = layers[binding.name]
         keep, _ = _packing_options(binding, options)
-        peaks = bool(keep) and options.residual_selection == "activation-peak"
-        capacities[binding.name] = 4 * binding.inputs * (max_rows + int(peaks))
+        capacities[binding.name] = _sample_capacity(binding, options, keep, max_rows)
     if groups:
         # The first stage has no packed prefix. Later stages pair fresh
         # dense and packed-prefix rows and release both before moving on.

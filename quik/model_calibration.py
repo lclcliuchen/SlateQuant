@@ -124,6 +124,12 @@ def _gather_activation_rows(tensor, row_ids):
     return tensor[tuple(reversed(indices))]
 
 
+def _sample_capacity(binding, options, keep, max_rows):
+    """Price the FP32 reservoir and its optional feature-peak tensor."""
+    peaks = bool(keep) and options.residual_selection == "activation-peak"
+    return 4 * binding.inputs * (max_rows + int(peaks))
+
+
 class _ActivationReservoir:
     def __init__(self, binding, limit, seed, *, track_peaks=False):
         self.binding = binding

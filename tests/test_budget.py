@@ -144,6 +144,7 @@ def test_layout_prices_dense_aliases_without_copy_or_forward(monkeypatch):
         fixed_model_bytes=128,
         minimum_model_bytes=272,
         maximum_model_bytes=560,
+        fit_round_bytes=(8192, 8192),
         layer_bytes={
             "first": {"full": 288, "w4a8": 96, "w8a4": 128},
             "second": {"full": 144, "w4a8": 48, "w8a4": 64},
@@ -151,6 +152,53 @@ def test_layout_prices_dense_aliases_without_copy_or_forward(monkeypatch):
     )
     assert versions == [tensor._version for tensor in model.parameters()]
     assert model.first is model.alias
+
+
+def test_round_costs_follow_actual_reservoir_allocations(monkeypatch):
+    from quik import model_calibration
+
+    groups, fit, rank, _ = _fixtures()
+    groups["second"] = {
+        "dense": None,
+        "peaks": LayerCalibrationOptions(
+            keep=1, group_size=8, residual_selection="activation-peak"
+        ),
+    }
+    model = TinyBudgetBlock().eval()
+    estimate = estimate_precision_budget(model, groups, max_rows=9)
+    assert estimate.fit_round_bytes == (32 * 19, 32 * 9)
+    assert estimate.sample_capacity_bytes == 32 * 19
+    observed = []
+    original = model_calibration._ActivationReservoir
+
+    def measure(*args, **kwargs):
+        reservoir = original(*args, **kwargs)
+        peaks = 0 if reservoir.peaks is None else reservoir.peaks.nbytes
+        observed.append(reservoir.values.nbytes + peaks)
+        return reservoir
+
+    monkeypatch.setattr(model_calibration, "_ActivationReservoir", measure)
+    plan_precision_budget(
+        model,
+        groups,
+        fit,
+        rank,
+        max_model_bytes=estimate.maximum_model_bytes,
+        max_rows=9,
+        workload="row storage",
+        output=_prediction,
+    )
+    assert (sum(observed[:2]), *observed[2:]) == estimate.fit_round_bytes
+
+
+def test_dense_only_layout_needs_no_fit_reservoir():
+    model = TinyBudgetBlock().eval()
+    layout = estimate_precision_budget(model, {"second": {"full": None}})
+    assert layout.fit_round_bytes == ()
+    assert layout.sample_capacity_bytes == 0
+    assert layout.minimum_model_bytes == layout.original_model_bytes
+    with pytest.raises(ValueError, match="Sample capacity"):
+        estimate_precision_budget(model, {"second": {"full": None}}, max_rows=0)
 
 
 @pytest.mark.parametrize("sparsity", ["dense", "2:4"])
