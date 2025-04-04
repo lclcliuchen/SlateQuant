@@ -2,7 +2,14 @@ import pytest
 import torch
 from torch.nn import functional as F
 
-from quik import PackedProjection, calibrate_projection, calibration
+from quik import (
+    PackedProjection,
+    ProjectionShape,
+    calibrate_projection,
+    calibration,
+    projection,
+)
+from quik._packing import activation_gram
 
 
 def test_clipping_recovers_useful_small_weights_on_calibration_and_held_out_rows():
@@ -168,3 +175,58 @@ def test_calibration_score_cache_respects_bytes_and_batch_count(monkeypatch):
     monkeypatch.setattr(calibration, "_SCORE_CACHE_BYTES", max_bytes)
     monkeypatch.setattr(calibration, "_SCORE_CACHE_BATCHES", 1)
     assert calibration._prepared_scoring_batches(layer, rows, weight, None, 2) is None
+
+
+@pytest.mark.parametrize("bits", [4, 8])
+@pytest.mark.parametrize("activation_aware", [False, True])
+def test_clipping_with_reused_masks_matches_fresh_sparse_selection(
+    bits, activation_aware
+):
+    generator = torch.Generator().manual_seed(32989)
+    weights = torch.randint(-7, 8, (11, 13), generator=generator).float()
+    samples = torch.randn(25, 13, generator=generator)
+    samples[:, 1:13:4] = 0.875 * samples[:, :12:4] + 0.125 * samples[:, 1:13:4]
+    shape = ProjectionShape(13, 11, bits, 4, "2:4")
+    options = {"residual_columns": (2, 12), "bias": torch.zeros(11)}
+    gram = activation_gram(samples) if activation_aware else None
+    initial = PackedProjection._pack_weight(weights, shape, gram=gram, **options)
+    for clip in (0.875, 0.75, 0.625, 0.5):
+        fresh = PackedProjection._pack_weight(
+            weights, shape, gram=gram, weight_clip=clip, **options
+        )
+        reused = PackedProjection._pack_weight(
+            weights, shape, sparse_masks=initial.masks, weight_clip=clip, **options
+        )
+        assert reused.masks.data_ptr() != initial.masks.data_ptr()
+        torch.testing.assert_close(
+            reused.state_dict(), fresh.state_dict(), rtol=0, atol=0
+        )
+
+
+@pytest.mark.parametrize("selection", ["magnitude", "activation"])
+def test_sparsegpt_calibration_selects_clipping_masks_once_per_group(
+    monkeypatch, selection
+):
+    generator = torch.Generator().manual_seed(2644)
+    weights = torch.randn(7, 17, generator=generator)
+    inputs = torch.randn(17, 17, generator=generator)
+    prune = projection.prune_two_of_four
+    calls = []
+
+    def track(weights, blocks, *, gram):
+        calls.append((weights.shape[1], gram is not None))
+        return prune(weights, blocks, gram=gram)
+
+    monkeypatch.setattr(projection, "prune_two_of_four", track)
+    result = calibrate_projection(
+        weights,
+        inputs,
+        group_size=8,
+        sparsity="2:4",
+        sparsity_selection=selection,
+        weight_method="sparsegpt",
+        gptq_block_size=8,
+        residual_columns=(3, 16),
+    )
+    assert result.projection.masks.shape == (7, 3, 1)
+    assert calls == [(width, selection == "activation") for width in (8, 8, 1)]

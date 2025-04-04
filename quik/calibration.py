@@ -147,6 +147,7 @@ def calibrate_projection(
     options = {"residual_columns": residual_columns, "bias": bias, "gram": gram}
     best_clip = 1.0
     best = PackedProjection._pack_weight(source, shape, **options)
+    options.update(sparse_masks=best.masks, gram=None)
     reference_weight = source.double()
     reference_bias = best.bias.double() if best.bias is not None else None
     reference = (rows, reference_weight, reference_bias, batch_rows)

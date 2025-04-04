@@ -762,6 +762,7 @@ class PackedProjection(nn.Module):
         bias=None,
         weight_clip=1.0,
         gram=None,
+        sparse_masks=None,
     ):
         if (
             isinstance(weight_clip, bool)
@@ -791,16 +792,33 @@ class PackedProjection(nn.Module):
 
         packed = torch.empty(shape.code_shape, dtype=torch.uint8)
         scales = torch.empty((shape.outputs, shape.groups), dtype=torch.float32)
-        masks = (
-            torch.empty(shape.mask_shape, dtype=torch.uint8)
-            if shape.sparsity == "2:4"
-            else None
-        )
+        if sparse_masks is not None:
+            if shape.sparsity != "2:4":
+                raise ValueError("Reusing sparse masks requires 2:4 weights")
+            _dense_tensor(sparse_masks, "Sparse masks", _CPU)
+            if (
+                sparse_masks.dtype != torch.uint8
+                or sparse_masks.shape != shape.mask_shape
+            ):
+                raise ValueError("Sparse masks have an invalid dtype or shape")
+            masks = sparse_masks.clone(memory_format=torch.contiguous_format)
+        else:
+            masks = (
+                torch.empty(shape.mask_shape, dtype=torch.uint8)
+                if shape.sparsity == "2:4"
+                else None
+            )
         max_code = (1 << (shape.bits - 1)) - 1
         for group in range(shape.groups):
             span = shape.span(group)
             weights = source[:, span]
-            if masks is not None:
+            if sparse_masks is not None:
+                positions = sparse_positions(masks[:, group], shape.blocks)
+                padding = 4 * shape.blocks - weights.shape[1]
+                if padding:
+                    weights = F.pad(weights, (0, padding))
+                weights = weights.gather(1, positions)
+            elif masks is not None:
                 local_gram = (
                     gram[span.start // 4 : (span.stop + 3) // 4]
                     if gram is not None
