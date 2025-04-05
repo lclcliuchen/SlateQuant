@@ -61,6 +61,7 @@ from .smoothing import (
     smoothing_factors,
 )
 from .stock_blocks import StockBlockPlan
+from .stock_budget import StockPrecisionPlan, estimate_stock_budget
 from .stock_calibration import pack_stock_checkpoint
 from .stock_evaluation import iter_stock_token_documents, score_stock_checkpoint
 from .stock_import import load_stock_model
@@ -92,6 +93,7 @@ __all__ = [
     "SmoothingCalibrationResult",
     "SmoothingTrial",
     "StockBlockPlan",
+    "StockPrecisionPlan",
     "benchmark_cached_continuation",
     "benchmark_projection",
     "calibrate_model",
@@ -100,6 +102,7 @@ __all__ = [
     "calibrate_smoothed_projection",
     "compare_causal_lm",
     "estimate_precision_budget",
+    "estimate_stock_budget",
     "evaluate_calibrated_causal_lm",
     "evaluate_calibrated_model",
     "evaluate_causal_lm",
