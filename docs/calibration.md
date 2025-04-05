@@ -56,34 +56,58 @@ model copies and returns a calibrated model and its packed projections.
 
 ## Select mixed precision under a byte budget
 
-Provide named calibration options for each eligible `nn.Linear` layer. Use
-separate fit, ranking, and held-out batches. The planner measures isolated
-option errors, constructs the bounded exact additive frontier, then ranks up
-to `max_trials` complete models on ranking inputs.
+Start with `estimate_precision_budget` on an evaluation-mode CPU model to see
+whether a proposed budget is feasible before reading a batch. This example
+uses a 32-to-64 encoder and a 64-to-16 head. Each layer has two packed
+options. The encoder may also keep its original floating-point weights.
 
 ```python
-from quik import LayerCalibrationOptions, plan_precision_budget
+from collections import OrderedDict
 
+import torch
+from quik import LayerCalibrationOptions, estimate_precision_budget, plan_precision_budget
+
+torch.manual_seed(41)
+model = torch.nn.Sequential(OrderedDict([
+    ("encoder", torch.nn.Linear(32, 64)),
+    ("gate", torch.nn.SiLU()),
+    ("head", torch.nn.Linear(64, 16)),
+])).eval()
+packed = {
+    "w4": LayerCalibrationOptions(bits=4, group_size=32),
+    "w8": LayerCalibrationOptions(bits=8, group_size=32),
+}
+choices = {"encoder": {**packed, "dense": None}, "head": packed}
+estimate = estimate_precision_budget(model, choices, max_rows=16)
+assert estimate.minimum_model_bytes == 2_240
+assert estimate.fit_round_bytes == (6_144, 6_144)
+
+fit, rank, held_out = [torch.randn(16, 32) for _ in range(3)]
 result = plan_precision_budget(
     model,
-    {
-        "encoder": {
-            "w4": LayerCalibrationOptions(bits=4, group_size=32),
-            "w8": LayerCalibrationOptions(bits=8, group_size=32),
-            "dense": None,
-        },
-        "head": {
-            "w4": LayerCalibrationOptions(bits=4, group_size=32),
-            "w8": LayerCalibrationOptions(bits=8, group_size=32),
-        },
-    },
-    fit_batches,
-    ranking_batches,
-    max_model_bytes=64000,
-    workload="representative-segments",
-    held_out_batches=held_out_batches,
+    choices,
+    [fit],
+    [rank],
+    max_rows=16,
+    max_model_bytes=3_200,
+    workload="encoder-head",
+    held_out_batches=[held_out],
 )
+assert result.status == "selected"
+assert estimate.minimum_model_bytes <= result.measured_model_bytes <= 3_200
+print(result.allocation, result.held_out_report["error"]["mean_squared_error"])
 ```
+
+Each replay fits at most one packed option per layer in label order.
+`estimate.fit_round_bytes` counts the FP32 activation rows and optional peak
+profiles for each replay. Use `estimate.sample_capacity_bytes` for the largest
+round. Allow extra space for model copies, candidate tensors, replay inputs,
+solver workspace and temporary outputs. The model budget applies to the
+final registered tensors alone.
+
+Use separate fit, ranking and held-out batches. The planner measures isolated
+option errors, constructs the bounded exact additive frontier, then ranks up
+to `max_trials` complete models on ranking inputs.
 
 `result.status` reports whether the byte budget and any specified
 `max_held_out_mse` gate passed. The result includes isolated and model-level
