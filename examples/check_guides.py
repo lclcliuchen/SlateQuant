@@ -1,4 +1,4 @@
-"""Check guide links and execute the two self-contained CPU walkthroughs."""
+"""Check guide links and execute self-contained CPU walkthroughs."""
 
 import ast
 import json
@@ -123,6 +123,12 @@ def main():
         for language, code in guides["README.md"]:
             if language == "python":
                 run_example(code, folder)
+        (budget_example,) = (
+            code
+            for language, code in guides["calibration.md"]
+            if language == "python" and "estimate_precision_budget(" in code
+        )
+        run_example(budget_example, folder)
         cpu = dict(guides["stock-models.md"])
         decoder = run_steps(cpu["sh"], folder)
         run_example(cpu["python"], decoder)
