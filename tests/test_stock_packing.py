@@ -11,7 +11,9 @@ from quik import (
     LayerCalibrationOptions,
     PackedProjection,
     StockBlockPlan,
+    StockPrecisionPlan,
     calibrate_model_progressively,
+    estimate_stock_budget,
     iter_cached_scores,
     load_model_checkpoint,
     pack_stock_checkpoint,
@@ -76,6 +78,38 @@ def _source(root, family, *, split=False, depth=1):
         encoding="utf-8",
     )
     return model, directory, documents
+
+
+@pytest.mark.parametrize("family", list(_FAMILIES))
+def test_stock_budget_prices_match_real_single_and_sharded_models(tmp_path, family):
+    model, source, documents = _source(
+        tmp_path, family, depth=2, split=family in ("llama", "opt")
+    )
+    documents.unlink()
+    options = LayerCalibrationOptions(group_size=8, keep=1)
+    plan = StockPrecisionPlan({"packed": options, "dense": None}, blocks=(1,))
+    result = estimate_stock_budget(source, layers=plan, max_rows=19)
+    assert result.maximum_model_bytes == result.original_model_bytes
+    assert result.minimum_model_bytes < result.original_model_bytes
+    assert len(result.fit_round_bytes) == 1
+    assert result.fit_round_bytes[0] == result.sample_capacity_bytes
+    bindings = StockBlockPlan(options, blocks=(1,)).groups(model.config)[0]
+    assert set(bindings) == set(result.layer_bytes)
+    for name in bindings:
+        layer = model.get_submodule(name)
+        packed = PackedProjection.from_linear(
+            layer, group_size=8, residual_columns=(0,)
+        )
+        assert result.layer_bytes[name] == {
+            "dense": sum(tensor.nbytes for tensor in layer.parameters()),
+            "packed": sum(tensor.nbytes for tensor in packed.buffers()),
+        }
+    explicit = estimate_stock_budget(
+        source, layers=plan.expand(model.config), max_rows=19
+    )
+    assert explicit == result
+    with pytest.raises(ValueError, match="backbone layers"):
+        estimate_stock_budget(source, layers={"lm_head": {"dense": None}})
 
 
 @pytest.mark.parametrize("family", list(_FAMILIES))
