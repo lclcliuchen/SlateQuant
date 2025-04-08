@@ -28,6 +28,7 @@ _CPU_SINGLE_ROW_WEIGHT_ELEMENTS = 1 << 18
 _SPARSE_TILE_ELEMENTS = 1 << 18
 _SPARSE_INT8_OUTPUT_TILE = 512
 _SPARSE_INT8_ROW_TILE = 128
+_PACKED_VALIDATION_TILE_ELEMENTS = 1 << 18
 _PACKED_STATE_METADATA = "quik_packed_projection"
 _PACKED_STATE_BUFFERS = (
     "codes",
@@ -648,6 +649,50 @@ class PackedProjection(nn.Module):
         ):
             raise ValueError("Residual columns must be sorted unique input indices")
 
+    def _validate_dense_codes(self, codes, residual_columns):
+        geometry = self.shape
+        packed4 = geometry.bits == 4
+        limit = _PACKED_VALIDATION_TILE_ELEMENTS
+        groups_per_tile = max(1, limit // geometry.packed_width)
+        tail = geometry.inputs - (geometry.groups - 1) * geometry.group_size
+        for start in range(0, geometry.groups, groups_per_tile):
+            stop = min(start + groups_per_tile, geometry.groups)
+            rows_per_tile = max(1, limit // (geometry.packed_width * (stop - start)))
+            for row in range(0, geometry.outputs, rows_per_tile):
+                chunk = codes[row : row + rows_per_tile, start:stop]
+                if packed4:
+                    if ((chunk & 15) == 8).any() or ((chunk & 240) == 128).any():
+                        raise ValueError("Packed weights contain a reserved code")
+                    if geometry.stored_width % 2 and (chunk[..., -1] >> 4).any():
+                        raise ValueError("Packed weight padding must be zero")
+                    if stop == geometry.groups and (
+                        chunk[:, -1, (tail + 1) // 2 :].any()
+                        or (tail % 2 and (chunk[:, -1, tail // 2] >> 4).any())
+                    ):
+                        raise ValueError("Packed weight padding must be zero")
+                else:
+                    if (chunk == 128).any():
+                        raise ValueError("Packed weights contain a reserved code")
+                    if stop == geometry.groups and chunk[:, -1, tail:].any():
+                        raise ValueError("Packed weight padding must be zero")
+
+        for column in range(0, residual_columns.numel(), limit):
+            selected = residual_columns[column : column + limit]
+            groups = selected // geometry.group_size
+            positions = selected % geometry.group_size
+            byte_positions = positions // 2 if packed4 else positions
+            if packed4:
+                shifts = ((positions % 2) * 4).to(torch.uint8)
+            rows_per_tile = max(1, limit // len(selected))
+            for row in range(0, geometry.outputs, rows_per_tile):
+                residual = codes[row : row + rows_per_tile, groups, byte_positions]
+                if packed4:
+                    residual = (residual >> shifts) & 15
+                if residual.any():
+                    raise ValueError(
+                        "Residual inputs must be zero in the packed weight"
+                    )
+
     def _validate(
         self, codes, scales, residual_columns, residual_weight, bias, *, masks=None
     ):
@@ -671,6 +716,10 @@ class PackedProjection(nn.Module):
         if bias is not None and not torch.isfinite(bias).all():
             raise ValueError("Bias must contain one finite float32 value per output")
 
+        if masks is None:
+            self._validate_dense_codes(codes, residual_columns)
+            return
+
         reserved_code = -(1 << (geometry.bits - 1))
         for group in range(geometry.groups):
             span = geometry.span(group)
@@ -681,28 +730,20 @@ class PackedProjection(nn.Module):
             if (signed == reserved_code).any():
                 raise ValueError("Packed weights contain a reserved code")
             width = span.stop - span.start
-            if masks is None:
-                if signed[:, width:].any():
-                    raise ValueError("Packed weight padding must be zero")
-                if columns.numel() and signed[:, columns - span.start].any():
+            positions = sparse_positions(
+                masks[:, group], geometry.blocks, validate=True
+            )
+            if (signed.ne(0) & (positions >= width)).any():
+                raise ValueError("Packed weight padding must be zero")
+            if columns.numel():
+                residual = torch.zeros(
+                    4 * geometry.blocks, dtype=torch.bool, device=_CPU
+                )
+                residual[columns - span.start] = True
+                if (signed.ne(0) & residual[positions]).any():
                     raise ValueError(
                         "Residual inputs must be zero in the packed weight"
                     )
-            else:
-                positions = sparse_positions(
-                    masks[:, group], geometry.blocks, validate=True
-                )
-                if (signed.ne(0) & (positions >= width)).any():
-                    raise ValueError("Packed weight padding must be zero")
-                if columns.numel():
-                    residual = torch.zeros(
-                        4 * geometry.blocks, dtype=torch.bool, device=_CPU
-                    )
-                    residual[columns - span.start] = True
-                    if (signed.ne(0) & residual[positions]).any():
-                        raise ValueError(
-                            "Residual inputs must be zero in the packed weight"
-                        )
 
     @classmethod
     @torch.no_grad()

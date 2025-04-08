@@ -5,7 +5,7 @@ import pytest
 import torch
 from torch import nn
 
-from quik import PackedProjection
+from quik import PackedProjection, projection
 
 
 def _snapshot(module):
@@ -57,6 +57,62 @@ def test_legacy_load_rejects_reserved_code_without_copying_any_buffers():
 
     assert tuple(state) == tuple(before)
     _assert_state(target, before)
+
+
+@pytest.mark.parametrize(
+    ("bits", "group", "byte", "value", "message"),
+    [
+        (4, 1, 0, 0x08, "reserved code"),
+        (4, 1, 0, 0x80, "reserved code"),
+        (4, 1, 2, 0x10, "padding must be zero"),
+        (4, 2, 1, 0x10, "padding must be zero"),
+        (4, 2, 2, 0x01, "padding must be zero"),
+        (4, 0, 1, 0x01, "Residual inputs must be zero"),
+        (4, 2, 0, 0x10, "Residual inputs must be zero"),
+        (8, 1, 0, 0x80, "reserved code"),
+        (8, 2, 3, 0x01, "padding must be zero"),
+        (8, 2, 1, 0x01, "Residual inputs must be zero"),
+    ],
+)
+def test_dense_byte_tiles_reject_corrupt_legacy_child_state(
+    monkeypatch, bits, group, byte, value, message
+):
+    options = {
+        "bits": bits,
+        "group_size": 5,
+        "residual_columns": (0, 1, 2, 4, 5, 6, 8, 11),
+    }
+    source = PackedProjection.from_weight(
+        torch.zeros(4, 13), bias=torch.zeros(4), **options
+    )
+    target = PackedProjection.from_weight(
+        torch.arange(52.0).reshape(4, 13) - 26, bias=torch.ones(4), **options
+    )
+    model = nn.Sequential(target)
+    before = _snapshot(model)
+    state = OrderedDict(nn.Sequential(source).state_dict())
+    state["0.codes"][-1, group, byte] = value
+    monkeypatch.setattr(projection, "_PACKED_VALIDATION_TILE_ELEMENTS", 6)
+    with pytest.raises(RuntimeError, match=message):
+        model.load_state_dict(state)
+    _assert_state(model, before)
+
+
+@pytest.mark.parametrize("bits", [4, 8])
+def test_dense_byte_tiles_accept_strided_legacy_payload(monkeypatch, bits):
+    options = {"bits": bits, "group_size": 5, "residual_columns": (1, 6, 9, 12)}
+    weights = torch.arange(52.0).reshape(4, 13) - 26
+    source = PackedProjection.from_weight(weights, **options)
+    target = PackedProjection.from_weight(-weights, **options)
+    state = OrderedDict(source.state_dict())
+    payload = torch.empty(
+        (*source.codes.shape[:-1], 2 * source.codes.shape[-1]), dtype=torch.uint8
+    )
+    state["codes"] = payload[..., ::2].copy_(source.codes)
+    assert not state["codes"].is_contiguous()
+    monkeypatch.setattr(projection, "_PACKED_VALIDATION_TILE_ELEMENTS", 6)
+    target.load_state_dict(state)
+    _assert_state(target, _snapshot(source))
 
 
 @pytest.mark.parametrize("sparsity", ["dense", "2:4"])
