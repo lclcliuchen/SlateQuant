@@ -7,7 +7,13 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from quik import LayerCalibrationOptions, StockPrecisionPlan, estimate_stock_budget
+from quik import (
+    LayerCalibrationOptions,
+    StockPrecisionPlan,
+    estimate_stock_budget,
+    load_stock_model,
+    plan_stock_budget,
+)
 from quik.cli import main
 from quik.stock_budget_cli import _MENU_BYTES, _read_menu
 
@@ -140,3 +146,160 @@ def test_block_choices_refuse_invalid_labels_and_bounds():
     plan = StockPrecisionPlan({"full": None}, blocks=(2,))
     with pytest.raises(ValueError, match="exceeds"):
         plan.expand(SimpleNamespace(model_type="gpt2", num_hidden_layers=2))
+
+
+_TARGET = "model.layers.0.mlp.down_proj"
+
+
+@pytest.fixture
+def search_inputs(tmp_path):
+    fit, rank, held = [tmp_path / f"{role}.jsonl" for role in ("fit", "rank", "held")]
+    fit.write_text("[7, 1, 3, 8, 12, 11]\n[11, 5]\n")
+    rank.write_text(
+        '{"tokens":[8,1,7,11,33,2,16],"score_mask":[true,true,false,true,true,false,true]}\n'
+        "[13]\n[5,18,12]\n"
+    )
+    held.write_text("[23,12,5,6]\n")
+    return dict(
+        fit_documents=fit,
+        ranking_documents=rank,
+        held_out_documents=held,
+        context_size=4,
+        stride=2,
+        layers={
+            _TARGET: {
+                "four": LayerCalibrationOptions(group_size=8, activation_bits=4),
+                "eight": LayerCalibrationOptions(
+                    group_size=8, bits=8, activation_bits=8
+                ),
+            }
+        },
+        max_model_bytes=10**6,
+        workload="budget search",
+        max_rows=5,
+        max_windows=5,
+        search="joint",
+    )
+
+
+@torch.no_grad()
+def test_stock_search_matches_independent_masked_logit_comparison(
+    decoder, search_inputs
+):
+    result = plan_stock_budget(decoder, **search_inputs)
+    plan = result.plan
+    assert plan.status == "selected" and plan.search_complete
+    assert len(plan.trials) == 2
+    assert result.streams == {
+        "fit": {"documents": 2, "windows": 3, "tokens": 8},
+        "ranking": {
+            "documents": 3,
+            "windows": 5,
+            "tokens": 11,
+            "scored_windows": 4,
+            "targets": 6,
+        },
+        "held_out": {
+            "documents": 1,
+            "windows": 1,
+            "tokens": 4,
+            "scored_windows": 1,
+            "targets": 3,
+        },
+    }
+    assert result.sample_capacity_bytes == 5 * 32 * 4
+    assert result.replay_capacity_bytes == 4 * 5 * (8 + 9 + 9)
+
+    def compare(dense, packed, rows):
+        def predict(model):
+            outputs = []
+            for tokens, positions in rows:
+                ids = torch.tensor([tokens])
+                logits = model(
+                    ids, use_cache=False, attention_mask=torch.ones_like(ids)
+                ).logits
+                outputs.append(logits[0, positions].double())
+            return torch.cat(outputs)
+
+        reference = predict(dense)
+        candidate = predict(packed)
+        log_p, log_q = reference.log_softmax(-1), candidate.log_softmax(-1)
+        kl = (log_p.exp() * (log_p - log_q)).sum(-1).mean()
+        return float(kl), float((reference - candidate).square().mean())
+
+    dense = load_stock_model(decoder)
+    rank_rows = [
+        ([8, 1, 7, 11], [0, 2]),
+        ([7, 11, 33, 2], [1]),
+        ([33, 2, 16], [1]),
+        ([5, 18, 12], [0, 1]),
+    ]
+    held_rows = [([23, 12, 5, 6], [0, 1, 2])]
+    for report, rows in [
+        (plan.ranking_report, rank_rows),
+        (plan.held_out_report, held_rows),
+    ]:
+        kl, mse = compare(dense, plan.model, rows)
+        assert report["logits"]["mean_kl_divergence"] == pytest.approx(kl, abs=1e-14)
+        assert report["error"]["mean_squared_error"] == pytest.approx(mse, abs=1e-14)
+        assert report["output_values"] == sum(len(indices) for _, indices in rows) * 61
+    assert plan.ranking_report["logits"]["mean_kl_divergence"] == min(
+        t.ranking_score for t in plan.trials
+    )
+
+
+def test_unscored_windows_are_bounded_before_reading_the_next_record(
+    decoder, search_inputs
+):
+    search_inputs["max_windows"] = 1
+    search_inputs["ranking_documents"].write_text("[1]\nmalformed\n")
+    with pytest.raises(ValueError, match="at least one ranking batch"):
+        plan_stock_budget(decoder, **search_inputs)
+    search_inputs["ranking_documents"].write_text("[1,2,3]\nmalformed\n")
+    result = plan_stock_budget(decoder, **search_inputs)
+    assert result.streams["ranking"]["windows"] == 1
+    assert result.streams["ranking"]["targets"] == 2
+    assert result.streams["fit"]["tokens"] == 4
+
+
+def test_reject_holdout_without_leaking_selected_tensors(decoder, search_inputs):
+    result = plan_stock_budget(decoder, max_held_out_mse=0, **search_inputs)
+    assert result.plan.status == "held_out_rejected"
+    assert result.plan.model is None and result.plan.projections == {}
+    assert result.plan.held_out_report["error"]["max_absolute_error"] > 0
+
+
+def test_infeasible_tensor_budget_avoids_all_three_files(decoder, search_inputs):
+    for key in ("fit_documents", "ranking_documents", "held_out_documents"):
+        search_inputs[key].unlink()
+    search_inputs["max_model_bytes"] = 0
+    result = plan_stock_budget(decoder, **search_inputs)
+    assert result.plan.status == "infeasible" and not result.plan.trials
+    assert all(not any(stream.values()) for stream in result.streams.values())
+
+
+@pytest.mark.parametrize("alias", ["direct", "hard", "symbolic"])
+def test_shared_fit_and_held_out_files_are_rejected(decoder, search_inputs, alias):
+    fit, held = search_inputs["fit_documents"], search_inputs["held_out_documents"]
+    held.unlink()
+    if alias == "hard":
+        held.hardlink_to(fit)
+    elif alias == "symbolic":
+        held.symlink_to(fit)
+    else:
+        search_inputs["held_out_documents"] = fit
+    with pytest.raises(ValueError, match="fit and held_out require separate"):
+        plan_stock_budget(decoder, **search_inputs)
+
+
+def test_preflight_charges_replay_memories_and_honors_context(decoder, search_inputs):
+    budget = 5 * 32 * 4 + 4 * 5 * (8 + 9 + 9)
+    with pytest.raises(ValueError, match=f"require {budget} bytes"):
+        plan_stock_budget(decoder, max_sample_bytes=budget - 1, **search_inputs)
+    assert (
+        plan_stock_budget(decoder, max_sample_bytes=budget, **search_inputs).plan.status
+        == "selected"
+    )
+    search_inputs["context_size"] = 33
+    with pytest.raises(ValueError, match="model limit"):
+        plan_stock_budget(decoder, **search_inputs)

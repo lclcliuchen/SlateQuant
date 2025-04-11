@@ -1,13 +1,32 @@
-"""Price mixed-precision choices across the backbone of a local decoder."""
+"""Price and select precision across the backbone of a local decoder."""
 
 from collections.abc import Mapping
+from contextlib import ExitStack, closing
 from dataclasses import dataclass
+from itertools import islice
+from pathlib import Path
 from types import MappingProxyType
 
-from .budget import _option_mapping, estimate_precision_budget
+import torch
+
+from .budget import (
+    PrecisionBudgetResult,
+    _option_mapping,
+    estimate_precision_budget,
+    plan_precision_budget,
+)
+from .causal import _window_sizes, iter_causal_windows
 from .checkpoint import _DEFAULT_TENSOR_LIMIT
-from .model_calibration import LayerCalibrationOptions
+from .generation import _configuration
+from .model_calibration import LayerCalibrationOptions, _positive_integer
 from .stock_blocks import StockBlockPlan
+from .stock_calibration import _DEFAULT_SAMPLE_BYTES, _backbone, _inputs
+from .stock_evaluation import (
+    _DEFAULT_DOCUMENT_TOKENS,
+    _DEFAULT_LINE_BYTES,
+    iter_stock_token_documents,
+    stock_causal_forward,
+)
 from .stock_import import load_stock_model
 from .transformers_cli import _TEMPLATE_LIMIT
 
@@ -70,4 +89,183 @@ def estimate_stock_budget(
     )
     return estimate_precision_budget(
         model, _backbone_choices(model, layers), max_rows=max_rows
+    )
+
+
+@dataclass(frozen=True)
+class StockBudgetResult:
+    """Allocation, input accounting and capacity limits from one local search."""
+
+    plan: PrecisionBudgetResult
+    model_type: str
+    context_size: int
+    stride: int
+    max_windows: int
+    max_rows: int
+    seed: int
+    sample_capacity_bytes: int
+    replay_capacity_bytes: int
+    streams: dict[str, dict[str, int]]
+
+
+def _fit_batches(documents, size, counts):
+    for batch in _inputs(documents, size, counts):
+        counts["windows"] += 1
+        yield batch
+
+
+def _scoring_batches(documents, size, stride, limit, counts):
+    def windows():
+        for document in documents:
+            if document.tokens:
+                counts["documents"] += 1
+            yield from iter_causal_windows(document, context_size=size, stride=stride)
+
+    # A prompt-only window consumes the same input allowance as a scored one.
+    # It must not move the end of the evaluation prefix.
+    for window in islice(windows(), limit):
+        counts["tokens"] += len(window.input_ids) - window.prefix_tokens
+        counts["windows"] += 1
+        targets = int(window.score_mask.sum())
+        if targets:
+            counts["targets"] += targets
+            counts["scored_windows"] += 1
+            yield window
+
+
+def _budget_forward(model, batch):
+    if torch.is_tensor(batch):
+        return _backbone(model, batch)
+    logits = stock_causal_forward(model, batch).logits
+    # The prediction for token i is at i - 1. Replayed context and the first
+    # token of a document never count toward ranking or held-out metrics.
+    return logits[0, :-1][batch.score_mask[1:]]
+
+
+def _distinct_inputs(paths):
+    seen = {}
+    for role, path in paths.items():
+        info = Path(path).stat()
+        identity = (info.st_dev, info.st_ino)
+        if identity in seen:
+            raise ValueError(
+                f"{seen[identity]} and {role} require separate token files"
+            )
+        seen[identity] = role
+
+
+@torch.no_grad()
+def plan_stock_budget(
+    source,
+    fit_documents,
+    ranking_documents,
+    *,
+    layers,
+    max_model_bytes,
+    workload,
+    context_size,
+    held_out_documents=None,
+    max_held_out_mse=None,
+    stride=None,
+    max_rows=128,
+    max_windows=16,
+    seed=0,
+    search="pareto",
+    ranking_metric="logit_kl",
+    max_trials=8,
+    frontier_limit=512,
+    max_checkpoint_bytes=None,
+    max_template_bytes=_TEMPLATE_LIMIT,
+    max_tensor_bytes=_DEFAULT_TENSOR_LIMIT,
+    max_sample_bytes=_DEFAULT_SAMPLE_BYTES,
+    max_line_bytes=_DEFAULT_LINE_BYTES,
+    max_document_tokens=_DEFAULT_DOCUMENT_TOKENS,
+):
+    """Fit and rank stock decoder projections against distinct local JSONL files.
+
+    Fit windows include all input tokens in non-overlapping chunks. Ranking
+    and held-out windows use shifted, masked next-token logits. The window
+    limit applies independently to each stream, including unscored windows.
+    The sample limit counts fit reservoirs and retained token and mask tensors.
+    Model copies, fitted options and transient solver allocations are separate.
+    """
+    context_size, stride = _window_sizes(context_size, stride)
+    max_windows = _positive_integer(max_windows, "Window limit")
+    max_rows = _positive_integer(max_rows, "Sample capacity")
+    limit = _positive_integer(max_sample_bytes, "Precision sample byte limit")
+    model = load_stock_model(
+        source, max_template_bytes=max_template_bytes, max_tensor_bytes=max_tensor_bytes
+    )
+    geometry = _configuration(model.config, 4)
+    if context_size > geometry.context:
+        raise ValueError(f"Context size exceeds the model limit of {geometry.context}")
+    choices = _backbone_choices(model, layers)
+    estimate = estimate_precision_budget(model, choices, max_rows=max_rows)
+    paths = {"fit": fit_documents, "ranking": ranking_documents}
+    if held_out_documents is not None:
+        paths["held_out"] = held_out_documents
+    # Each fit token uses an int64 ID. Each scoring token also has a bool mask.
+    replay = (8 + 9 * (len(paths) - 1)) * context_size * max_windows
+    capacity = estimate.sample_capacity_bytes + replay
+    if capacity > limit:
+        raise ValueError(
+            f"Precision samples require {capacity} bytes, above the {limit}-byte limit"
+        )
+    counts = {role: {"documents": 0, "tokens": 0, "windows": 0} for role in paths}
+    for role in paths.keys() - {"fit"}:
+        counts[role].update(targets=0, scored_windows=0)
+    with ExitStack() as stack:
+
+        def read(role):
+            if role == "fit":
+                _distinct_inputs(paths)
+            documents = stack.enter_context(
+                closing(
+                    iter_stock_token_documents(
+                        paths[role],
+                        max_line_bytes=max_line_bytes,
+                        max_document_tokens=max_document_tokens,
+                        vocabulary_size=geometry.vocabulary,
+                    )
+                )
+            )
+            if role == "fit":
+                yield from _fit_batches(documents, context_size, counts[role])
+            else:
+                yield from _scoring_batches(
+                    documents, context_size, stride, max_windows, counts[role]
+                )
+
+        result = plan_precision_budget(
+            model,
+            choices,
+            read("fit"),
+            read("ranking"),
+            max_model_bytes=max_model_bytes,
+            workload=workload,
+            held_out_batches=read("held_out")
+            if held_out_documents is not None
+            else None,
+            max_held_out_mse=max_held_out_mse,
+            max_rows=max_rows,
+            max_batches=max_windows,
+            seed=seed,
+            forward=_budget_forward,
+            search=search,
+            ranking_metric=ranking_metric,
+            max_trials=max_trials,
+            frontier_limit=frontier_limit,
+            max_checkpoint_bytes=max_checkpoint_bytes,
+        )
+    return StockBudgetResult(
+        plan=result,
+        model_type=model.config.model_type,
+        context_size=context_size,
+        stride=stride,
+        max_windows=max_windows,
+        max_rows=max_rows,
+        seed=int(seed),
+        sample_capacity_bytes=estimate.sample_capacity_bytes,
+        replay_capacity_bytes=replay,
+        streams=counts,
     )
