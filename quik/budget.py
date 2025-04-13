@@ -53,6 +53,11 @@ class PrecisionCandidate:
     isolated_ranking_mse: float
     fit_mse: float | None
 
+    @property
+    def is_packed(self):
+        """Dense references have no fit. An exactly fitted projection has zero MSE."""
+        return self.fit_mse is not None
+
 
 @dataclass(frozen=True)
 class PrecisionTrial:
@@ -100,17 +105,18 @@ class _State:
     bytes: int
     score: float
     picks: tuple[str, ...]
+    needs_packed: bool = False
 
 
-def _pareto_frontier(groups, fixed_bytes, budget, limit):
+def _pareto_frontier(groups, fixed_bytes, budget, limit, *, require_packed=False):
     """Retain the exact nondominated additive states up to a checked limit."""
     remaining = sum(
         min(choice.tensor_bytes for choice in choices) for choices in groups
     )
     if fixed_bytes + remaining > budget:
         return []
-    states = [_State(fixed_bytes, 0.0, ())]
-    for choices in groups:
+    states = [_State(fixed_bytes, 0.0, (), require_packed)]
+    for index, choices in enumerate(groups):
         remaining -= min(choice.tensor_bytes for choice in choices)
         by_bytes = {}
         for state in states:
@@ -123,24 +129,31 @@ def _pareto_frontier(groups, fixed_bytes, budget, limit):
                     raise ValueError(
                         "Additive precision ranking loss exceeds float64 range"
                     )
+                needs_packed = state.needs_packed and not choice.is_packed
+                if needs_packed and index + 1 == len(groups):
+                    continue
                 candidate = _State(
                     size,
                     error,
                     state.picks + (choice.option,),
+                    needs_packed,
                 )
-                previous = by_bytes.get(size)
+                # A smaller all-dense prefix cannot displace a packed prefix
+                # when only the latter can reach a publishable assignment.
+                key = (needs_packed, size)
+                previous = by_bytes.get(key)
                 if previous is None or (candidate.score, candidate.picks) < (
                     previous.score,
                     previous.picks,
                 ):
-                    by_bytes[size] = candidate
+                    by_bytes[key] = candidate
         states = []
-        best = float("inf")
-        for size in sorted(by_bytes):
-            candidate = by_bytes[size]
-            if candidate.score < best:
+        best = {False: float("inf"), True: float("inf")}
+        for key in sorted(by_bytes):
+            candidate = by_bytes[key]
+            if candidate.score < best[candidate.needs_packed]:
                 states.append(candidate)
-                best = candidate.score
+                best[candidate.needs_packed] = candidate.score
         if len(states) > limit:
             raise ValueError(
                 f"Precision budget Pareto frontier exceeded {limit} states"
@@ -148,22 +161,26 @@ def _pareto_frontier(groups, fixed_bytes, budget, limit):
     return sorted(states, key=lambda value: (value.score, value.bytes, value.picks))
 
 
-def _joint_allocations(groups, fixed_bytes, budget, limit):
+def _joint_allocations(groups, fixed_bytes, budget, limit, *, require_packed=False):
     choices = tuple(groups)
     minimum_bytes = [0] * (len(choices) + 1)
     minimum_loss = [0.0] * (len(choices) + 1)
+    can_pack = [False] * (len(choices) + 1)
     for index in reversed(range(len(choices))):
+        can_pack[index] = can_pack[index + 1] or any(
+            option.is_packed for option in choices[index]
+        )
         minimum_bytes[index] = minimum_bytes[index + 1] + min(
             option.tensor_bytes for option in choices[index]
         )
         minimum_loss[index] = minimum_loss[index + 1] + min(
             option.isolated_ranking_mse for option in choices[index]
         )
-    if fixed_bytes + minimum_bytes[0] > budget:
+    if fixed_bytes + minimum_bytes[0] > budget or (require_packed and not can_pack[0]):
         return
     if not isfinite(minimum_loss[0]):
         raise ValueError("Additive precision ranking loss exceeds float64 range")
-    initial = _State(fixed_bytes, 0.0, ())
+    initial = _State(fixed_bytes, 0.0, (), require_packed)
     frontier = [(minimum_loss[0], 0, fixed_bytes + minimum_bytes[0], (), initial)]
     while frontier:
         *_, state = heappop(frontier)
@@ -172,6 +189,9 @@ def _joint_allocations(groups, fixed_bytes, budget, limit):
             yield state
             continue
         for choice in choices[index]:
+            needs_packed = state.needs_packed and not choice.is_packed
+            if needs_packed and not can_pack[index + 1]:
+                continue
             size = state.bytes + choice.tensor_bytes
             best_size = size + minimum_bytes[index + 1]
             if best_size > budget:
@@ -185,7 +205,13 @@ def _joint_allocations(groups, fixed_bytes, budget, limit):
             picks = state.picks + (choice.option,)
             heappush(
                 frontier,
-                (best_score, -len(picks), best_size, picks, _State(size, score, picks)),
+                (
+                    best_score,
+                    -len(picks),
+                    best_size,
+                    picks,
+                    _State(size, score, picks, needs_packed),
+                ),
             )
             if len(frontier) > limit:
                 raise ValueError(
@@ -580,7 +606,13 @@ def plan_precision_budget(
     if search == "joint":
         available = list(
             islice(
-                _joint_allocations(reports.values(), fixed, budget, frontier_limit),
+                _joint_allocations(
+                    reports.values(),
+                    fixed,
+                    budget,
+                    frontier_limit,
+                    require_packed=max_checkpoint_bytes is not None,
+                ),
                 max_trials + 1,
             )
         )
@@ -588,7 +620,11 @@ def plan_precision_budget(
         complete = len(available) <= max_trials
     else:
         available = _pareto_frontier(
-            list(reports.values()), fixed, budget, frontier_limit
+            list(reports.values()),
+            fixed,
+            budget,
+            frontier_limit,
+            require_packed=max_checkpoint_bytes is not None,
         )
         frontier_size = len(available)
         complete = False
@@ -607,8 +643,6 @@ def plan_precision_budget(
         candidate = None
         checkpoint_bytes = None
         if max_checkpoint_bytes is not None:
-            if not projections:
-                continue
             candidate = _bind_copy(reference, projections)
             checkpoint_bytes = _model_checkpoint_bytes(candidate)
             if checkpoint_bytes > max_checkpoint_bytes:

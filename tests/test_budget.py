@@ -18,6 +18,7 @@ from quik import (
 from quik.budget import (
     PrecisionCandidate,
     _bounded_batches,
+    _joint_allocations,
     _pareto_frontier,
     plan_precision_budget,
 )
@@ -27,9 +28,11 @@ def _candidate(label, size, error):
     return PrecisionCandidate(label, ("unused",), size, error, None)
 
 
-def _brute_force(groups, fixed, budget):
+def _brute_force(groups, fixed, budget, require_packed=False):
     explicit = []
     for choice in product(*groups):
+        if require_packed and not any(item.fit_mse is not None for item in choice):
+            continue
         size = fixed + sum(item.tensor_bytes for item in choice)
         if size <= budget:
             explicit.append(
@@ -51,6 +54,54 @@ def _brute_force(groups, fixed, budget):
         )
     ]
     return sorted(frontier, key=lambda item: (item[1], item[0], item[2]))
+
+
+def test_checkpoint_only_frontiers_match_exhaustive_allocations_under_every_budget():
+    groups = [
+        [
+            _candidate("dense", 1, 0),
+            PrecisionCandidate("packed", ("p",), 2, 1, 0.0),
+        ],
+        [
+            _candidate("dense", 3, 0),
+            PrecisionCandidate("small", ("q",), 1, 8, 0.3),
+            PrecisionCandidate("equal", ("q",), 3, 2, 0.1),
+        ],
+        [_candidate("last", 1, 0)],
+    ]
+    for budget in range(1, 12):
+        frontier = _pareto_frontier(groups, 2, budget, 32, require_packed=True)
+        actual = [(s.bytes, s.score, s.picks) for s in frontier]
+        assert actual == _brute_force(groups, 2, budget, require_packed=True)
+        joint = _joint_allocations(groups, 2, budget, 32, require_packed=True)
+        assert {state.picks for state in joint} == {
+            tuple(choice.option for choice in row)
+            for row in product(*groups)
+            if any(choice.fit_mse is not None for choice in row)
+            and 2 + sum(choice.tensor_bytes for choice in row) <= budget
+        }
+
+
+@pytest.mark.parametrize("search", ["pareto", "joint"])
+def test_checkpoint_search_skips_dense_baseline_before_counting_trials(search):
+    model = nn.Sequential(nn.Linear(1, 1, bias=False))
+    options = {"0": {"dense": None, "packed": LayerCalibrationOptions(group_size=1)}}
+    result = plan_precision_budget(
+        model,
+        options,
+        [torch.ones(1, 1)],
+        [torch.full((2, 1), 1.5)],
+        max_model_bytes=5,
+        max_checkpoint_bytes=4096,
+        search=search,
+        max_trials=1,
+        workload="one publishable assignment",
+    )
+    assert result.allocation == {"0": "packed"}
+    assert result.measured_model_bytes == 5
+    assert result.allocations_considered == 1
+    assert result.measured_checkpoint_bytes == result.trials[0].checkpoint_bytes
+    assert result.measured_checkpoint_bytes < 4096
 
 
 @pytest.mark.parametrize("budget", range(2, 19))
