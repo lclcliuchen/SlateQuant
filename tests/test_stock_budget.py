@@ -303,3 +303,73 @@ def test_preflight_charges_replay_memories_and_honors_context(decoder, search_in
     search_inputs["context_size"] = 33
     with pytest.raises(ValueError, match="model limit"):
         plan_stock_budget(decoder, **search_inputs)
+
+
+def _search_args(decoder, settings):
+    menu = decoder.parent / "menu.json"
+    menu.write_text(
+        '{"four":{"group_size":8,"activation_bits":4},"eight":{"bits":8,"group_size":8,"activation_bits":8}}'
+    )
+    return [
+        "budget-stock",
+        str(decoder),
+        str(settings["fit_documents"]),
+        str(settings["ranking_documents"]),
+        "--menu",
+        str(menu),
+        "--layer",
+        _TARGET,
+        "--workload",
+        settings["workload"],
+        "--held-out",
+        str(settings["held_out_documents"]),
+        "--context-size",
+        "4",
+        "--stride",
+        "2",
+        "--max-rows",
+        "5",
+        "--max-windows",
+        "5",
+        "--search",
+        "joint",
+        "--max-model-bytes",
+        str(settings["max_model_bytes"]),
+    ]
+
+
+def test_search_cli_matches_api_and_report_is_detached(decoder, search_inputs, capsys):
+    args = _search_args(decoder, search_inputs)
+    files = set(decoder.parent.rglob("*"))
+    assert main(args) == 0
+    report = json.loads(capsys.readouterr().out)
+    result = plan_stock_budget(decoder, **search_inputs)
+    assert report == json.loads(json.dumps(result.report(), allow_nan=False))
+    assert report["workload"] == "budget search"
+    assert report["status"] == "selected" and report["search_complete"]
+    assert set(decoder.parent.rglob("*")) == files
+    result.report()["streams"]["fit"].clear()
+    assert result.streams["fit"]["tokens"] == 8
+
+
+@pytest.mark.parametrize(
+    ("flags", "status"),
+    [
+        (["--max-model-bytes", "0"], "infeasible"),
+        (["--max-checkpoint-bytes", "1"], "checkpoint_infeasible"),
+        (["--max-checkpoint-bytes", "1", "--max-trials", "1"], "search_exhausted"),
+        (["--max-held-out-mse", "0"], "held_out_rejected"),
+    ],
+)
+def test_search_cli_distinguishes_resource_and_quality_limits(
+    decoder, search_inputs, capsys, flags, status
+):
+    args = _search_args(decoder, search_inputs)
+    assert main(args + flags) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["status"] == status
+    if status != "held_out_rejected":
+        assert report["streams"]["held_out"]["windows"] == 0
+    else:
+        assert report["max_held_out_mse"] == 0.0
+        assert report["held_out_report"]["error"]["mean_squared_error"] > 0

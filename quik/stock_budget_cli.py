@@ -6,7 +6,9 @@ from pathlib import Path
 
 from .checkpoint import _DEFAULT_TENSOR_LIMIT
 from .model_calibration import LayerCalibrationOptions
-from .stock_budget import StockPrecisionPlan, estimate_stock_budget
+from .stock_budget import StockPrecisionPlan, estimate_stock_budget, plan_stock_budget
+from .stock_calibration import _DEFAULT_SAMPLE_BYTES
+from .stock_evaluation import _DEFAULT_DOCUMENT_TOKENS, _DEFAULT_LINE_BYTES
 from .transformers_cli import _TEMPLATE_LIMIT, _json_file
 
 _MENU_BYTES = 64 << 10
@@ -64,6 +66,33 @@ def _estimate(args):
     print(json.dumps(report, indent=2, allow_nan=False))
 
 
+def _search(args):
+    result = plan_stock_budget(
+        args.source,
+        args.fit,
+        args.ranking,
+        **_plan_args(args),
+        max_model_bytes=args.max_model_bytes,
+        workload=args.workload,
+        context_size=args.context_size,
+        stride=args.stride,
+        held_out_documents=args.held_out,
+        max_held_out_mse=args.max_held_out_mse,
+        max_windows=args.max_windows,
+        max_trials=args.max_trials,
+        search=args.search,
+        ranking_metric=args.ranking_metric,
+        frontier_limit=args.frontier_limit,
+        max_checkpoint_bytes=args.max_checkpoint_bytes,
+        seed=args.seed,
+        max_sample_bytes=args.max_sample_bytes,
+        max_line_bytes=args.max_line_bytes,
+        max_document_tokens=args.max_document_tokens,
+    )
+    print(json.dumps(result.report(), indent=2, allow_nan=False))
+    return 0 if result.plan.status == "selected" else 1
+
+
 def _menu_arguments(parser):
     parser.add_argument("source", type=Path, help="Local Safetensors model directory.")
     selection = parser.add_mutually_exclusive_group(required=True)
@@ -100,3 +129,62 @@ def add_stock_budget_commands(commands):
     )
     _menu_arguments(estimate)
     estimate.set_defaults(handler=_estimate)
+
+    search = commands.add_parser(
+        "budget-stock",
+        help="Rank local decoder precision assignments under a byte budget.",
+    )
+    _menu_arguments(search)
+    search.add_argument(
+        "fit", type=Path, help="JSONL documents for activation calibration."
+    )
+    search.add_argument(
+        "ranking", type=Path, help="Separate JSONL documents for scoring assignments."
+    )
+    search.add_argument(
+        "--held-out",
+        type=Path,
+        help="Independent JSONL documents used only after selection.",
+    )
+    search.add_argument(
+        "--max-held-out-mse",
+        type=float,
+        help="Reject a selection above this held-out logit MSE.",
+    )
+    search.add_argument(
+        "--max-model-bytes",
+        type=int,
+        required=True,
+        help="Logical tensor budget for the complete decoder.",
+    )
+    search.add_argument(
+        "--max-checkpoint-bytes",
+        type=int,
+        help="Require a packed allocation that fits this file size.",
+    )
+    search.add_argument("--context-size", type=int, required=True)
+    search.add_argument(
+        "--stride",
+        type=int,
+        help="New tokens per window after the first scoring window.",
+    )
+    search.add_argument("--workload", required=True)
+    search.add_argument(
+        "--max-windows",
+        type=int,
+        default=16,
+        help="Window limit per input file, including prompt-only windows.",
+    )
+    search.add_argument("--search", choices=("pareto", "joint"), default="pareto")
+    search.add_argument(
+        "--ranking-metric", choices=("mse", "logit_kl"), default="logit_kl"
+    )
+    search.add_argument("--max-trials", type=int, default=8)
+    search.add_argument("--frontier-limit", type=int, default=512)
+    search.add_argument("--seed", type=int, default=0)
+    search.add_argument("--max-sample-bytes", type=int, default=_DEFAULT_SAMPLE_BYTES)
+    search.add_argument("--max-line-bytes", type=int, default=_DEFAULT_LINE_BYTES)
+    search.add_argument(
+        "--max-document-tokens", type=int, default=_DEFAULT_DOCUMENT_TOKENS
+    )
+    search.set_defaults(handler=_search)

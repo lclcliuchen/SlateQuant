@@ -106,6 +106,25 @@ class StockBudgetResult:
     sample_capacity_bytes: int
     replay_capacity_bytes: int
     streams: dict[str, dict[str, int]]
+    workload: str
+    max_held_out_mse: float | None
+
+    def report(self):
+        """Return serializable measurements for the allocation and its inputs."""
+        return {
+            **self.plan.report(),
+            "model_type": self.model_type,
+            "workload": self.workload,
+            "context_size": self.context_size,
+            "stride": self.stride,
+            "max_windows": self.max_windows,
+            "max_rows": self.max_rows,
+            "max_held_out_mse": self.max_held_out_mse,
+            "seed": self.seed,
+            "sample_capacity_bytes": self.sample_capacity_bytes,
+            "replay_capacity_bytes": self.replay_capacity_bytes,
+            "streams": {role: dict(row) for role, row in self.streams.items()},
+        }
 
 
 def _fit_batches(documents, size, counts):
@@ -268,4 +287,6 @@ def plan_stock_budget(
         sample_capacity_bytes=estimate.sample_capacity_bytes,
         replay_capacity_bytes=replay,
         streams=counts,
+        workload=workload,
+        max_held_out_mse=None if max_held_out_mse is None else float(max_held_out_mse),
     )
