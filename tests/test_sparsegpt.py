@@ -3,7 +3,13 @@ import pytest
 import torch
 from torch import nn
 
-from quik import PackedProjection, calibrate_projection, load_bundle, save_bundle
+from quik import (
+    PackedProjection,
+    ProjectionShape,
+    calibrate_projection,
+    load_bundle,
+    save_bundle,
+)
 from quik._sparsegpt import _sparsegpt_projection
 from quik.model_calibration import LayerCalibrationOptions, calibrate_model
 
@@ -159,6 +165,38 @@ def test_sparse_feedback_matches_conditional_solve_with_dormant_residual_and_pad
     torch.testing.assert_close(restored.masks, candidate.masks)
     torch.testing.assert_close(restored.codes, candidate.codes)
     torch.testing.assert_close(restored(rows), candidate(rows), atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("bits", [4, 8])
+@pytest.mark.parametrize("with_dormant_lanes", [False, True])
+def test_sparse_feedback_ties_preserve_all_baseline_mask_pairs(
+    bits, with_dormant_lanes
+):
+    masks = torch.tensor([3, 5, 6, 9, 10, 12], dtype=torch.uint8)
+    packed_masks = (masks | (masks.flip(0) << 4)).reshape(6, 1, 1)
+    shape = ProjectionShape(8, 6, bits, 8, "2:4")
+    codes = torch.full(shape.code_shape, 0x11 if bits == 4 else 1, dtype=torch.uint8)
+    weight = torch.ones(6, 8)
+    rows = torch.eye(8)
+    if with_dormant_lanes:
+        rows[:, (1, 6)] = 0
+    lattice = PackedProjection(
+        shape,
+        codes,
+        torch.ones(6, 1),
+        torch.empty(0, dtype=torch.int64),
+        torch.empty(6, 0),
+        masks=packed_masks,
+    )
+    original_mask = lattice.masks.clone()
+    original_codes = lattice.codes.clone()
+    candidate = _sparsegpt_projection(
+        weight, rows, lattice, block_size=8, damping=0.01, batch_rows=4
+    )
+    assert torch.equal(candidate.masks, original_mask)
+    assert torch.equal(candidate.codes, original_codes)
+    assert torch.equal(lattice.masks, original_mask)
+    assert torch.equal(lattice.codes, original_codes)
 
 
 def _correlated_fixture(seed):

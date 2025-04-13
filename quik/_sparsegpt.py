@@ -8,15 +8,10 @@ from ._gptq import (
     _inverse_factor,
     _second_moment,
 )
-from ._packing import _nibbles, pack_codes, signed_codes, sparse_positions
+from ._packing import _LANES, _nibbles, pack_codes, signed_codes
 from .projection import PackedProjection
 
-
-def _select_lanes(scores, preferred):
-    # Preserve the baseline lanes on exact ties, then favor the lower lane index.
-    priority = preferred.to(torch.int8).argsort(dim=1, descending=True, stable=True)
-    order = scores.gather(1, priority).argsort(dim=1, descending=True, stable=True)
-    return priority.gather(1, order[:, :2]).sort(dim=1).values
+_LANE_PRIORITY = tuple(lanes + _LANES[15 ^ mask] for mask, lanes in enumerate(_LANES))
 
 
 def _fit_sparse_block(
@@ -24,7 +19,7 @@ def _fit_sparse_block(
     lattice,
     packed_codes,
     masks,
-    baseline_lanes,
+    lane_priority,
     start,
     stop,
     observed,
@@ -39,7 +34,6 @@ def _fit_sparse_block(
         feature: offset for offset, feature in enumerate(observed.tolist())
     }
     inverse_diagonal = factor.diagonal()
-    lanes = torch.arange(4, device=source.device)
     for feature in range(start, stop, 4):
         live_lanes = [lane for lane in range(4) if feature + lane in column_offsets]
         if not live_lanes:
@@ -47,8 +41,10 @@ def _fit_sparse_block(
         offsets = [column_offsets[feature + lane] for lane in live_lanes]
         group = feature // shape.group_size
         tile = (feature % shape.group_size) // 4
-        old = baseline_lanes[:, group, tile]
-        preferred = (old[:, :, None] == lanes).any(dim=1)
+        # Each quartet is visited once, so its working mask still holds the baseline lanes.
+        old_mask = masks[:, group, tile]
+        priority = lane_priority[old_mask.long()]
+        old = priority[:, :2]
         scores = working.new_full((outputs, 4), -1.0)
         salience = (working[:, offsets] / inverse_diagonal[offsets]).square()
         if not torch.isfinite(salience).all():
@@ -57,8 +53,10 @@ def _fit_sparse_block(
         for lane in range(4):
             if feature + lane in dormant:
                 # Insufficient calibration data to change this lane's baseline status.
-                scores[:, lane] = torch.where(preferred[:, lane], torch.inf, -torch.inf)
-        keep = _select_lanes(scores, preferred)
+                preferred = ((old_mask >> lane) & 1) != 0
+                scores[:, lane] = torch.where(preferred, torch.inf, -torch.inf)
+        order = scores.gather(1, priority).argsort(dim=1, descending=True, stable=True)
+        keep = priority.gather(1, order[:, :2]).sort(dim=1).values
 
         quartet = packed_codes.new_zeros((outputs, 4))
         quartet.scatter_(1, old, packed_codes[:, group, tile])
@@ -81,14 +79,13 @@ def _sparsegpt_projection(source, samples, lattice, *, block_size, damping, batc
     columns = torch.arange(shape.inputs, dtype=torch.long, device=source.device)
     use_integer = torch.ones(shape.inputs, dtype=torch.bool, device=source.device)
     use_integer[lattice.residual_columns] = False
-    codes = (
-        signed_codes(lattice.codes, shape.bits)
-        .clone()
-        .reshape(shape.outputs, shape.groups, shape.blocks, 2)
-    )
-    masks = _nibbles(lattice.masks)[..., : shape.blocks].clone()
-    baseline_lanes = (sparse_positions(lattice.masks, shape.blocks) % 4).reshape(
-        codes.shape
+    codes = signed_codes(lattice.codes, shape.bits)
+    if shape.bits == 8:
+        codes = codes.clone()
+    codes = codes.reshape(shape.outputs, shape.groups, shape.blocks, 2)
+    masks = _nibbles(lattice.masks)[..., : shape.blocks].contiguous()
+    lane_priority = torch.tensor(
+        _LANE_PRIORITY, dtype=torch.int64, device=source.device
     )
     sample_chunk = min(batch_rows, _MAX_SAMPLE_CHUNK)
     for start in range(0, shape.inputs, block_size):
@@ -109,7 +106,7 @@ def _sparsegpt_projection(source, samples, lattice, *, block_size, damping, batc
                 lattice,
                 codes,
                 masks,
-                baseline_lanes,
+                lane_priority,
                 start,
                 stop,
                 observed,
