@@ -20,6 +20,7 @@ from quik.budget import (
     _bounded_batches,
     _joint_allocations,
     _pareto_frontier,
+    _suffix_bounds,
     plan_precision_budget,
 )
 
@@ -69,6 +70,7 @@ def test_checkpoint_only_frontiers_match_exhaustive_allocations_under_every_budg
         ],
         [_candidate("last", 1, 0)],
     ]
+    assert _suffix_bounds(groups) == ([3, 2, 1, 0], [3, 2, None, None])
     for budget in range(1, 12):
         frontier = _pareto_frontier(groups, 2, budget, 32, require_packed=True)
         actual = [(s.bytes, s.score, s.picks) for s in frontier]
@@ -80,6 +82,19 @@ def test_checkpoint_only_frontiers_match_exhaustive_allocations_under_every_budg
             if any(choice.fit_mse is not None for choice in row)
             and 2 + sum(choice.tensor_bytes for choice in row) <= budget
         }
+
+
+@pytest.mark.parametrize("search", [_joint_allocations, _pareto_frontier])
+def test_unaffordable_suffix_is_pruned_before_frontier_limit(search):
+    groups = [
+        [_candidate("dense", 1, 0), PrecisionCandidate("first", ("p",), 2, 0.7, 0.0)],
+        [_candidate("dense", 1, 0), PrecisionCandidate("second", ("q",), 20, 0.1, 0.0)],
+    ]
+    assert _suffix_bounds(groups) == ([2, 1, 0], [3, 20, None])
+    exact = list(search(groups, 0, 3, 1, require_packed=True))
+    assert [s.picks for s in exact] == [("first", "dense")]
+    assert not list(search(groups, 0, 2, 1, require_packed=True))
+    assert not list(search([[_candidate("dense", 1, 0)]], 0, 3, 1, require_packed=True))
 
 
 @pytest.mark.parametrize("search", ["pareto", "joint"])

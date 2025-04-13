@@ -108,30 +108,48 @@ class _State:
     needs_packed: bool = False
 
 
+def _suffix_bounds(groups):
+    """Return minimum payloads for every suffix, with and without a packed layer."""
+    minimum = [0] * (len(groups) + 1)
+    packed = [None] * (len(groups) + 1)
+    for index in reversed(range(len(groups))):
+        options = groups[index]
+        minimum[index] = minimum[index + 1] + min(item.tensor_bytes for item in options)
+        # Either pack the current layer or delegate that obligation to the suffix.
+        costs = [
+            item.tensor_bytes + minimum[index + 1] for item in options if item.is_packed
+        ]
+        if packed[index + 1] is not None:
+            costs.extend(
+                item.tensor_bytes + packed[index + 1]
+                for item in options
+                if not item.is_packed
+            )
+        packed[index] = min(costs, default=None)
+    return minimum, packed
+
+
 def _pareto_frontier(groups, fixed_bytes, budget, limit, *, require_packed=False):
     """Retain the exact nondominated additive states up to a checked limit."""
-    remaining = sum(
-        min(choice.tensor_bytes for choice in choices) for choices in groups
-    )
-    if fixed_bytes + remaining > budget:
+    bounds = _suffix_bounds(groups)
+    minimum = bounds[require_packed][0]
+    if minimum is None or fixed_bytes + minimum > budget:
         return []
     states = [_State(fixed_bytes, 0.0, (), require_packed)]
     for index, choices in enumerate(groups):
-        remaining -= min(choice.tensor_bytes for choice in choices)
         by_bytes = {}
         for state in states:
             for choice in choices:
                 size = state.bytes + choice.tensor_bytes
-                if size + remaining > budget:
+                needs_packed = state.needs_packed and not choice.is_packed
+                remaining = bounds[needs_packed][index + 1]
+                if remaining is None or size + remaining > budget:
                     continue
                 error = state.score + choice.isolated_ranking_mse
                 if not isfinite(error):
                     raise ValueError(
                         "Additive precision ranking loss exceeds float64 range"
                     )
-                needs_packed = state.needs_packed and not choice.is_packed
-                if needs_packed and index + 1 == len(groups):
-                    continue
                 candidate = _State(
                     size,
                     error,
@@ -163,25 +181,19 @@ def _pareto_frontier(groups, fixed_bytes, budget, limit, *, require_packed=False
 
 def _joint_allocations(groups, fixed_bytes, budget, limit, *, require_packed=False):
     choices = tuple(groups)
-    minimum_bytes = [0] * (len(choices) + 1)
+    bounds = _suffix_bounds(choices)
+    minimum = bounds[require_packed][0]
+    if minimum is None or fixed_bytes + minimum > budget:
+        return
     minimum_loss = [0.0] * (len(choices) + 1)
-    can_pack = [False] * (len(choices) + 1)
     for index in reversed(range(len(choices))):
-        can_pack[index] = can_pack[index + 1] or any(
-            option.is_packed for option in choices[index]
-        )
-        minimum_bytes[index] = minimum_bytes[index + 1] + min(
-            option.tensor_bytes for option in choices[index]
-        )
         minimum_loss[index] = minimum_loss[index + 1] + min(
             option.isolated_ranking_mse for option in choices[index]
         )
-    if fixed_bytes + minimum_bytes[0] > budget or (require_packed and not can_pack[0]):
-        return
     if not isfinite(minimum_loss[0]):
         raise ValueError("Additive precision ranking loss exceeds float64 range")
     initial = _State(fixed_bytes, 0.0, (), require_packed)
-    frontier = [(minimum_loss[0], 0, fixed_bytes + minimum_bytes[0], (), initial)]
+    frontier = [(minimum_loss[0], 0, fixed_bytes + minimum, (), initial)]
     while frontier:
         *_, state = heappop(frontier)
         index = len(state.picks)
@@ -190,10 +202,11 @@ def _joint_allocations(groups, fixed_bytes, budget, limit, *, require_packed=Fal
             continue
         for choice in choices[index]:
             needs_packed = state.needs_packed and not choice.is_packed
-            if needs_packed and not can_pack[index + 1]:
+            remaining = bounds[needs_packed][index + 1]
+            if remaining is None:
                 continue
             size = state.bytes + choice.tensor_bytes
-            best_size = size + minimum_bytes[index + 1]
+            best_size = size + remaining
             if best_size > budget:
                 continue
             score = state.score + choice.isolated_ranking_mse
