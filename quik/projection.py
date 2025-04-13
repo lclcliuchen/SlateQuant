@@ -25,6 +25,7 @@ from .prepared import PreparedActivations, _ActivationLayout
 _CPU = torch.device("cpu")
 _CPU_ACTIVATION_TILE_ELEMENTS = 1 << 18
 _CPU_SINGLE_ROW_WEIGHT_ELEMENTS = 1 << 18
+_CPU_WEIGHT_TILE_ELEMENTS = 1 << 18
 _SPARSE_TILE_ELEMENTS = 1 << 18
 _SPARSE_INT8_OUTPUT_TILE = 512
 _SPARSE_INT8_ROW_TILE = 128
@@ -850,6 +851,21 @@ class PackedProjection(nn.Module):
                 else None
             )
         max_code = (1 << (shape.bits - 1)) - 1
+        width = shape.stored_width
+        groups_per_tile = _CPU_WEIGHT_TILE_ELEMENTS // (shape.outputs * width)
+        if masks is None and min(groups_per_tile, shape.groups) > 1:
+            for first in range(0, shape.groups, groups_per_tile):
+                stop = min(first + groups_per_tile, shape.groups)
+                weights = source[:, first * width : stop * width]
+                padding = (stop - first) * width - weights.shape[-1]
+                if padding:
+                    weights = F.pad(weights, (0, padding))
+                groups = weights.reshape(shape.outputs, stop - first, width)
+                integer, scale = _row_quantize(groups, max_code, weight_clip)
+                packed[:, first:stop].copy_(pack_codes(integer, shape.bits))
+                scales[:, first:stop].copy_(scale.squeeze(-1))
+            return cls(shape, packed, scales, indices, residual, bias)
+
         for group in range(shape.groups):
             span = shape.span(group)
             weights = source[:, span]

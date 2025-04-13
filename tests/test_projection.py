@@ -1,7 +1,7 @@
 import pytest
 import torch
 
-from quik import PackedProjection, ProjectionShape, rank_residual_columns
+from quik import PackedProjection, ProjectionShape, projection, rank_residual_columns
 
 
 def test_int4_packs_two_signed_values_per_byte_with_tail_padding():
@@ -29,6 +29,44 @@ def test_default_groups_do_not_pad_narrow_projections_to_the_full_group_size():
     layer = PackedProjection.from_weight(torch.tensor([[7.0, 2.0, 4.0]]))
     assert layer.shape.group_size == 128
     assert layer.codes.tolist() == [[[0x27, 0x04]]]
+
+
+@pytest.mark.parametrize("bits", [4, 8])
+@pytest.mark.parametrize("width", [7, 8])
+def test_dense_weight_group_batching_matches_streaming(monkeypatch, bits, width):
+    generator = torch.Generator().manual_seed(652)
+    outputs, inputs = 7, 4 * width - 3
+    weights = torch.randn(
+        outputs, 2 * inputs, generator=generator, dtype=torch.float64
+    )[:, ::2]
+    weights[0, :width] = 0
+    weights[1, :width] = torch.finfo(torch.float32).tiny / 8
+    weights[2, 2 * width] = torch.finfo(torch.float32).max / 2
+    options = {
+        "bits": bits,
+        "group_size": width,
+        "residual_columns": (1, inputs - 1),
+        "weight_clip": 0.625,
+        "bias": torch.arange(outputs, dtype=torch.float32),
+    }
+    with monkeypatch.context() as streaming:
+        streaming.setattr(projection, "_CPU_WEIGHT_TILE_ELEMENTS", outputs * width - 1)
+        expected = PackedProjection.from_weight(weights, **options)
+    monkeypatch.setattr(projection, "_CPU_WEIGHT_TILE_ELEMENTS", 2 * outputs * width)
+    quantize = projection._row_quantize
+    calls = []
+
+    def checked(values, limit, clip):
+        assert values.numel() <= projection._CPU_WEIGHT_TILE_ELEMENTS
+        calls.append(values.shape)
+        return quantize(values, limit, clip)
+
+    monkeypatch.setattr(projection, "_row_quantize", checked)
+    actual = PackedProjection.from_weight(weights, **options)
+    assert calls == [(outputs, 2, width)] * 2
+    torch.testing.assert_close(
+        actual.state_dict(), expected.state_dict(), rtol=0, atol=0
+    )
 
 
 @pytest.mark.parametrize("bits", [4, 8])
