@@ -1,3 +1,4 @@
+import json
 from copy import deepcopy
 from itertools import chain, product
 
@@ -199,6 +200,40 @@ def test_dense_only_layout_needs_no_fit_reservoir():
     assert layout.minimum_model_bytes == layout.original_model_bytes
     with pytest.raises(ValueError, match="Sample capacity"):
         estimate_precision_budget(model, {"second": {"full": None}}, max_rows=0)
+
+
+@pytest.mark.parametrize("limit", [0, 304])
+def test_search_report_is_independent_without_copying_model_storage(monkeypatch, limit):
+    groups, fit, rank, held = _fixtures()
+    result = plan_precision_budget(
+        TinyBudgetBlock(),
+        groups,
+        fit,
+        rank,
+        max_model_bytes=limit,
+        workload="export",
+        output=_prediction,
+        held_out_batches=held,
+    )
+
+    def unexpected(*args):
+        pytest.fail("Report serialization must not copy model weights")
+
+    monkeypatch.setattr(torch.Tensor, "__deepcopy__", unexpected)
+    monkeypatch.setattr(TinyBudgetBlock, "__deepcopy__", unexpected, raising=False)
+    report = result.report()
+    assert "model" not in report and "projections" not in report
+    assert report["status"] == ("selected" if limit else "infeasible")
+    snapshot = json.loads(json.dumps(report, allow_nan=False))
+    if limit:
+        assert snapshot["candidates"]["first"][0]["paths"] == ["alias", "first"]
+        assert snapshot["trials"][0]["allocation"] == result.trials[0].allocation
+        report["allocation"].clear()
+        report["ranking_report"]["error"].clear()
+        assert result.allocation
+        assert result.ranking_report["error"]
+    else:
+        assert not snapshot["trials"]
 
 
 @pytest.mark.parametrize("sparsity", ["dense", "2:4"])

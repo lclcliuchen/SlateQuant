@@ -2,7 +2,7 @@
 
 from collections.abc import Mapping
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from heapq import heappop, heappush
 from itertools import chain, islice
 from math import isfinite, prod
@@ -87,6 +87,12 @@ class PrecisionBudgetResult:
     allocations_considered: int = 0
     max_checkpoint_bytes: int | None = None
     measured_checkpoint_bytes: int | None = None
+
+    def report(self):
+        """Copy search diagnostics without traversing models or packed tensors."""
+        result = asdict(replace(self, model=None, projections={}))
+        del result["model"], result["projections"]
+        return result
 
 
 @dataclass(frozen=True)
