@@ -13,6 +13,7 @@ from quik import (
     estimate_stock_budget,
     load_stock_model,
     plan_stock_budget,
+    save_model_checkpoint,
 )
 from quik.cli import main
 from quik.stock_budget_cli import _MENU_BYTES, _read_menu
@@ -267,6 +268,32 @@ def test_reject_holdout_without_leaking_selected_tensors(decoder, search_inputs)
     assert result.plan.status == "held_out_rejected"
     assert result.plan.model is None and result.plan.projections == {}
     assert result.plan.held_out_report["error"]["max_absolute_error"] > 0
+
+
+def test_mandatory_checkpoint_bypasses_dense_result_and_measures_file(
+    decoder, search_inputs, tmp_path
+):
+    search_inputs["layers"][_TARGET]["source"] = None
+    dense = plan_stock_budget(decoder, **search_inputs).plan
+    assert dense.allocation == {_TARGET: "source"} and not dense.projections
+    result = plan_stock_budget(decoder, require_checkpoint=True, **search_inputs).plan
+    assert result.require_checkpoint and result.max_checkpoint_bytes is None
+    assert result.projections and result.status == "selected"
+    path = tmp_path / "selected.quik"
+    save_model_checkpoint(path, result.model)
+    assert result.measured_checkpoint_bytes == path.stat().st_size
+    assert result.allocations_considered == 2
+    repeated = plan_stock_budget(
+        decoder, max_checkpoint_bytes=result.measured_checkpoint_bytes, **search_inputs
+    ).plan
+    assert repeated.require_checkpoint
+    assert repeated.allocation == result.allocation
+    assert repeated.measured_checkpoint_bytes == result.measured_checkpoint_bytes
+
+
+def test_checkpoint_requirement_is_strict_boolean(decoder, search_inputs):
+    with pytest.raises(TypeError, match="require_checkpoint"):
+        plan_stock_budget(decoder, require_checkpoint=1, **search_inputs)
 
 
 def test_infeasible_tensor_budget_avoids_all_three_files(decoder, search_inputs):

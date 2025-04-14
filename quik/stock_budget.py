@@ -194,6 +194,7 @@ def plan_stock_budget(
     max_trials=8,
     frontier_limit=512,
     max_checkpoint_bytes=None,
+    require_checkpoint=False,
     max_template_bytes=_TEMPLATE_LIMIT,
     max_tensor_bytes=_DEFAULT_TENSOR_LIMIT,
     max_sample_bytes=_DEFAULT_SAMPLE_BYTES,
@@ -275,6 +276,7 @@ def plan_stock_budget(
             max_trials=max_trials,
             frontier_limit=frontier_limit,
             max_checkpoint_bytes=max_checkpoint_bytes,
+            require_checkpoint=require_checkpoint,
         )
     return StockBudgetResult(
         plan=result,

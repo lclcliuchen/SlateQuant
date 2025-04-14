@@ -92,6 +92,7 @@ class PrecisionBudgetResult:
     allocations_considered: int = 0
     max_checkpoint_bytes: int | None = None
     measured_checkpoint_bytes: int | None = None
+    require_checkpoint: bool = False
 
     def report(self):
         """Copy search diagnostics without traversing models or packed tensors."""
@@ -534,6 +535,7 @@ def plan_precision_budget(
     search="pareto",
     ranking_metric="mse",
     max_checkpoint_bytes=None,
+    require_checkpoint=False,
 ):
     """Select and bind a CPU precision allocation under a logical tensor budget.
 
@@ -543,6 +545,8 @@ def plan_precision_budget(
     allocations, including equal-cost allocations with interacting errors.
     Use logit KL to rank complete predictive distributions. An optional
     checkpoint budget limits the exact serialized size of a packed model.
+    Set require_checkpoint to exclude fully dense results and measure the
+    serialized size even when there is no file byte cap.
     A separately supplied held-out stream can measure or gate the chosen model.
     """
     if not isinstance(model, nn.Module):
@@ -554,10 +558,14 @@ def plan_precision_budget(
     if ranking_metric not in ("mse", "logit_kl"):
         raise ValueError("Precision ranking metric must be 'mse' or 'logit_kl'")
     logit_metrics = ranking_metric == "logit_kl"
+    if not isinstance(require_checkpoint, bool):
+        raise TypeError("require_checkpoint must be a boolean")
     if max_checkpoint_bytes is not None:
         max_checkpoint_bytes = _integer(max_checkpoint_bytes, "Checkpoint byte budget")
         if max_checkpoint_bytes < 0:
             raise ValueError("Checkpoint byte budget must be nonnegative")
+        require_checkpoint = True
+    if require_checkpoint:
         from .checkpoint import _model_checkpoint_bytes
     if fit_batches is ranking_batches or (
         held_out_batches is not None
@@ -599,6 +607,7 @@ def plan_precision_budget(
             ranking_metric=ranking_metric,
             search_complete=True,
             max_checkpoint_bytes=max_checkpoint_bytes,
+            require_checkpoint=require_checkpoint,
         )
 
     fit = _bounded_batches(fit_batches, max_batches, "fit")
@@ -624,7 +633,7 @@ def plan_precision_budget(
                     fixed,
                     budget,
                     frontier_limit,
-                    require_packed=max_checkpoint_bytes is not None,
+                    require_packed=require_checkpoint,
                 ),
                 max_trials + 1,
             )
@@ -637,7 +646,7 @@ def plan_precision_budget(
             fixed,
             budget,
             frontier_limit,
-            require_packed=max_checkpoint_bytes is not None,
+            require_packed=require_checkpoint,
         )
         frontier_size = len(available)
         complete = False
@@ -655,10 +664,13 @@ def plan_precision_budget(
         }
         candidate = None
         checkpoint_bytes = None
-        if max_checkpoint_bytes is not None:
+        if require_checkpoint:
             candidate = _bind_copy(reference, projections)
             checkpoint_bytes = _model_checkpoint_bytes(candidate)
-            if checkpoint_bytes > max_checkpoint_bytes:
+            if (
+                max_checkpoint_bytes is not None
+                and checkpoint_bytes > max_checkpoint_bytes
+            ):
                 continue
         if candidate is not None or logit_metrics:
             if candidate is None:
@@ -694,6 +706,7 @@ def plan_precision_budget(
         "search_complete": complete,
         "allocations_considered": len(considered),
         "max_checkpoint_bytes": max_checkpoint_bytes,
+        "require_checkpoint": require_checkpoint,
         "frontier_size": frontier_size,
         "candidates": reports,
     }
