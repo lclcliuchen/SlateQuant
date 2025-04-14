@@ -11,6 +11,7 @@ from quik import (
     LayerCalibrationOptions,
     StockPrecisionPlan,
     estimate_stock_budget,
+    load_model_checkpoint,
     load_stock_model,
     plan_stock_budget,
     save_model_checkpoint,
@@ -400,3 +401,72 @@ def test_search_cli_distinguishes_resource_and_quality_limits(
     else:
         assert report["max_held_out_mse"] == 0.0
         assert report["held_out_report"]["error"]["mean_squared_error"] > 0
+
+
+@torch.no_grad()
+def test_output_publishes_the_ranked_model_with_exact_checkpoint_size(
+    decoder, search_inputs, tmp_path, capsys
+):
+    path = tmp_path / "winner.quik"
+    args = _search_args(decoder, search_inputs)
+    assert main(args + ["--output", str(path)]) == 0
+    report = json.loads(capsys.readouterr().out)
+    expected = plan_stock_budget(decoder, require_checkpoint=True, **search_inputs).plan
+    assert expected.allocation == report["allocation"]
+    assert report["checkpoint"] == {"format": "single", "published": True}
+    assert report["measured_checkpoint_bytes"] == path.stat().st_size
+    assert path.stat().st_size == expected.measured_checkpoint_bytes
+    restored = load_model_checkpoint(path, load_stock_model(decoder))
+    tokens = torch.tensor([[42, 17, 0, 4]])
+    assert torch.equal(restored(tokens).logits, expected.model(tokens).logits)
+
+    previous = path.read_bytes()
+    with pytest.raises(SystemExit) as failure:
+        main(args + ["--output", str(path)])
+    assert failure.value.code == 2
+    assert "already exists" in capsys.readouterr().err
+    assert path.read_bytes() == previous
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        ["--max-held-out-mse", "0"],
+        ["--max-model-bytes", "1"],
+        ["--max-checkpoint-bytes", "1"],
+    ],
+)
+def test_output_gate_failure_creates_no_file_or_staging_artifact(
+    decoder, search_inputs, tmp_path, capsys, flags
+):
+    args = _search_args(decoder, search_inputs)
+    before = set(tmp_path.iterdir())
+    assert main(args + ["--output", str(tmp_path / "rejected.quik"), *flags]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["checkpoint"] == {"format": "single", "published": False}
+    assert set(tmp_path.iterdir()) == before
+
+
+def test_output_rejects_broken_symlink_before_reading_any_inputs(tmp_path, capsys):
+    output = tmp_path / "dangling-link"
+    output.symlink_to(tmp_path / "missing")
+    with pytest.raises(SystemExit):
+        main(
+            [
+                "budget-stock",
+                "unknown",
+                "fit",
+                "rank",
+                "--all-blocks",
+                "--workload",
+                "x",
+                "--context-size",
+                "4",
+                "--max-model-bytes",
+                "8000",
+                "--output",
+                str(output),
+            ]
+        )
+    assert "already exists" in capsys.readouterr().err
+    assert output.is_symlink()

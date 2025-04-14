@@ -4,7 +4,7 @@ import json
 from dataclasses import asdict
 from pathlib import Path
 
-from .checkpoint import _DEFAULT_TENSOR_LIMIT
+from .checkpoint import _DEFAULT_TENSOR_LIMIT, save_model_checkpoint
 from .model_calibration import LayerCalibrationOptions
 from .stock_budget import StockPrecisionPlan, estimate_stock_budget, plan_stock_budget
 from .stock_calibration import _DEFAULT_SAMPLE_BYTES
@@ -67,6 +67,16 @@ def _estimate(args):
 
 
 def _search(args):
+    destination = args.output
+    if destination is not None:
+        if destination.exists() or destination.is_symlink():
+            raise FileExistsError(
+                f"Checkpoint destination already exists: {destination}"
+            )
+        if not destination.parent.is_dir():
+            raise ValueError(
+                "Checkpoint destination needs an existing parent directory"
+            )
     result = plan_stock_budget(
         args.source,
         args.fit,
@@ -84,13 +94,27 @@ def _search(args):
         ranking_metric=args.ranking_metric,
         frontier_limit=args.frontier_limit,
         max_checkpoint_bytes=args.max_checkpoint_bytes,
+        require_checkpoint=destination is not None,
         seed=args.seed,
         max_sample_bytes=args.max_sample_bytes,
         max_line_bytes=args.max_line_bytes,
         max_document_tokens=args.max_document_tokens,
     )
-    print(json.dumps(result.report(), indent=2, allow_nan=False))
-    return 0 if result.plan.status == "selected" else 1
+    report = result.report()
+    accepted = result.plan.status == "selected"
+    if destination is not None:
+        report["checkpoint"] = {"format": "single", "published": accepted}
+    # Verify all metrics can be represented before publishing a file.
+    encoded = json.dumps(report, indent=2, allow_nan=False)
+    if destination is not None and accepted:
+        save_model_checkpoint(
+            destination,
+            result.plan.model,
+            max_tensor_bytes=args.max_tensor_bytes,
+            overwrite=False,
+        )
+    print(encoded)
+    return 0 if accepted else 1
 
 
 def _menu_arguments(parser):
@@ -135,6 +159,11 @@ def add_stock_budget_commands(commands):
         help="Rank local decoder precision assignments under a byte budget.",
     )
     _menu_arguments(search)
+    search.add_argument(
+        "--output",
+        type=Path,
+        help="Create a packed checkpoint only when the allocation passes every gate.",
+    )
     search.add_argument(
         "fit", type=Path, help="JSONL documents for activation calibration."
     )
