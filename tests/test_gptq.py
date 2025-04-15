@@ -4,7 +4,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from quik import PackedProjection, calibrate_projection, load_bundle, save_bundle
+from quik import PackedProjection, _gptq, calibrate_projection, load_bundle, save_bundle
 from quik._gptq import _gptq_projection
 from quik.model_calibration import LayerCalibrationOptions, calibrate_model
 
@@ -109,6 +109,43 @@ def test_feedback_codes_match_independent_schur_solve_and_keep_packed_lattice(
     restored = load_bundle(bundle)["head"]
     torch.testing.assert_close(restored.codes, fitted.codes, atol=0, rtol=0)
     torch.testing.assert_close(restored(inputs), fitted(inputs), atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("bits", [4, 8])
+def test_feedback_compacts_scale_groups_across_a_gap(monkeypatch, bits):
+    rng = torch.Generator().manual_seed(2807)
+    weights = torch.randn(7, 133, generator=rng)
+    rows = torch.randn(19, 133, generator=rng)
+    active = {0, 1, 2, 3, 64, 128, 129, 132}
+    rows[:, 64] = 0.0
+    residual = tuple(i for i in range(133) if i not in active)
+    original = PackedProjection.from_weight(
+        weights, group_size=4, bits=bits, residual_columns=residual, weight_clip=0.875
+    )
+    fit = _gptq._fit_block
+    calls = []
+
+    def check_scales(source, steps, step_groups, inverse, limit):
+        assert steps.is_contiguous() and steps.dtype == torch.float64
+        torch.testing.assert_close(
+            steps, original.scales.T[[0, 32, 33]].double(), rtol=0, atol=0
+        )
+        calls.append(step_groups)
+        return fit(source, steps, step_groups, inverse, limit)
+
+    monkeypatch.setattr(_gptq, "_fit_block", check_scales)
+    result = _gptq_projection(
+        weights, rows, original, block_size=8, damping=0.02, batch_rows=4
+    )
+    expected = independent_codes(
+        weights.numpy().astype(np.float64),
+        rows.numpy().astype(np.float64),
+        original,
+        0.02,
+        8,
+    )
+    np.testing.assert_array_equal(decode_dense(result), expected)
+    assert calls == [[0, 0, 0, 0, 1, 1, 2]]
 
 
 @pytest.mark.parametrize(

@@ -87,14 +87,12 @@ def _feedback_column(updated, scale, inverse_factor, limit, column, keep=None):
     return code.to(torch.int8)
 
 
-def _fit_block(source, scales, inverse_factor, limit):
+def _fit_block(source, steps, step_groups, inverse_factor, limit):
     updated = source.to(dtype=torch.float64, copy=True)
-    steps = scales.double()
     result = torch.empty(source.shape, dtype=torch.int8, device=source.device)
-    width = source.shape[1]
-    for column in range(width):
+    for column, group in enumerate(step_groups):
         result[:, column] = _feedback_column(
-            updated, steps[:, column], inverse_factor, limit, column
+            updated, steps[group], inverse_factor, limit, column
         )
     if not torch.isfinite(updated).all():
         raise ValueError("GPTQ error feedback exceeded the finite arithmetic range")
@@ -124,8 +122,13 @@ def _gptq_projection(source, samples, lattice, *, block_size, damping, batch_row
         try:
             factor = _inverse_factor(moment[live][:, live], damping)
             weights = source.index_select(1, observed)
-            scales = lattice.scales.index_select(1, observed // shape.group_size)
-            destination[:, observed] = _fit_block(weights, scales, factor, limit)
+            groups, step_groups = (observed // shape.group_size).unique_consecutive(
+                return_inverse=True
+            )
+            steps = lattice.scales.T.index_select(0, groups).double()
+            destination[:, observed] = _fit_block(
+                weights, steps, step_groups.tolist(), factor, limit
+            )
         except ValueError as error:
             raise ValueError(
                 f"GPTQ block beginning at input {int(block[0])}: {error}"
