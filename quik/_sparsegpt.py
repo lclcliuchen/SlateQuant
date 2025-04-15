@@ -34,6 +34,11 @@ def _fit_sparse_block(
         feature: offset for offset, feature in enumerate(observed.tolist())
     }
     inverse_diagonal = factor.diagonal()
+    first_group = start // shape.group_size
+    last_group = (stop - 1) // shape.group_size + 1
+    steps = lattice.scales[:, first_group:last_group].T.to(
+        dtype=torch.float64, memory_format=torch.contiguous_format
+    )
     for feature in range(start, stop, 4):
         live_lanes = [lane for lane in range(4) if feature + lane in column_offsets]
         if not live_lanes:
@@ -60,7 +65,7 @@ def _fit_sparse_block(
 
         quartet = packed_codes.new_zeros((outputs, 4))
         quartet.scatter_(1, old, packed_codes[:, group, tile])
-        scale = lattice.scales[:, group].double()
+        scale = steps[group - first_group]
         for lane, column in zip(live_lanes, offsets):
             retained = (keep == lane).any(dim=1)
             quartet[:, lane] = _feedback_column(

@@ -199,6 +199,32 @@ def test_sparse_feedback_ties_preserve_all_baseline_mask_pairs(
     assert torch.equal(lattice.codes, original_codes)
 
 
+@pytest.mark.parametrize("bits", [4, 8])
+def test_sparse_feedback_uses_each_groups_scale_within_a_block(bits):
+    generator = torch.Generator().manual_seed(11205)
+    weights = torch.randn(5, 13, generator=generator)
+    weights[:, :4] *= 4.0
+    weights[:, 8:12] *= 0.125
+    rows = torch.randn(17, 13, generator=generator)
+    rows[:, 5] = 0.0
+    layer = PackedProjection.from_weight(
+        weights, bits=bits, group_size=4, sparsity="2:4", residual_columns=(2, 11)
+    )
+    result = _sparsegpt_projection(
+        weights, rows, layer, block_size=12, damping=0.01, batch_rows=7
+    )
+    masks, codes = _decode_pairs(result)
+    expected_masks, expected_codes = _oracle(
+        weights.numpy().astype(np.float64),
+        rows.numpy().astype(np.float64),
+        layer,
+        12,
+        0.01,
+    )
+    np.testing.assert_array_equal(masks, expected_masks)
+    np.testing.assert_array_equal(codes, expected_codes)
+
+
 def _correlated_fixture(seed):
     rng = torch.Generator().manual_seed(seed)
     weight = torch.randn(2, 8, generator=rng)
