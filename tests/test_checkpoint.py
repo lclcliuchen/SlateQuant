@@ -1,3 +1,4 @@
+import errno
 from copy import deepcopy
 from hashlib import sha256
 
@@ -186,12 +187,18 @@ def test_payload_integrity_and_byte_limits_preserve_the_caller_and_old_file(
 
     def broken_writer(stream, tensor, digest):
         stream.write(b"partial")
-        raise OSError("simulated write failure")
+        raise OSError(errno.EIO, "Checkpoint tensor write interrupted")
 
     with monkeypatch.context() as patch:
         patch.setattr(checkpoint, "_write_tensor", broken_writer)
-        with pytest.raises(OSError, match="simulated write failure"):
+        with pytest.raises(OSError) as failure:
             checkpoint.save_model_checkpoint(path, source)
+        assert failure.value.errno == errno.EIO
+        fresh = tmp_path / "first.qmc"
+        with pytest.raises(OSError) as failure:
+            checkpoint.save_model_checkpoint(fresh, source, overwrite=False)
+        assert failure.value.errno == errno.EIO
+        assert not fresh.exists()
     assert path.read_bytes() == data
     assert sorted(tmp_path.iterdir()) == [path]
     _, payload = _wire(path)
