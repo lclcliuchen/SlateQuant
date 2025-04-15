@@ -50,3 +50,33 @@ def test_bad_corpus_does_not_create_output(tmp_path, length):
     with pytest.raises(ValueError, match="corpus"):
         prepare(corpus, tmp_path / "unused", steps=1, seed=8)
     assert not (tmp_path / "unused").exists()
+
+
+def test_ranking_split_preserves_training_and_held_out_bytes(tmp_path):
+    pytest.importorskip("transformers")
+    pytest.importorskip("safetensors.torch")
+    raw = bytes(range(256)) + b"x" * 5
+    source = tmp_path / "corpus"
+    source.write_bytes(raw)
+    regular, split = tmp_path / "regular", tmp_path / "split"
+    with torch.random.fork_rng(devices=[]):
+        original = prepare(source, regular, steps=1, seed=884)
+        selection = prepare(source, split, steps=1, seed=884, split_ranking=True)
+    for key in (
+        "train_bytes",
+        "training_targets",
+        "first_batch_loss",
+        "last_batch_loss",
+        "heldout_bytes",
+    ):
+        assert original[key] == selection[key]
+    assert (selection["fit_bytes"], selection["ranking_bytes"]) == (32, 33)
+    assert not (regular / "ranking.jsonl").exists()
+    for name in ("prompt.json", "heldout.jsonl", "dense/model.safetensors"):
+        assert (regular / name).read_bytes() == (split / name).read_bytes()
+    suffix = b"".join(
+        bytes(json.loads((split / f"{role}.jsonl").read_text()))
+        for role in ("fit", "ranking", "heldout")
+    )
+    assert raw[selection["train_bytes"] :] == suffix
+    assert json.loads((split / "training.json").read_text()) == selection

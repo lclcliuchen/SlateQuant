@@ -59,7 +59,11 @@ def _train(train_ids, steps, seed):
     return model.eval(), losses
 
 
-def prepare(corpus: Path, output: Path, *, steps: int, seed: int):
+def prepare(
+    corpus: Path, output: Path, *, steps: int, seed: int, split_ranking: bool = False
+):
+    if not isinstance(split_ranking, bool):
+        raise TypeError("split_ranking must be a boolean")
     if not 1 <= steps <= 10000 or not 0 <= seed < 2**63:
         raise ValueError("Use 1 to 10,000 steps and a nonnegative 63-bit seed")
     with corpus.open("rb") as stream:
@@ -69,10 +73,15 @@ def prepare(corpus: Path, output: Path, *, steps: int, seed: int):
     # The last two regions are disjoint and bounded even on a longer file.
     size = min(len(text) // 4, 8 * CONTEXT)
     train, fit, heldout = text[: -2 * size], text[-2 * size : -size], text[-size:]
+    if split_ranking:
+        # Keep the training queries, weights and evaluation suffix identical.
+        fit, ranking = fit[: size // 2], fit[size // 2 :]
     output.mkdir()
     model, losses = _train(train, steps, seed)
     model.save_pretrained(output / "dense", safe_serialization=True)
     _write_json(output / "fit.jsonl", list(fit))
+    if split_ranking:
+        _write_json(output / "ranking.jsonl", list(ranking))
     _write_json(output / "heldout.jsonl", list(heldout))
     _write_json(output / "prompt.json", list(train[:16]))
     summary = {
@@ -86,6 +95,8 @@ def prepare(corpus: Path, output: Path, *, steps: int, seed: int):
         "first_batch_loss": losses[0],
         "last_batch_loss": losses[-1],
     }
+    if split_ranking:
+        summary["ranking_bytes"] = len(ranking)
     _write_json(output / "training.json", summary)
     return summary
 
@@ -98,11 +109,22 @@ def main():
     )
     parser.add_argument("--steps", type=int, default=32)
     parser.add_argument("--seed", type=int, default=1294)
+    parser.add_argument(
+        "--split-ranking",
+        action="store_true",
+        help="Reserve the second half of the fit region for precision ranking.",
+    )
     args = parser.parse_args()
     torch.set_num_threads(1)
     torch.set_num_interop_threads(1)
     try:
-        summary = prepare(args.corpus, args.output, steps=args.steps, seed=args.seed)
+        summary = prepare(
+            args.corpus,
+            args.output,
+            steps=args.steps,
+            seed=args.seed,
+            split_ranking=args.split_ranking,
+        )
     except (ValueError, OSError) as error:
         parser.error(str(error))
     print(json.dumps(summary, indent=2, allow_nan=False))
