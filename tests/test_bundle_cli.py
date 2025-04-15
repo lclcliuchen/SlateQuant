@@ -1,3 +1,4 @@
+import errno
 import json
 import subprocess
 import sys
@@ -55,7 +56,8 @@ def test_corrupt_tensor_length_reports_the_payload(tmp_path):
         load_bundle(corrupt)
 
 
-def test_interrupted_writes_preserve_the_previous_bundle(tmp_path, monkeypatch):
+@pytest.mark.parametrize("entry", ["manifest.json", "codes.bin", "scales.bin"])
+def test_interrupted_writes_preserve_the_previous_bundle(tmp_path, monkeypatch, entry):
     layer = PackedProjection.from_weight(torch.ones(2, 3), group_size=3)
     path = tmp_path / "atomic.quik"
     save_bundle(path, {"linear": layer})
@@ -63,15 +65,21 @@ def test_interrupted_writes_preserve_the_previous_bundle(tmp_path, monkeypatch):
     write = ZipFile.writestr
 
     def interrupted(self, name, *args, **kwargs):
-        if name.endswith("codes.bin"):
-            raise OSError("simulated write failure")
+        if name.endswith(entry):
+            raise OSError(errno.ENOSPC, "Bundle member write ran out of space", name)
         return write(self, name, *args, **kwargs)
 
-    monkeypatch.setattr(ZipFile, "writestr", interrupted)
-    with pytest.raises(OSError, match="simulated write failure"):
-        save_bundle(path, {"updated": layer})
+    with monkeypatch.context() as patch:
+        patch.setattr(ZipFile, "writestr", interrupted)
+        with pytest.raises(OSError) as failure:
+            save_bundle(path, {"updated": layer})
+    assert failure.value.errno == errno.ENOSPC
+    assert failure.value.filename.endswith(entry)
     assert path.read_bytes() == original
     assert list(tmp_path.iterdir()) == [path]
+    assert set(load_bundle(path)) == {"linear"}
+    save_bundle(path, {"updated": layer})
+    assert set(load_bundle(path)) == {"updated"}
 
 
 def test_old_or_unknown_bundle_schemas_are_rejected(tmp_path):
