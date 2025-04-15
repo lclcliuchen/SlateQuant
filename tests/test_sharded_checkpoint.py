@@ -178,14 +178,17 @@ def test_size_caps_and_atomic_publication_leave_existing_paths_alone(
         writer(stream, tensor, digest)
         calls.append(None)
         if len(calls) == 3:
-            raise OSError("simulated late write failure")
+            raise OSError(errno.ENOSPC, "No space after third checkpoint tensor")
 
     with monkeypatch.context() as patch:
         patch.setattr(checkpoint, "_write_tensor", fail)
-        with pytest.raises(OSError, match="late write failure"):
+        with pytest.raises(OSError) as failure:
             save_sharded_model_checkpoint(
                 tmp_path / "unpublished", model, max_shard_bytes=73
             )
+    assert failure.value.errno == errno.ENOSPC
+    assert len(calls) == 3
+    assert _bytes(target) == original
     assert list(tmp_path.iterdir()) == [target]
 
     legacy = tmp_path / "file.qmc"
