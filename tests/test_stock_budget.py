@@ -11,6 +11,7 @@ from quik import (
     LayerCalibrationOptions,
     StockPrecisionPlan,
     estimate_stock_budget,
+    inspect_sharded_model_checkpoint,
     load_model_checkpoint,
     load_stock_model,
     plan_stock_budget,
@@ -470,3 +471,64 @@ def test_output_rejects_broken_symlink_before_reading_any_inputs(tmp_path, capsy
         )
     assert "already exists" in capsys.readouterr().err
     assert output.is_symlink()
+
+
+def test_sharded_output_preserves_the_budgeted_checkpoint_stream(
+    decoder, search_inputs, tmp_path, capsys
+):
+    args = _search_args(decoder, search_inputs)
+    single = tmp_path / "single"
+    assert main(args + ["--output", str(single)]) == 0
+    first = json.loads(capsys.readouterr().out)
+    size = first["measured_checkpoint_bytes"]
+    directory = tmp_path / "shards"
+    flags = [
+        "--output",
+        str(directory),
+        "--max-shard-bytes",
+        "977",
+        "--max-checkpoint-bytes",
+        str(size),
+    ]
+    assert main(args + flags) == 0
+    sharded = json.loads(capsys.readouterr().out)
+    assert sharded["allocation"] == first["allocation"]
+    assert sharded["checkpoint"] == {"format": "sharded", "published": True}
+    index = inspect_sharded_model_checkpoint(directory, max_shard_bytes=977)
+    assert index["checkpoint_bytes"] == size
+    assert index["directory_file_bytes"] == size + index["index_bytes"] > size
+    parts = [directory / entry["name"] for entry in index["shards"]]
+    assert len(parts) > 1
+    assert all(path.stat().st_size <= 977 for path in parts)
+    assert b"".join(path.read_bytes() for path in parts) == single.read_bytes()
+    with pytest.raises(SystemExit):
+        main(args + flags)
+    assert "already exists" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("flags", "message"),
+    [
+        (["--max-shard-bytes", "128"], "requires --output"),
+        (["--max-shard-bytes", "0", "--output", "unused"], "positive integer"),
+    ],
+)
+def test_invalid_shard_requests_fail_before_model_load(flags, message, capsys):
+    with pytest.raises(SystemExit):
+        main(
+            [
+                "budget-stock",
+                "unknown",
+                "fit",
+                "rank",
+                "--all-blocks",
+                "--workload",
+                "x",
+                "--context-size",
+                "4",
+                "--max-model-bytes",
+                "8000",
+                *flags,
+            ]
+        )
+    assert message in capsys.readouterr().err

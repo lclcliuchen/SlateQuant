@@ -4,7 +4,12 @@ import json
 from dataclasses import asdict
 from pathlib import Path
 
-from .checkpoint import _DEFAULT_TENSOR_LIMIT, save_model_checkpoint
+from ._shards import _shard_limit
+from .checkpoint import (
+    _DEFAULT_TENSOR_LIMIT,
+    save_model_checkpoint,
+    save_sharded_model_checkpoint,
+)
 from .model_calibration import LayerCalibrationOptions
 from .stock_budget import StockPrecisionPlan, estimate_stock_budget, plan_stock_budget
 from .stock_calibration import _DEFAULT_SAMPLE_BYTES
@@ -68,6 +73,10 @@ def _estimate(args):
 
 def _search(args):
     destination = args.output
+    if args.max_shard_bytes is not None:
+        if destination is None:
+            raise ValueError("--max-shard-bytes requires --output")
+        _shard_limit(args.max_shard_bytes)
     if destination is not None:
         if destination.exists() or destination.is_symlink():
             raise FileExistsError(
@@ -103,16 +112,27 @@ def _search(args):
     report = result.report()
     accepted = result.plan.status == "selected"
     if destination is not None:
-        report["checkpoint"] = {"format": "single", "published": accepted}
+        report["checkpoint"] = {
+            "format": "single" if args.max_shard_bytes is None else "sharded",
+            "published": accepted,
+        }
     # Verify all metrics can be represented before publishing a file.
     encoded = json.dumps(report, indent=2, allow_nan=False)
     if destination is not None and accepted:
-        save_model_checkpoint(
-            destination,
-            result.plan.model,
-            max_tensor_bytes=args.max_tensor_bytes,
-            overwrite=False,
-        )
+        if args.max_shard_bytes is None:
+            save_model_checkpoint(
+                destination,
+                result.plan.model,
+                max_tensor_bytes=args.max_tensor_bytes,
+                overwrite=False,
+            )
+        else:
+            save_sharded_model_checkpoint(
+                destination,
+                result.plan.model,
+                max_tensor_bytes=args.max_tensor_bytes,
+                max_shard_bytes=args.max_shard_bytes,
+            )
     print(encoded)
     return 0 if accepted else 1
 
@@ -163,6 +183,11 @@ def add_stock_budget_commands(commands):
         "--output",
         type=Path,
         help="Create a packed checkpoint only when the allocation passes every gate.",
+    )
+    search.add_argument(
+        "--max-shard-bytes",
+        type=int,
+        help="Write a new directory of bounded shards. The checkpoint cap excludes the shard index.",
     )
     search.add_argument(
         "fit", type=Path, help="JSONL documents for activation calibration."
