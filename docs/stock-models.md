@@ -142,6 +142,10 @@ parameters through those graphs.
 
 ## Plan resources and recover from an error
 
+Use [precision search](precision-search.md) to price several options on the
+same weights. It can select different precisions for the attention and MLP
+projections within a block and check the result on a separate token file.
+
 | Limit | Default | Scope |
 | --- | ---: | --- |
 | `--max-template-bytes` | 4 GiB | Tensor capacity of the constructed CPU model |

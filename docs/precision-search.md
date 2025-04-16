@@ -1,0 +1,138 @@
+# Allocate decoder precision under two byte limits
+
+[Project guide](../README.md) · [Model files](stock-models.md) · [Python planner](calibration.md#select-mixed-precision-under-a-byte-budget)
+
+Use `estimate-stock` to check a layer menu against actual local Safetensors.
+Use `budget-stock` to fit the menu, rank whole models on new documents, and
+optionally export one model after a held-out check. Both commands use the
+same CPU loader and support GPT-2, Llama, Mistral, OPT and Falcon.
+
+## Run a complete search
+
+Run these commands from a checkout after installing the stock dependencies.
+The two-block byte decoder uses the README as its corpus. Training consumes
+the leading bytes. The last 1,024 bytes supply disjoint regions of 256 fit,
+256 ranking and 512 held-out tokens. Each byte is one token. The first
+decoder block has four projections, giving 16 assignments before filtering.
+
+```sh
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+export HF_HUB_OFFLINE=1
+python examples/train_byte_model.py README.md allocation-run \
+  --split-ranking --steps 32 --seed 1294
+cd allocation-run
+python - <<'PY'
+import json
+from pathlib import Path
+
+menu = {
+    "compact": {"bits": 4, "activation_bits": 4, "group_size": 32},
+    "wide": {"bits": 8, "activation_bits": 8, "group_size": 32},
+}
+Path("menu.json").write_text(json.dumps(menu), encoding="utf-8")
+PY
+quik estimate-stock dense --menu menu.json --block 0 \
+  --max-rows 64 > estimate.json
+quik budget-stock dense fit.jsonl ranking.jsonl \
+  --held-out heldout.jsonl --workload byte-suffix \
+  --menu menu.json --block 0 --search joint --max-trials 16 \
+  --context-size 64 --stride 32 --max-rows 64 --max-windows 16 \
+  --ranking-metric logit_kl --seed 1294 --max-held-out-mse 1 \
+  --max-model-bytes 112000 --max-checkpoint-bytes 160000 \
+  --output chosen --max-shard-bytes 32768 > selection.json
+quik score-stock chosen dense/config.json heldout.jsonl \
+  --reference dense --context-size 64 --stride 32 \
+  --workload byte-suffix > losses.json
+```
+
+Read the reports in `allocation-run`. The ranking score measures how closely
+the selected model reproduces the original predictive distribution. The
+separate loss report measures predictions against the observed tokens.
+
+```python
+import json
+from pathlib import Path
+from quik import inspect_sharded_model_checkpoint
+
+def read(name):
+    return json.loads(Path(name).read_text(encoding="utf-8"))
+
+estimate = read("estimate.json")
+selected = read("selection.json")
+loss = read("losses.json")
+inventory = inspect_sharded_model_checkpoint("chosen", max_shard_bytes=32768)
+assert selected["status"] == "selected" and selected["search_complete"]
+assert len(selected["allocation"]) == 4
+assert selected["streams"]["ranking"]["targets"] == 255
+assert selected["streams"]["held_out"]["targets"] == loss["scored_tokens"] == 511
+assert selected["held_out_report"]["error"]["mean_squared_error"] <= 1
+assert estimate["minimum_model_bytes"] <= selected["measured_model_bytes"] <= 112000
+assert selected["measured_checkpoint_bytes"] == inventory["checkpoint_bytes"] <= 160000
+print(selected["allocation"])
+print("Complete models scored", len(selected["trials"]))
+print("Logical tensor bytes", selected["measured_model_bytes"])
+print("Checkpoint bytes", selected["measured_checkpoint_bytes"])
+print("Held-out perplexity", loss["dense"]["perplexity"], loss["packed"]["perplexity"])
+```
+
+## Configure a run
+
+- Repeat `--layer` with individual backbone paths, repeat `--block` with
+  zero-based indices, or use `--all-blocks`. Each selected projection can
+  receive a different precision. Embeddings and the vocabulary head remain
+  unchanged.
+- Each key in `--menu` names a choice. Its value supplies
+  `LayerCalibrationOptions` fields, including the residual policy, weight
+  method and activation format. Use JSON `null` to allow a dense choice.
+  Without a menu the choices are W4A4 and W8A8, each with group size 128.
+  The menu size limit is 64 KiB.
+- Keep fit, ranking and held-out files separate. The reader rejects aliases
+  of the same file. Check your own split for duplicate content across files.
+  Fit consumes all tokens in disjoint chunks. Ranking and held-out scoring
+  use [the JSONL target mask](stock-models.md#use-an-existing-model) and
+  exclude previously scored overlap. Prompt-only windows consume part of
+  the per-file window limit.
+- `--search pareto` shortlists models by the sum of isolated errors and
+  tensor bytes. `--search joint` retains competing assignments of the
+  same size. Both rank complete models on logit KL or MSE. A complete joint
+  search examines every eligible allocation under the model budget. A
+  smaller trial limit can leave viable alternatives unexplored.
+- `--max-held-out-mse` requires an independent held-out file. It gates the
+  chosen model after ranking. A rejection ends the run without trying a
+  different model on those held-out tokens. A zero limit requires exact
+  equality.
+
+## Read the budgets
+
+| Control | Includes | Excludes |
+| --- | --- | --- |
+| `--max-model-bytes` | Unique registered model tensors, including untouched layers | Archive metadata and runtime buffers outside the model |
+| `--max-checkpoint-bytes` | Complete portable file including its manifest and checksum | Shard index and filesystem overhead |
+| `--max-shard-bytes` | Each output shard individually | Index size and sum of all shards |
+| `--max-sample-bytes` | Peak fit reservoirs and replay capacity for IDs and masks | Deep copies of the decoder, packed candidates, fitting workspaces and logits |
+| `--max-rows` | Reservoir rows per projection | Total tokens consumed from the fit file |
+| `--max-windows` | Window count per file | Token count before parsing each JSONL line |
+
+The planner holds several independent model copies while ranking. For a
+large decoder, test a short context and a small selection first. Keep the
+input files unchanged until the process exits. A budget on logical tensor
+bytes cannot guarantee that an entire run fits in memory.
+
+## Diagnose a missing checkpoint
+
+A run without `--output` writes its report to standard output. Requesting
+an output or a checkpoint cap requires at least one packed projection.
+Provide a fresh destination. Existing files and directories are preserved.
+
+| Exit | Status | Meaning |
+| ---: | --- | --- |
+| 0 | `selected` | One allocation passed the requested checks |
+| 1 | `infeasible` | The smallest full-model payload exceeds the tensor limit |
+| 1 | `checkpoint_infeasible` | An exhaustive search found no eligible packed checkpoint |
+| 1 | `search_exhausted` | No examined allocation qualified within the search limits |
+| 1 | `held_out_rejected` | The independent error gate rejected the selected allocation |
+| 2 | Argument or execution error | Check standard error for the invalid input or I/O failure |
+
+If a shard publication reports a durability error after renaming, inspect
+the directory before retrying. A directory may exist even when syncing its
+parent failed.
