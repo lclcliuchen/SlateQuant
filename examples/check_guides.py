@@ -66,7 +66,7 @@ def run_steps(script, folder):
         if args == ["mkdir", "bench-run"]:
             (folder / "bench-run").mkdir()
             continue
-        if args in (["cd", "byte-run"], ["cd", "bench-run"]):
+        if args in (["cd", "byte-run"], ["cd", "bench-run"], ["cd", "allocation-run"]):
             folder /= args[1]
             continue
         if args == ["python", "-", "<<PY"]:
@@ -129,6 +129,8 @@ def main():
             if language == "python" and "estimate_precision_budget(" in code
         )
         run_example(budget_example, folder)
+        allocation = dict(guides["precision-search.md"])
+        run_example(allocation["python"], run_steps(allocation["sh"], folder))
         cpu = dict(guides["stock-models.md"])
         decoder = run_steps(cpu["sh"], folder)
         run_example(cpu["python"], decoder)
