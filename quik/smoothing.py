@@ -251,11 +251,14 @@ def calibrate_smoothed_projection(
         shape, LayerCalibrationOptions() if options is None else options
     )
     residual = tuple(residual_columns)
+    fixed = packing.pop("residual_columns", ())
     if residual and auto:
         raise ValueError(
             "Choose explicit residual columns or automatic residual selection"
         )
-    if auto:
+    if fixed:
+        residual = fixed
+    elif auto:
         residual = rank_residual_columns(
             source, fit, auto, method=packing["residual_selection"]
         )

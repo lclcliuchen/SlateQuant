@@ -51,6 +51,30 @@ class LayerCalibrationOptions:
     activation_bits: int | None = None
     keep_fraction: float = 0.0
     residual_selection: str = "weighted-peak"
+    residual_columns: tuple[int, ...] = ()
+
+    def __post_init__(self):
+        if not isinstance(self.residual_columns, (list, tuple)):
+            raise TypeError("Residual columns must be a list or tuple of input indices")
+        columns = tuple(
+            sorted(
+                _integer(index, "Residual column") for index in self.residual_columns
+            )
+        )
+        if columns:
+            if columns[0] < 0 or len(set(columns)) != len(columns):
+                raise ValueError(
+                    "Residual columns must be unique nonnegative input indices"
+                )
+            if (
+                self.keep
+                or self.keep_fraction
+                or self.residual_selection != "weighted-peak"
+            ):
+                raise ValueError(
+                    "Choose explicit residual columns or automatic residual selection"
+                )
+        object.__setattr__(self, "residual_columns", columns)
 
 
 @dataclass(frozen=True)
@@ -223,6 +247,13 @@ def _packing_options(binding, options):
         options.residual_selection,
         label=f"Residual feature count for {binding.name!r}",
     )
+    if options.residual_columns:
+        if options.residual_columns[-1] >= binding.inputs:
+            raise ValueError(
+                f"Residual columns must fit the input width of {binding.name!r}"
+            )
+        keep = len(options.residual_columns)
+        layout["residual_columns"] = options.residual_columns
     selection = options.sparsity_selection
     if selection not in ("magnitude", "activation") or (
         selection == "activation" and options.sparsity != "2:4"
@@ -320,7 +351,11 @@ def _fit_model_calibration(targets, options, capture, count, *, seed, batch_rows
         sample = capture[name]
         rows = sample.samples()
         weight = _projection_weight(layer, binding.source_kind)
-        if sample.peaks is not None:
+        packing = packing.copy()
+        fixed = packing.pop("residual_columns", ())
+        if fixed:
+            residual = fixed
+        elif sample.peaks is not None:
             residual = _select_residual_columns(sample.peaks, keep)
         else:
             residual = rank_residual_columns(weight, rows, keep) if keep else ()
@@ -346,7 +381,7 @@ def _fit_model_calibration(targets, options, capture, count, *, seed, batch_rows
             fitted.clip_mean_squared_error,
             fitted.gptq_mean_squared_error,
             fitted.sparsegpt_mean_squared_error,
-            packing["residual_selection"],
+            "fixed" if fixed else packing["residual_selection"],
             sample.observed if sample.peaks is not None else 0,
         )
     return ModelCalibrationResult(projections, reports, count, seed)

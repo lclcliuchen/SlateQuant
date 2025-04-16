@@ -10,6 +10,8 @@ from quik import (
     LayerCalibrationOptions,
     calibrate_model,
     calibrate_projection,
+    calibrate_smoothed_projection,
+    estimate_precision_budget,
     load_bundle,
     load_model_checkpoint,
     plan_precision_budget,
@@ -221,3 +223,82 @@ def test_pack_cli_calibrates_activation_peaks_and_round_trips_bundle(tmp_path):
     projection = load_bundle(archive)["projection"]
     assert projection.residual_columns.tolist() == [1, 2]
     assert projection.shape.activation_mode == "min-offset"
+
+
+def test_fixed_residual_columns_survive_sampling_alias_binding_and_precision_search():
+    source = SharedOutlierProjection().eval()
+    requested = [5, 2]
+    option = LayerCalibrationOptions(group_size=4, residual_columns=requested)
+    requested.clear()
+    assert option.residual_columns == (2, 5)
+    fit = torch.arange(45.0).reshape(5, 9)
+    fit[:, 8] = 60000.0
+    fitted = calibrate_model(source, {"path": option}, [fit], max_rows=1)
+    assert fitted.layers["path"].residual_selection == "fixed"
+    assert fitted.layers["path"].peak_profile_rows == 0
+    assert fitted.layers["path"].residual_columns == (2, 5)
+    assert torch.equal(
+        fitted.projections["path"].residual_weight, source.path.weight[:, [2, 5]]
+    )
+    menu = {"path": {"profile": option}}
+    estimate = estimate_precision_budget(source, menu, max_rows=1)
+    assert estimate.minimum_model_bytes == 106
+    assert estimate.sample_capacity_bytes == 9 * 4
+    winner = plan_precision_budget(
+        source,
+        menu,
+        [fit],
+        [fit.flip(0)],
+        max_model_bytes=106,
+        workload="external selection",
+        max_rows=1,
+    )
+    assert winner.model.alias is winner.model.path
+    assert winner.model.path.residual_columns.tolist() == [2, 5]
+    assert winner.measured_model_bytes == 106
+
+
+def test_smoothing_obeys_fixed_columns_and_rejects_two_column_sources():
+    generator = torch.Generator().manual_seed(166)
+    weights = torch.randn(5, 9, generator=generator)
+    fit = torch.randn(19, 9, generator=generator)
+    select = torch.randn(7, 9, generator=generator)
+    options = LayerCalibrationOptions(group_size=4, residual_columns=(8, 2))
+    result = calibrate_smoothed_projection(weights, fit, select, options=options)
+    reference = calibrate_smoothed_projection(
+        weights,
+        fit,
+        select,
+        options=LayerCalibrationOptions(group_size=4),
+        residual_columns=(2, 8),
+    )
+    assert result.trials == reference.trials
+    with pytest.raises(ValueError, match="explicit residual"):
+        calibrate_smoothed_projection(
+            weights, fit, select, options=options, residual_columns=(4,)
+        )
+
+
+@pytest.mark.parametrize("columns", [(True,), (1, 1), (-1,), (1.5,), None, "1"])
+def test_fixed_columns_reject_invalid_indices(columns):
+    with pytest.raises((TypeError, ValueError), match="Residual column"):
+        LayerCalibrationOptions(residual_columns=columns)
+
+
+@pytest.mark.parametrize(
+    "partial",
+    [{"keep": 1}, {"keep_fraction": 0.01}, {"residual_selection": "activation-peak"}],
+)
+def test_fixed_columns_preclude_automatic_ranking(partial):
+    with pytest.raises(ValueError, match="explicit residual"):
+        LayerCalibrationOptions(residual_columns=(2,), **partial)
+
+
+def test_fixed_columns_are_checked_before_reading_calibration_inputs():
+    def unreadable():
+        pytest.fail("Invalid layer index should fail before calibration")
+        yield
+
+    layer = LayerCalibrationOptions(residual_columns=(9,))
+    with pytest.raises(ValueError, match="input width of 'path'"):
+        calibrate_model(SharedOutlierProjection(), {"path": layer}, unreadable())
