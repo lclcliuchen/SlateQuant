@@ -295,6 +295,41 @@ def _calibration_settings(max_rows, max_batches, seed, batch_rows, forward):
     return max_rows, max_batches, seed, batch_rows, forward
 
 
+def _observe_inputs(model, targets, capture, batches, *, max_batches, forward):
+    """Attach collectors only while running bounded batches in evaluation mode."""
+    count = 0
+    with ExitStack() as hooks:
+        for binding, layer in targets:
+            hook = layer.register_forward_pre_hook(
+                capture[binding.name].capture, with_kwargs=True
+            )
+            hooks.callback(hook.remove)
+        for count, batch in enumerate(islice(batches, max_batches), 1):
+            _run_batch(model, batch, forward, "Calibration", count)
+
+    if count:
+        try:
+            _, current = _resolve_targets(model, capture)
+        except (TypeError, ValueError) as error:
+            raise ValueError(
+                "Selected linear layers changed during calibration"
+            ) from error
+        for (binding, layer), (current_binding, current_layer) in zip(
+            targets, current, strict=True
+        ):
+            if binding != current_binding or layer is not current_layer:
+                raise ValueError(f"Layer {binding.name!r} changed during calibration")
+
+    if count == 0:
+        raise ValueError("Model calibration requires at least one batch")
+    missing = [name for name, sample in capture.items() if sample.observed == 0]
+    if missing:
+        raise ValueError(
+            f"No calibration input rows were observed for {', '.join(repr(name) for name in missing)}"
+        )
+    return count
+
+
 def _capture_model_calibration(
     model, layers, calibration_batches, *, max_rows, max_batches, seed, forward
 ):
@@ -314,37 +349,13 @@ def _capture_model_calibration(
             )
             for binding, _ in targets
         }
-        count = 0
-        with ExitStack() as hooks:
-            for binding, layer in targets:
-                hook = layer.register_forward_pre_hook(
-                    capture[binding.name].capture, with_kwargs=True
-                )
-                hooks.callback(hook.remove)
-            for count, batch in enumerate(islice(calibration_batches, max_batches), 1):
-                _run_batch(model, batch, forward, "Calibration", count)
-
-        if count:
-            try:
-                _, current = _resolve_targets(model, layers)
-            except (TypeError, ValueError) as error:
-                raise ValueError(
-                    "Selected linear layers changed during calibration"
-                ) from error
-            for (binding, layer), (current_binding, current_layer) in zip(
-                targets, current
-            ):
-                if binding != current_binding or layer is not current_layer:
-                    raise ValueError(
-                        f"Layer {binding.name!r} changed during calibration"
-                    )
-
-    if count == 0:
-        raise ValueError("Model calibration requires at least one batch")
-    missing = [name for name, sample in capture.items() if sample.observed == 0]
-    if missing:
-        raise ValueError(
-            f"No calibration input rows were observed for {', '.join(repr(name) for name in missing)}"
+        count = _observe_inputs(
+            model,
+            targets,
+            capture,
+            calibration_batches,
+            max_batches=max_batches,
+            forward=forward,
         )
     return targets, options, capture, count
 

@@ -282,3 +282,20 @@ def test_model_evaluation_supplies_independent_input_copies():
     )
     assert data.count_nonzero().item() == 0
     assert report["error"]["within_tolerance"]
+
+
+def test_collector_cleanup_when_second_layer_fails_to_register(monkeypatch):
+    model = nn.Sequential(nn.Linear(4, 4), nn.Linear(4, 2))
+    model[1].eval()
+    before = [item.training for item in model.modules()]
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("second layer registration failed")
+
+    monkeypatch.setattr(model[1], "register_forward_pre_hook", fail)
+    options = {key: LayerCalibrationOptions() for key in ("0", "1")}
+    with pytest.raises(RuntimeError, match="registration failed"):
+        calibrate_model(model, options, [torch.zeros(1, 4)])
+    assert all(not layer._forward_pre_hooks for layer in model.modules())
+    assert [layer.training for layer in model.modules()] == before
+    assert model(torch.zeros(1, 4)).shape == (1, 2)
