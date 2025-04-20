@@ -148,6 +148,36 @@ def _gather_activation_rows(tensor, row_ids):
     return tensor[tuple(reversed(indices))]
 
 
+def _activation_input(binding, args, kwargs):
+    value = _projection_input(args, kwargs)
+    label = f"Activation for {binding.name!r}"
+    tensor = _dense_tensor(value, label, _CPU)
+    if (
+        tensor.dtype != torch.float32
+        or tensor.ndim < 1
+        or tensor.shape[-1] != binding.inputs
+    ):
+        raise ValueError(
+            f"{label} must be float32 with trailing width {binding.inputs}"
+        )
+    return tensor, tensor.numel() // binding.inputs, label
+
+
+def _activation_tiles(tensor, count):
+    """Read logical rows in order and bound materialization of strided inputs."""
+    width = tensor.shape[-1]
+    chunk_rows = max(1, (1 << 18) // width)
+    matrix = tensor.view(-1, width) if tensor.is_contiguous() else None
+    for start in range(0, count, chunk_rows):
+        stop = min(start + chunk_rows, count)
+        if matrix is None:
+            yield _gather_activation_rows(
+                tensor, torch.arange(start, stop, device=_CPU, dtype=torch.long)
+            )
+        else:
+            yield matrix[start:stop]
+
+
 def _sample_capacity(binding, options, keep, max_rows):
     """Price the FP32 reservoir and its optional feature-peak tensor."""
     peaks = bool(keep) and options.residual_selection == "activation-peak"
@@ -171,38 +201,15 @@ class _ActivationReservoir:
         )
 
     def _update_peaks(self, tensor, count, label):
-        # Limit temporary activation storage even when a forward has many tokens.
-        chunk_rows = max(1, (1 << 18) // self.binding.inputs)
-        matrix = (
-            tensor.view(-1, self.binding.inputs) if tensor.is_contiguous() else None
-        )
-        for start in range(0, count, chunk_rows):
-            stop = min(start + chunk_rows, count)
-            if matrix is None:
-                block = _gather_activation_rows(
-                    tensor, torch.arange(start, stop, device=_CPU, dtype=torch.long)
-                )
-            else:
-                block = matrix[start:stop]
+        for block in _activation_tiles(tensor, count):
             peaks = block.abs().amax(0)
             if not torch.isfinite(peaks).all():
                 raise ValueError(f"{label} contains a non-finite peak profile value")
             torch.maximum(self.peaks, peaks, out=self.peaks)
 
     def capture(self, module, args, kwargs):
-        value = _projection_input(args, kwargs)
-        label = f"Activation for {self.binding.name!r}"
-        tensor = _dense_tensor(value, label, _CPU)
-        if (
-            tensor.dtype != torch.float32
-            or tensor.ndim < 1
-            or tensor.shape[-1] != self.binding.inputs
-        ):
-            raise ValueError(
-                f"{label} must be float32 with trailing width {self.binding.inputs}"
-            )
+        tensor, count, label = _activation_input(self.binding, args, kwargs)
         self.calls += 1
-        count = tensor.numel() // self.binding.inputs
         if self.peaks is not None:
             self._update_peaks(tensor, count, label)
         selected = {}

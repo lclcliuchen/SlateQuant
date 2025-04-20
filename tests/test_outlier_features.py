@@ -302,3 +302,29 @@ def test_fixed_columns_are_checked_before_reading_calibration_inputs():
     layer = LayerCalibrationOptions(residual_columns=(9,))
     with pytest.raises(ValueError, match="input width of 'path'"):
         calibrate_model(SharedOutlierProjection(), {"path": layer}, unreadable())
+
+
+@pytest.mark.parametrize(
+    "layout", ["vector", "dense", "permuted", "strided", "expanded"]
+)
+def test_activation_tiles_preserve_row_order_with_bounded_materialization(layout):
+    from quik.model_calibration import _activation_tiles
+
+    original = torch.arange(3 * 197 * 512, dtype=torch.float32).reshape(3, 197, 512)
+    values = {
+        "vector": original[0, 0, ::2],
+        "dense": original,
+        "permuted": original.transpose(0, 1),
+        "strided": original.expand(2, 3, 197, 512)[:, :, :, ::2],
+        "expanded": original[0].expand(3, -1, -1),
+    }[layout]
+    width = values.shape[-1]
+    chunks = list(_activation_tiles(values, values.numel() // width))
+    assert all(block.numel() <= 1 << 18 for block in chunks)
+    assert torch.equal(torch.cat(chunks), values.reshape(-1, width))
+    assert len(chunks) == (1 if layout == "vector" else 2)
+    if values.is_contiguous():
+        assert (
+            chunks[0].untyped_storage().data_ptr()
+            == values.untyped_storage().data_ptr()
+        )
