@@ -29,7 +29,9 @@ def _fit_sparse_block(
     shape = lattice.shape
     outputs = shape.outputs
     limit = (1 << (shape.bits - 1)) - 1
-    working = source.index_select(1, observed).double()
+    working = source.index_select(1, observed).T.to(
+        dtype=torch.float64, memory_format=torch.contiguous_format
+    )
     column_offsets = {
         feature: offset for offset, feature in enumerate(observed.tolist())
     }
@@ -51,7 +53,7 @@ def _fit_sparse_block(
         priority = lane_priority[old_mask.long()]
         old = priority[:, :2]
         scores = working.new_full((outputs, 4), -1.0)
-        salience = (working[:, offsets] / inverse_diagonal[offsets]).square()
+        salience = (working[offsets] / inverse_diagonal[offsets, None]).square().T
         if not torch.isfinite(salience).all():
             raise ValueError("SparseGPT salience exceeded the finite arithmetic range")
         scores[:, live_lanes] = salience

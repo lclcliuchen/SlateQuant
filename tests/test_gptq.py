@@ -61,6 +61,43 @@ def independent_codes(weight, activations, packed, damping, block_size):
     return codes
 
 
+@pytest.mark.parametrize("limit", [7, 127])
+@pytest.mark.parametrize("mask_updates", [False, True])
+def test_feature_major_feedback_matches_row_major_updates_bitwise(limit, mask_updates):
+    generator = torch.Generator().manual_seed(9028)
+    outputs, features = 13, 17
+    expected = torch.randn(outputs, features, dtype=torch.float64, generator=generator)
+    expected[0, :5] = torch.tensor([0.5, -0.5, 1.5, -1.5, -0.0], dtype=torch.float64)
+    expected[1] *= 128
+    updated = expected.T.contiguous()
+    factor = (
+        torch.randn(features, features, dtype=torch.float64, generator=generator).triu(
+            1
+        )
+        / 16
+    )
+    factor.diagonal().copy_(torch.linspace(0.25, 3.25, features, dtype=torch.float64))
+    scales = torch.linspace(1.0, 0.125, outputs, dtype=torch.float64)
+
+    for column in range(features):
+        keep = ((torch.arange(outputs) + column) % 3 != 0) if mask_updates else None
+        value = expected[:, column]
+        code = (value / scales).round().clamp(-limit, limit)
+        if keep is not None:
+            code.masked_fill_(~keep, 0)
+        if column + 1 < features:
+            correction = (value - code * scales) / factor[column, column]
+            expected[:, column + 1 :].sub_(
+                correction[:, None] * factor[column, column + 1 :]
+            )
+
+        actual = _gptq._feedback_column(updated, scales, factor, limit, column, keep)
+        assert torch.equal(actual, code.to(torch.int8))
+        assert torch.equal(
+            updated.T.contiguous().view(torch.int64), expected.view(torch.int64)
+        )
+
+
 @pytest.mark.parametrize("bits", [4, 8])
 def test_feedback_codes_match_independent_schur_solve_and_keep_packed_lattice(
     bits, tmp_path

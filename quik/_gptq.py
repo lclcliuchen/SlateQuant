@@ -75,28 +75,31 @@ def _inverse_factor(moment, damping):
 
 
 def _feedback_column(updated, scale, inverse_factor, limit, column, keep=None):
-    value = updated[:, column]
+    value = updated[column]
     code = (value / scale).round().clamp(-limit, limit)
     if keep is not None:
         code.masked_fill_(~keep, 0)
-    if column + 1 < updated.shape[1]:
+    if column + 1 < updated.shape[0]:
         correction = (value - code * scale) / inverse_factor[column, column]
-        updated[:, column + 1 :].sub_(
-            correction[:, None] * inverse_factor[column, column + 1 :]
+        updated[column + 1 :].sub_(
+            correction * inverse_factor[column, column + 1 :, None]
         )
     return code.to(torch.int8)
 
 
 def _fit_block(source, steps, step_groups, inverse_factor, limit):
-    updated = source.to(dtype=torch.float64, copy=True)
-    result = torch.empty(source.shape, dtype=torch.int8, device=source.device)
+    # Each feature row and the remaining update are contiguous.
+    updated = source.T.to(
+        dtype=torch.float64, copy=True, memory_format=torch.contiguous_format
+    )
+    result = torch.empty_like(updated, dtype=torch.int8)
     for column, group in enumerate(step_groups):
-        result[:, column] = _feedback_column(
+        result[column] = _feedback_column(
             updated, steps[group], inverse_factor, limit, column
         )
     if not torch.isfinite(updated).all():
         raise ValueError("GPTQ error feedback exceeded the finite arithmetic range")
-    return result
+    return result.T
 
 
 def _gptq_projection(source, samples, lattice, *, block_size, damping, batch_rows):
