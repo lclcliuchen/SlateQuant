@@ -8,7 +8,7 @@ import pytest
 import torch
 from torch import nn
 
-from quik import profile_model_inputs
+from quik import merge_input_profiles, profile_model_inputs
 
 
 class SharedStack(nn.Module):
@@ -146,3 +146,64 @@ def test_profile_values_require_consistent_geometry_and_statistics(field, value)
 def test_invalid_profile_requests_never_run_callbacks(layers, settings, error):
     with pytest.raises(error):
         profile_model_inputs(SharedStack(), layers, [], **settings)
+
+
+def test_unequal_parts_match_complete_profiles_without_averaging_per_part_rms():
+    model = SharedStack().eval()
+    short = torch.arange(7.0)
+    long = torch.full((11, 7), 37.0)
+    layers = ["right", "left"]
+    one = profile_model_inputs(model, layers, [short])
+    two = profile_model_inputs(model, reversed(layers), [long])
+    whole = profile_model_inputs(model, layers, [short, long])
+    merged = merge_input_profiles(iter([one, two]), max_profile_bytes=120)
+    assert merged == whole
+    assert list(merged) == layers
+    assert not torch.allclose(
+        merged["left"].rms, (one["left"].rms + two["left"].rms) / 2
+    )
+    assert one["left"].rows == 2 and two["left"].rows == 22
+    assert merge_input_profiles([one]) is not one
+    with pytest.raises(ValueError, match="119-byte"):
+        merge_input_profiles([one, two], max_profile_bytes=119)
+
+
+def test_merge_rejects_incompatible_weights_aliased_bindings_and_row_overflow():
+    net = SharedStack()
+    rows = [torch.ones(2, 7)]
+    whole = profile_model_inputs(net, ["left", "right"], rows)
+    left = {"left": whole["left"]}
+    with pytest.raises(ValueError, match="layer set"):
+        merge_input_profiles([whole, left])
+    with pytest.raises(ValueError, match="same projection"):
+        merge_input_profiles([{**left, **profile_model_inputs(net, ["alias"], rows)}])
+    with pytest.raises(ValueError, match="registered layer"):
+        merge_input_profiles([{"inconsistent": left["left"]}])
+    with torch.no_grad():
+        net.left.bias[0].add_(2)
+    updated = profile_model_inputs(net, ["left", "right"], rows)
+    with pytest.raises(ValueError, match="part 2.*different projection.*left"):
+        merge_input_profiles([whole, updated])
+    huge = {"left": replace(whole["left"], rows=(1 << 63) - 1)}
+    with pytest.raises(ValueError, match="positive int64"):
+        merge_input_profiles([huge, left])
+    with pytest.raises(ValueError, match="one part"):
+        merge_input_profiles([])
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"paths": ("left", "left")},
+        {"paths": ("right",)},
+        {"paths": ("left", "alias")},
+        {"inputs": True},
+        {"outputs": 0},
+        {"source_kind": "unsupported"},
+        {"has_bias": 1},
+    ],
+)
+def test_profile_checks_named_binding_metadata(changes):
+    source = profile_model_inputs(SharedStack(), ["left"], [torch.zeros(7)])["left"]
+    with pytest.raises(ValueError):
+        replace(source, binding=replace(source.binding, **changes))

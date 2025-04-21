@@ -1,12 +1,13 @@
 """Streaming per-feature input statistics for named CPU projections."""
 
-from dataclasses import dataclass, field
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
 from hashlib import sha256
 
 import numpy as np
 import torch
 
-from .model import LinearBinding, _resolve_targets
+from .model import _SOURCE_TYPES, LinearBinding, _resolve_targets
 from .model_calibration import (
     _activation_input,
     _activation_tiles,
@@ -18,6 +19,24 @@ from .model_calibration import (
 
 _DEFAULT_PROFILE_BYTES = 64 << 20
 _FEATURE_BYTES = 12
+
+
+def _validate_binding(binding):
+    if not isinstance(binding, LinearBinding):
+        raise TypeError("A profile requires a linear binding")
+    if (
+        not isinstance(binding.name, str)
+        or not isinstance(binding.paths, tuple)
+        or any(not isinstance(path, str) or not path for path in binding.paths)
+        or binding.paths != tuple(sorted(set(binding.paths)))
+        or binding.name not in binding.paths
+        or type(binding.has_bias) is not bool
+        or not isinstance(binding.source_kind, str)
+        or binding.source_kind not in _SOURCE_TYPES
+    ):
+        raise ValueError("Invalid projection binding in input profile")
+    _positive_integer(binding.inputs, "Profile input width")
+    _positive_integer(binding.outputs, "Profile output width")
 
 
 def _layer_digest(layer):
@@ -53,9 +72,8 @@ class LayerInputProfile:
     _square_bytes: bytes = field(repr=False)
 
     def __post_init__(self):
-        if not isinstance(self.binding, LinearBinding):
-            raise TypeError("A profile requires a linear binding")
-        width = _positive_integer(self.binding.inputs, "Profile input width")
+        _validate_binding(self.binding)
+        width = self.binding.inputs
         for value, label in ((self.calls, "calls"), (self.rows, "rows")):
             if type(value) is not int or not 0 < value < 1 << 63:
                 raise ValueError(f"Profile {label} must be a positive int64")
@@ -105,6 +123,70 @@ class LayerInputProfile:
     def rms(self):
         """Root mean square of each feature over every observed row."""
         return self.square_sums.div_(self.rows).sqrt_()
+
+
+def _profile_set(profiles, limit):
+    if not isinstance(profiles, Mapping) or not profiles:
+        raise ValueError("Expected a nonempty mapping of input profiles")
+    selected = {}
+    used = 0
+    owners = set()
+    for name, item in profiles.items():
+        if not isinstance(item, LayerInputProfile) or name != item.binding.name:
+            raise ValueError("Profile keys must match their registered layer names")
+        if not owners.isdisjoint(item.binding.paths):
+            raise ValueError("Multiple input profiles describe the same projection")
+        owners.update(item.binding.paths)
+        used += item.payload_bytes
+        if used > limit:
+            raise ValueError(f"Input profiles exceed the {limit}-byte limit")
+        selected[name] = item
+    return selected
+
+
+def merge_input_profiles(parts, *, max_profile_bytes=_DEFAULT_PROFILE_BYTES):
+    """Pool disjoint corpus partitions in input order, one partition at a time.
+
+    Add squared magnitudes before normalization. This gives each activation
+    row equal weight even when partition lengths differ. All parts must
+    reference identical named projections, aliases, parameters and biases.
+    """
+    limit = _positive_integer(max_profile_bytes, "Profile byte limit")
+    merged = None
+    for number, part in enumerate(parts, 1):
+        selected = _profile_set(part, limit)
+        if merged is None:
+            merged = selected
+            continue
+        if merged.keys() != selected.keys():
+            raise ValueError(f"Profile part {number} has a different layer set")
+        for name, item in selected.items():
+            previous = merged[name]
+            if (
+                previous.binding != item.binding
+                or previous.parameter_sha256 != item.parameter_sha256
+            ):
+                raise ValueError(
+                    f"Profile part {number} targets a different projection for {name!r}"
+                )
+            peaks = np.maximum(
+                np.frombuffer(previous._peak_bytes, dtype="<f4"),
+                np.frombuffer(item._peak_bytes, dtype="<f4"),
+            )
+            squares = np.add(
+                np.frombuffer(previous._square_bytes, dtype="<f8"),
+                np.frombuffer(item._square_bytes, dtype="<f8"),
+            )
+            merged[name] = replace(
+                previous,
+                rows=previous.rows + item.rows,
+                calls=previous.calls + item.calls,
+                _peak_bytes=peaks.astype("<f4", copy=False).tobytes(),
+                _square_bytes=squares.astype("<f8", copy=False).tobytes(),
+            )
+    if merged is None:
+        raise ValueError("Input profile merge needs at least one part")
+    return merged
 
 
 class _ProfileCollector:
