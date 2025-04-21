@@ -12,6 +12,14 @@ _MASK_PAIRS = {
     0b1100: (2, 3),
 }
 _LANES = tuple(_MASK_PAIRS.get(mask, (0, 0)) for mask in range(16))
+_CPU_PACKED_MASK_LANES = torch.tensor(
+    [
+        _LANES[byte & 15] + tuple(lane + 4 for lane in _LANES[byte >> 4])
+        for byte in range(256)
+    ],
+    dtype=torch.int64,
+    device="cpu",
+)
 _GRAM_BATCH_ELEMENTS = 1 << 18
 
 
@@ -99,6 +107,20 @@ def prune_two_of_four(values, blocks, *, gram=None):
 
 def sparse_positions(masks, blocks, *, validate=False):
     """Read retained input indices from packed two-of-four masks."""
+    if masks.device.type == "cpu":
+        mask_bytes = (blocks + 1) // 2
+        if validate and (
+            masks[..., mask_bytes:].any()
+            or (blocks % 2 and (masks[..., mask_bytes - 1] >> 4).any())
+        ):
+            raise ValueError("Sparse mask padding must be zero")
+        lanes = _CPU_PACKED_MASK_LANES[masks[..., :mask_bytes].long()]
+        offsets = 8 * torch.arange(mask_bytes, device=masks.device)
+        positions = (lanes + offsets[:, None]).flatten(-2)[..., : 2 * blocks]
+        if validate and (positions[..., ::2] == positions[..., 1::2]).any():
+            raise ValueError("Every sparse block mask must select two lanes")
+        return positions
+
     nibbles = _nibbles(masks)
     lanes = torch.tensor(_LANES, dtype=torch.int64, device=masks.device)[
         nibbles[..., :blocks].long()

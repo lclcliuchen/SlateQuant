@@ -14,6 +14,7 @@ from quik import (
     plan_projection_bindings,
     save_bundle,
 )
+from quik._packing import sparse_positions
 from quik.cli import main
 
 
@@ -46,6 +47,44 @@ def _reconstruct(layer, *, codes=None, masks=None):
         layer.bias,
         masks=layer.masks if masks is None else masks,
     )
+
+
+def test_sparse_positions_matches_scalar_lanes_for_every_packed_byte():
+    storage = torch.zeros(256, 2, dtype=torch.uint8)
+    storage[:, 0] = torch.arange(256, dtype=torch.uint8)
+    rows = storage[:, ::2]
+    expected = []
+    for byte in range(256):
+        positions = []
+        for index, nibble in enumerate((byte % 16, byte // 16)):
+            lanes = [lane for lane in range(4) if nibble & (1 << lane)]
+            if len(lanes) != 2:
+                lanes = (0, 0)
+            positions.extend(4 * index + lane for lane in lanes)
+        expected.append(positions)
+    assert not rows.is_contiguous()
+    assert sparse_positions(rows, 2).tolist() == expected
+
+
+@pytest.mark.parametrize(
+    ("payload", "message"),
+    [
+        ([0x53, 0x06, 0x00], None),
+        ([0x53, 0x16], "padding must be zero"),
+        ([0x53, 0x06, 0x80], "padding must be zero"),
+        ([0x73, 0x06], "must select two lanes"),
+        ([0x53, 0x00], "must select two lanes"),
+    ],
+)
+def test_sparse_mask_validation_retains_padding_and_lane_checks(payload, message):
+    masks = torch.tensor([[payload]], dtype=torch.uint8)
+    if message is None:
+        assert sparse_positions(masks, 3, validate=True).tolist() == [
+            [[0, 1, 4, 6, 9, 10]]
+        ]
+    else:
+        with pytest.raises(ValueError, match=message):
+            sparse_positions(masks, 3, validate=True)
 
 
 def test_sparse_int4_codes_and_masks_keep_magnitude_ties_in_input_order():
