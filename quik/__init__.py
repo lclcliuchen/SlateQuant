@@ -38,6 +38,7 @@ from .model_calibration import (
     evaluate_calibrated_model,
 )
 from .prepared import PreparedActivations
+from .profiles import LayerInputProfile, profile_model_inputs
 from .progressive import (
     ActivationDrift,
     ProgressiveCalibrationResult,
@@ -80,6 +81,7 @@ __all__ = [
     "GreedyToken",
     "LayerCalibrationOptions",
     "LayerCalibrationReport",
+    "LayerInputProfile",
     "LinearBinding",
     "ModelCalibrationResult",
     "PackedProjection",
@@ -127,6 +129,7 @@ __all__ = [
     "plan_precision_budget",
     "plan_projection_bindings",
     "plan_stock_budget",
+    "profile_model_inputs",
     "rank_residual_columns",
     "run_projections",
     "save_bundle",
