@@ -7,7 +7,7 @@ from hashlib import sha256
 import numpy as np
 import torch
 
-from .model import _SOURCE_TYPES, LinearBinding, _resolve_targets
+from .model import _SOURCE_TYPES, LinearBinding, _projection_weight, _resolve_targets
 from .model_calibration import (
     _activation_input,
     _activation_tiles,
@@ -16,6 +16,7 @@ from .model_calibration import (
     _observe_inputs,
     _positive_integer,
 )
+from .projection import _residual_count, _select_residual_columns
 
 _DEFAULT_PROFILE_BYTES = 64 << 20
 _FEATURE_BYTES = 12
@@ -142,6 +143,42 @@ def _profile_set(profiles, limit):
             raise ValueError(f"Input profiles exceed the {limit}-byte limit")
         selected[name] = item
     return selected
+
+
+def _weight_peaks(binding, layer):
+    weight = _projection_weight(layer, binding.source_kind)
+    peaks = torch.zeros(binding.inputs, dtype=torch.float32, device="cpu")
+    for tile in _activation_tiles(weight, binding.outputs):
+        torch.maximum(peaks, tile.abs().amax(0), out=peaks)
+    return peaks
+
+
+@torch.no_grad()
+def rank_profile_columns(model, profiles, count=0, *, fraction=0.0, metric="peak"):
+    """Select floating input columns from prior full-stream observations.
+
+    Rank by peak or RMS, optionally multiplied by the maximum absolute
+    weight in each input column. Require exact target parameters and aliases.
+    Ties favor lower column indices. Results are returned in input order.
+    """
+    if metric not in ("peak", "rms", "weighted-peak", "weighted-rms"):
+        raise ValueError("Expected peak, rms, weighted-peak or weighted-rms")
+    selected = _profile_set(profiles, float("inf"))
+    result = {}
+    with _evaluation_mode(model):
+        _, targets = _resolve_targets(model, selected)
+        for binding, layer in targets:
+            item = selected[binding.name]
+            if item.binding != binding or item.parameter_sha256 != _layer_digest(layer):
+                raise ValueError(
+                    f"Input profile does not match projection {binding.name!r}"
+                )
+            keep = _residual_count(binding.inputs, count, fraction, "activation-peak")
+            scores = item.rms if metric.endswith("rms") else item.peaks.double()
+            if metric.startswith("weighted-"):
+                scores = scores * _weight_peaks(binding, layer)
+            result[binding.name] = _select_residual_columns(scores, keep)
+    return result
 
 
 def merge_input_profiles(parts, *, max_profile_bytes=_DEFAULT_PROFILE_BYTES):

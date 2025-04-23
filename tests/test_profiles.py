@@ -8,7 +8,13 @@ import pytest
 import torch
 from torch import nn
 
-from quik import merge_input_profiles, profile_model_inputs
+from quik import (
+    LayerCalibrationOptions,
+    calibrate_model,
+    merge_input_profiles,
+    profile_model_inputs,
+    rank_profile_columns,
+)
 
 
 class SharedStack(nn.Module):
@@ -207,3 +213,39 @@ def test_profile_checks_named_binding_metadata(changes):
     source = profile_model_inputs(SharedStack(), ["left"], [torch.zeros(7)])["left"]
     with pytest.raises(ValueError):
         replace(source, binding=replace(source.binding, **changes))
+
+
+@torch.no_grad()
+def test_profile_metrics_separate_rare_peaks_frequency_and_weight_influence():
+    model = nn.Sequential(nn.Linear(4, 2))
+    model[0].weight.copy_(torch.tensor([[1, 1, -4, 1], [1, 1, 0, 5.0]]))
+    samples = torch.tensor(
+        [[9.0, 5, 4, 2], [0.0, 5, 0, 2], [0.0, 5, 0, 2], [0.0, 5, 0, 2]]
+    )
+    profiles = profile_model_inputs(model, ["0"], [samples[:1], samples[1:]])
+    for index, metric in enumerate(("peak", "rms", "weighted-peak", "weighted-rms")):
+        columns = rank_profile_columns(model, profiles, fraction=0.25, metric=metric)
+        assert columns == {"0": (index,)}
+        choices = {"0": LayerCalibrationOptions(residual_columns=columns["0"])}
+        # Fit on a distinct corpus that has none of the earlier large responses.
+        fit = calibrate_model(model, choices, [torch.ones(4, 4)])
+        assert fit.projections["0"].residual_columns.tolist() == [index]
+    assert model.training and model[0].training
+    assert rank_profile_columns(model, profiles, count=1, fraction=0.5) == {"0": (0, 1)}
+    with pytest.raises(ValueError, match="weighted-rms"):
+        rank_profile_columns(model, profiles, count=1, metric="invalid")
+    with pytest.raises(ValueError, match="width"):
+        rank_profile_columns(model, profiles, count=5)
+    model[0].weight[0, 0].add_(1)
+    with pytest.raises(ValueError, match="does not match"):
+        rank_profile_columns(model, profiles, count=1)
+
+
+def test_profile_selection_checks_aliases_and_tie_order():
+    model = SharedStack()
+    profiles = profile_model_inputs(model, ["left"], [torch.ones(1, 7)])
+    assert rank_profile_columns(model, profiles, 3) == {"left": (0, 1, 2)}
+    del model.alias
+    with pytest.raises(ValueError, match="does not match"):
+        rank_profile_columns(model, profiles, 1)
+    assert model.training and model.left.training

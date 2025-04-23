@@ -38,7 +38,12 @@ from .model_calibration import (
     evaluate_calibrated_model,
 )
 from .prepared import PreparedActivations
-from .profiles import LayerInputProfile, merge_input_profiles, profile_model_inputs
+from .profiles import (
+    LayerInputProfile,
+    merge_input_profiles,
+    profile_model_inputs,
+    rank_profile_columns,
+)
 from .progressive import (
     ActivationDrift,
     ProgressiveCalibrationResult,
@@ -131,6 +136,7 @@ __all__ = [
     "plan_projection_bindings",
     "plan_stock_budget",
     "profile_model_inputs",
+    "rank_profile_columns",
     "rank_residual_columns",
     "run_projections",
     "save_bundle",
