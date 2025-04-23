@@ -77,6 +77,7 @@ from .stock_budget import (
 from .stock_calibration import pack_stock_checkpoint
 from .stock_evaluation import iter_stock_token_documents, score_stock_checkpoint
 from .stock_import import load_stock_model
+from .stock_profiles import profile_stock_inputs
 
 __version__ = "2.0.0"
 __all__ = [
@@ -138,6 +139,7 @@ __all__ = [
     "plan_projection_bindings",
     "plan_stock_budget",
     "profile_model_inputs",
+    "profile_stock_inputs",
     "rank_profile_columns",
     "rank_residual_columns",
     "run_projections",
