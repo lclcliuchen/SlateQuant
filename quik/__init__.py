@@ -38,6 +38,7 @@ from .model_calibration import (
     evaluate_calibrated_model,
 )
 from .prepared import PreparedActivations
+from .profile_archive import load_input_profiles, save_input_profiles
 from .profiles import (
     LayerInputProfile,
     merge_input_profiles,
@@ -127,6 +128,7 @@ __all__ = [
     "iter_causal_windows",
     "iter_stock_token_documents",
     "load_bundle",
+    "load_input_profiles",
     "load_model_checkpoint",
     "load_smoothed_projection",
     "load_stock_model",
@@ -140,6 +142,7 @@ __all__ = [
     "rank_residual_columns",
     "run_projections",
     "save_bundle",
+    "save_input_profiles",
     "save_model_checkpoint",
     "save_sharded_model_checkpoint",
     "save_smoothed_projection",

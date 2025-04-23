@@ -1,0 +1,118 @@
+"""Decode the independent width/value layout and exercise publication failures."""
+
+import json
+import struct
+from hashlib import sha256
+
+import numpy as np
+import pytest
+import torch
+from torch import nn
+
+from quik import load_input_profiles, profile_model_inputs, save_input_profiles
+
+
+@pytest.fixture
+def profiles():
+    net = nn.Sequential(nn.Linear(5, 3), nn.Linear(3, 1, bias=False))
+    return profile_model_inputs(net, ("1", "0"), [torch.arange(25.0).reshape(5, 5)])
+
+
+def test_deterministic_layout_and_publication_policy(tmp_path, profiles):
+    path, other = tmp_path / "observed", tmp_path / "reordered"
+    save_input_profiles(path, profiles, max_profile_bytes=96)
+    save_input_profiles(other, dict(reversed(list(profiles.items()))))
+    raw = path.read_bytes()
+    assert raw == other.read_bytes()
+    assert raw[:8] == b"QUIKAP01" and sha256(raw[:-32]).digest() == raw[-32:]
+    end = 12 + int.from_bytes(raw[8:12], "little")
+    manifest = json.loads(raw[12:end])
+    assert [item["binding"]["name"] for item in manifest["layers"]] == ["0", "1"]
+    actual = np.arange(25.0).reshape(5, 5)
+    np.testing.assert_array_equal(np.frombuffer(raw, "<f4", 5, end), actual.max(0))
+    np.testing.assert_array_equal(
+        np.frombuffer(raw, "<f8", 5, end + 20), np.square(actual).sum(0)
+    )
+    assert len(raw) == end + 96 + 32
+    assert load_input_profiles(path, max_profile_bytes=96) == profiles
+    with pytest.raises(FileExistsError):
+        save_input_profiles(path, {"0": profiles["0"]})
+    assert path.read_bytes() == raw
+    with pytest.raises(ValueError, match="95-byte"):
+        save_input_profiles(path, profiles, max_profile_bytes=95, overwrite=True)
+    assert path.read_bytes() == raw
+    with pytest.raises(ValueError, match="95-byte"):
+        load_input_profiles(path, max_profile_bytes=95)
+    save_input_profiles(path, {"1": profiles["1"]}, overwrite=True)
+    assert load_input_profiles(path) == {"1": profiles["1"]}
+    assert set(tmp_path.iterdir()) == {path, other}
+
+
+@pytest.mark.parametrize(
+    "problem", ["magic", "partial", "manifest", "digest", "tail", "missing", "size"]
+)
+def test_incomplete_or_altered_archives_are_rejected(tmp_path, profiles, problem):
+    path = tmp_path / "profiles"
+    save_input_profiles(path, profiles)
+    body = path.read_bytes()
+    faults = {
+        "magic": b"broken!!" + body[8:],
+        "partial": body[:9],
+        "manifest": body[:17],
+        "digest": body[:-1] + bytes([body[-1] ^ 1]),
+        "tail": body + b"more",
+        "missing": body[:-10],
+        "size": body[:8] + (2**32 - 1).to_bytes(4, "little") + body[12:],
+    }
+    path.write_bytes(faults[problem])
+    with pytest.raises(ValueError, match="profile"):
+        load_input_profiles(path)
+
+
+@pytest.mark.parametrize(
+    "problem",
+    [
+        "duplicate",
+        "key",
+        "aliases",
+        "calls",
+        "name",
+        "field",
+        "geometry",
+        "digest",
+        "value",
+    ],
+)
+def test_recomputed_checksum_cannot_override_profile_semantics(
+    tmp_path, profiles, problem
+):
+    path = tmp_path / "profiles"
+    save_input_profiles(path, profiles)
+    raw = path.read_bytes()
+    end = 12 + int.from_bytes(raw[8:12], "little")
+    metadata = json.loads(raw[12:end])
+    first = metadata["layers"][0]
+    payload = raw[end:-32]
+    if problem == "duplicate":
+        metadata["layers"].append(first)
+    elif problem == "aliases":
+        first["binding"]["paths"].append("1")
+    elif problem == "calls":
+        first["calls"] = True
+    elif problem == "name":
+        first["binding"]["name"] = "alias"
+    elif problem == "field":
+        first["binding"]["module"] = "new"
+    elif problem == "geometry":
+        first["binding"]["inputs"] = 2**62
+    elif problem == "digest":
+        first["parameter_sha256"] = "unknown"
+    elif problem == "value":
+        payload = struct.pack("<f", float("nan")) + payload[4:]
+    data = json.dumps(metadata).encode("ascii")
+    if problem == "key":
+        data = b'{"layers":[],' + data[1:]
+    changed = b"QUIKAP01" + len(data).to_bytes(4, "little") + data + payload
+    path.write_bytes(changed + sha256(changed).digest())
+    with pytest.raises(ValueError):
+        load_input_profiles(path)
