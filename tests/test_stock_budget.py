@@ -21,28 +21,6 @@ from quik.cli import main
 from quik.stock_budget_cli import _MENU_BYTES, _read_menu
 
 
-@pytest.fixture
-def decoder(tmp_path):
-    tr = pytest.importorskip("transformers")
-    pytest.importorskip("safetensors.torch")
-    torch.manual_seed(318)
-    model = tr.LlamaForCausalLM(
-        tr.LlamaConfig(
-            num_hidden_layers=1,
-            hidden_size=16,
-            intermediate_size=32,
-            num_attention_heads=2,
-            num_key_value_heads=1,
-            vocab_size=61,
-            max_position_embeddings=32,
-            tie_word_embeddings=True,
-        )
-    ).eval()
-    folder = tmp_path / "decoder"
-    model.save_pretrained(folder, safe_serialization=True)
-    return folder
-
-
 def test_cli_estimate_prices_named_choices_and_preserves_sources(
     decoder, tmp_path, capsys
 ):
