@@ -19,6 +19,7 @@ from .calibration import calibrate_projection
 from .checkpoint import _DEFAULT_TENSOR_LIMIT, shard_model_checkpoint
 from .evaluation import evaluate_projection
 from .model_calibration import LayerCalibrationOptions
+from .profile_cli import add_profile_commands
 from .projection import PackedProjection, rank_residual_columns, run_projections
 from .stock_blocks import StockBlockPlan
 from .stock_budget_cli import add_stock_budget_commands
@@ -591,6 +592,7 @@ def main(argv=None):
     _add_stock_packing(commands)
     add_stock_budget_commands(commands)
     add_stock_evaluation_command(commands)
+    add_profile_commands(commands)
     args = parser.parse_args(argv)
     try:
         return args.handler(args) or 0
