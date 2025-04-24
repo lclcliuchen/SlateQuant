@@ -50,6 +50,7 @@ def test_dense_native_products_match_int32_for_shared_prepared_and_raw_inputs(
     monkeypatch, mode, bits, activation_bits, precision
 ):
     monkeypatch.setattr(_cpu, "_WIDEN_INT8_CPU_DOTS", False)
+    monkeypatch.setattr(projection, "_CPU_JOINT_WEIGHT_ELEMENTS", 0)
     rng = torch.Generator().manual_seed(1923)
     options = {
         "group_size": 33,

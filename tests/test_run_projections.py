@@ -106,6 +106,133 @@ def test_cpu_run_projections_shares_raw_quantization_and_prepared_a4_decode(
 
 
 @pytest.mark.parametrize(
+    ("mode", "weight_bits", "activation_bits", "dtype"),
+    [
+        ("symmetric", (4, 4, 4), 4, None),
+        ("symmetric", (8, 4, 8), 8, None),
+        ("affine", (4, 8, 4), 4, None),
+        ("affine", (8, 8, 8), 8, None),
+        ("min-offset", (4, 4, 4), 4, "bfloat16"),
+        ("min-offset", (8, 8, 8), 8, "float16"),
+    ],
+)
+def test_joint_dense_uses_one_integer_product_per_group(
+    monkeypatch, mode, weight_bits, activation_bits, dtype
+):
+    rng = torch.Generator().manual_seed(17333)
+    options = {
+        "group_size": 33,
+        "activation_mode": mode,
+        "activation_bits": activation_bits,
+        "activation_dtype": dtype,
+        "residual_columns": (3, 69),
+    }
+    layers = {
+        name: PackedProjection.from_weight(
+            torch.randn(count, 71, generator=rng),
+            bits=bits,
+            bias=torch.randn(count, generator=rng) if name != "key" else None,
+            **options,
+        )
+        for name, count, bits in zip(
+            ("query", "key", "value"), (37, 13, 11), weight_bits, strict=True
+        )
+    }
+    values = torch.randn(2, 3, 142, generator=rng)[..., ::2]
+    values[0, 0, :33] = -99
+    values[0, 0, 1] = -255
+    values[..., 3] = 70000
+    expected = {name: layer(values) for name, layer in layers.items()}
+    prepared = layers["query"].prepare_activations(values)
+    observed = []
+    dot = runtime.integer_mm
+
+    def check_product(activations, weights):
+        assert activations.dtype == weights.dtype == torch.int8
+        expected_dot = activations.long() @ weights.long().T
+        result = dot(activations, weights)
+        assert torch.equal(result.long(), expected_dot)
+        observed.append((activations.shape, weights.shape, int(activations.min())))
+        return result
+
+    monkeypatch.setattr(runtime, "integer_mm", check_product)
+    for argument in (values, prepared):
+        actual = run_projections(layers, argument)
+        assert list(actual) == list(layers)
+        for name in layers:
+            assert torch.equal(
+                actual[name].contiguous().view(torch.int32),
+                expected[name].contiguous().view(torch.int32),
+            )
+
+    assert [(left, right) for left, right, _ in observed] == [
+        ((6, 33), (61, 33)),
+        ((6, 33), (61, 33)),
+        ((6, 5), (61, 5)),
+    ] * 2
+    if mode != "symmetric":
+        assert any(
+            minimum == -(1 << (activation_bits - 1)) for _, _, minimum in observed
+        )
+
+
+@pytest.mark.parametrize(
+    ("rows", "weight_budget", "dot_budget", "sparsity", "expected_joint"),
+    [
+        (6, 8 * 9, 6 * 9, "dense", True),
+        (6, 8 * 9 - 1, 6 * 9, "dense", False),
+        (6, 8 * 9, 6 * 9 - 1, "dense", False),
+        (1, 8 * 9, 6 * 9, "dense", False),
+        (0, 8 * 9, 6 * 9, "dense", False),
+        (6, 8 * 9, 6 * 9, "2:4", False),
+    ],
+)
+def test_joint_dense_respects_weight_and_dot_bounds(
+    monkeypatch, rows, weight_budget, dot_budget, sparsity, expected_joint
+):
+    rng = torch.Generator().manual_seed(18385)
+    values = torch.randn(rows, 17, generator=rng)
+    query = PackedProjection.from_weight(
+        torch.randn(5, 17, generator=rng), group_size=8
+    )
+    key = PackedProjection.from_weight(
+        torch.randn(4, 17, generator=rng), group_size=8, sparsity=sparsity
+    )
+    expected = {"query": query(values), "key": key(values)}
+    joint = runtime._cpu_joint_dense_products
+    observed = []
+
+    def check_joint(layers, groups, row_count, widths):
+        observed.append((row_count, widths))
+        assert sum(widths) * layers[0].shape.stored_width <= weight_budget
+        assert sum(widths) * row_count <= dot_budget
+        return joint(layers, groups, row_count, widths)
+
+    monkeypatch.setattr(runtime, "_CPU_JOINT_WEIGHT_ELEMENTS", weight_budget)
+    monkeypatch.setattr(runtime, "_CPU_JOINT_DOT_ELEMENTS", dot_budget)
+    monkeypatch.setattr(runtime, "_cpu_joint_dense_products", check_joint)
+    actual = run_projections({"query": query, "key": key}, values)
+    assert observed == ([(6, (5, 4))] if expected_joint else [])
+    for name in actual:
+        torch.testing.assert_close(actual[name], expected[name], atol=0, rtol=0)
+
+
+def test_shared_cpu_execution_preserves_custom_weight_decoding():
+    class ReversedProjection(PackedProjection):
+        def _integer_weights(self, group, width, columns=slice(None)):
+            return super()._integer_weights(group, width, columns).neg()
+
+    weights = torch.arange(24.0).reshape(3, 8)
+    values = torch.arange(32.0).reshape(4, 8)
+    standard = PackedProjection.from_weight(weights, group_size=4)
+    reversed_layer = ReversedProjection.from_weight(weights, group_size=4)
+    actual = run_projections({"standard": standard, "reversed": reversed_layer}, values)
+    assert torch.equal(actual["standard"], standard(values))
+    assert torch.equal(actual["reversed"], reversed_layer(values))
+    assert torch.equal(actual["reversed"], actual["standard"].neg())
+
+
+@pytest.mark.parametrize(
     "overrides",
     [
         {"activation_bits": 8},

@@ -26,6 +26,8 @@ _CPU = torch.device("cpu")
 _CPU_ACTIVATION_TILE_ELEMENTS = 1 << 18
 _CPU_SINGLE_ROW_WEIGHT_ELEMENTS = 1 << 18
 _CPU_WEIGHT_TILE_ELEMENTS = 1 << 18
+_CPU_JOINT_WEIGHT_ELEMENTS = 1 << 20
+_CPU_JOINT_DOT_ELEMENTS = 1 << 18
 _SPARSE_TILE_ELEMENTS = 1 << 18
 _SPARSE_INT8_OUTPUT_TILE = 512
 _SPARSE_INT8_ROW_TILE = 128
@@ -321,6 +323,26 @@ def _cpu_single_row_products(projections, groups, *, packed):
     return outputs
 
 
+def _cpu_joint_dense_products(projections, groups, row_count, widths):
+    bits = projections[0].shape.bits
+    same_bits = all(layer.shape.bits == bits for layer in projections)
+    output = torch.zeros((row_count, sum(widths)), dtype=torch.float64, device=_CPU)
+    for group, (codes, scales, zeros, offsets) in enumerate(groups):
+        width = codes.shape[1]
+        if same_bits:
+            packed = torch.cat([layer.codes[:, group] for layer in projections])
+            weights = signed_codes(packed, bits)[:, :width]
+        else:
+            weights = torch.cat(
+                [layer._integer_weights(group, width) for layer in projections]
+            )
+        dot = integer_mm(codes, weights)
+        sums = weights.sum(dim=-1, dtype=torch.int64) if zeros is not None else None
+        weight_scales = torch.cat([layer.scales[:, group] for layer in projections])
+        output.add_(_rescale_products(dot, scales, weight_scales, zeros, sums, offsets))
+    return output.split(widths, dim=1)
+
+
 def _cpu_group_products(projections, rows, included, prepared_groups):
     geometry = projections[0].shape
     row_count = (
@@ -347,21 +369,6 @@ def _cpu_group_products(projections, rows, included, prepared_groups):
         except NotImplementedError:
             pass
 
-    outputs = [
-        torch.zeros((row_count, layer.shape.outputs), dtype=torch.float64, device=_CPU)
-        for layer in projections
-    ]
-    if not row_count:
-        return outputs
-
-    has_sparse = any(layer.masks is not None for layer in projections)
-    sparse_width = 4 * geometry.blocks
-    sparse_int8_columns = (
-        min(_SPARSE_INT8_OUTPUT_TILE, _SPARSE_TILE_ELEMENTS // sparse_width)
-        if has_sparse
-        else 0
-    )
-    pairs = tuple(zip(projections, outputs, strict=True))
     batch_raw = (
         prepared_groups is None
         and (len(projections) > 1 or row_count == 1)
@@ -372,6 +379,35 @@ def _cpu_group_products(projections, rows, included, prepared_groups):
     groups = _cpu_activation_groups(
         geometry, rows, included, prepared_groups, batch_raw=batch_raw
     )
+    has_sparse = any(layer.masks is not None for layer in projections)
+    if (
+        row_count > 1
+        and len(projections) > 1
+        and not has_sparse
+        and all(type(layer) is PackedProjection for layer in projections)
+    ):
+        widths = tuple(layer.shape.outputs for layer in projections)
+        total_outputs = sum(widths)
+        if (
+            total_outputs * geometry.stored_width <= _CPU_JOINT_WEIGHT_ELEMENTS
+            and total_outputs * row_count <= _CPU_JOINT_DOT_ELEMENTS
+        ):
+            return _cpu_joint_dense_products(projections, groups, row_count, widths)
+
+    outputs = [
+        torch.zeros((row_count, layer.shape.outputs), dtype=torch.float64, device=_CPU)
+        for layer in projections
+    ]
+    if not row_count:
+        return outputs
+
+    sparse_width = 4 * geometry.blocks
+    sparse_int8_columns = (
+        min(_SPARSE_INT8_OUTPUT_TILE, _SPARSE_TILE_ELEMENTS // sparse_width)
+        if has_sparse
+        else 0
+    )
+    pairs = tuple(zip(projections, outputs, strict=True))
     for group, (codes, scales, zeros, offsets) in enumerate(groups):
         dense_wide = None
         tile_codes = None
@@ -1241,8 +1277,8 @@ def run_projections(
     """Run a named mapping of compatible packed projections on one input.
 
     Results follow the input mapping's order. CPU execution shares activation
-    groups, quantizing small raw inputs together and streaming large inputs.
-    CUDA shares one prepared input between the existing individual launches.
+    groups and joins eligible dense products within bounded weight and dot tiles.
+    CUDA shares one prepared input between individual launches.
     """
     if not isinstance(projections, Mapping) or not projections:
         raise ValueError(
