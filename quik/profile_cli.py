@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 from .checkpoint import _DEFAULT_TENSOR_LIMIT
-from .profile_archive import save_input_profiles
+from .profile_archive import load_input_profiles, save_input_profiles
 from .profiles import _DEFAULT_PROFILE_BYTES
 from .stock_evaluation import _DEFAULT_DOCUMENT_TOKENS, _DEFAULT_LINE_BYTES
 from .stock_profiles import profile_stock_inputs
@@ -18,17 +18,28 @@ def _check_destination(path):
         raise ValueError("Input profile destination needs an existing parent directory")
 
 
-def _summary(profiles):
+def _top_features(values, count):
+    return [
+        {"column": i, "value": values[i].item()}
+        for i in values.argsort(descending=True, stable=True)[:count].tolist()
+    ]
+
+
+def _summary(profiles, top=0):
     layers = {}
     for name, item in sorted(profiles.items()):
+        peaks, rms = item.peaks, item.rms
         layers[name] = {
             "inputs": item.binding.inputs,
             "calls": item.calls,
             "rows": item.rows,
-            "max_peak": item.peaks.max().item(),
-            "max_rms": item.rms.max().item(),
+            "max_peak": peaks.max().item(),
+            "max_rms": rms.max().item(),
             "parameter_sha256": item.parameter_sha256,
         }
+        if top:
+            layers[name]["top_peak"] = _top_features(peaks, top)
+            layers[name]["top_rms"] = _top_features(rms, top)
     return {
         "layers": layers,
         "payload_bytes": sum(item.payload_bytes for item in profiles.values()),
@@ -61,6 +72,22 @@ def _capture(args):
     _publish(args, profiles)
 
 
+def _inspect(args):
+    if not 0 <= args.top <= 128:
+        raise ValueError("Top feature count must be between 0 and 128")
+    profiles = load_input_profiles(
+        args.profile, max_profile_bytes=args.max_profile_bytes
+    )
+    if args.layer:
+        if len(set(args.layer)) != len(args.layer):
+            raise ValueError("Profile layer paths must be distinct")
+        missing = sorted(set(args.layer) - profiles.keys())
+        if missing:
+            raise ValueError(f"Unknown input profile layer {missing[0]!r}")
+        profiles = {name: profiles[name] for name in args.layer}
+    print(json.dumps(_summary(profiles, args.top), indent=2, allow_nan=False))
+
+
 def add_profile_commands(commands):
     parser = commands.add_parser(
         "profile-stock",
@@ -89,3 +116,19 @@ def add_profile_commands(commands):
         "--max-document-tokens", type=int, default=_DEFAULT_DOCUMENT_TOKENS
     )
     parser.set_defaults(handler=_capture)
+
+    inspect = commands.add_parser(
+        "inspect-profiles",
+        help="Verify a profile file and list the strongest input features.",
+    )
+    inspect.add_argument("profile", type=Path)
+    inspect.add_argument(
+        "--top", type=int, default=0, help="Show up to 128 columns per metric."
+    )
+    inspect.add_argument(
+        "--layer", action="append", help="Restrict output to a named projection."
+    )
+    inspect.add_argument(
+        "--max-profile-bytes", type=int, default=_DEFAULT_PROFILE_BYTES
+    )
+    inspect.set_defaults(handler=_inspect)

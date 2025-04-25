@@ -81,3 +81,38 @@ def test_invalid_capture_does_not_leave_output(capture, flags, tmp_path):
         main([*capture, *flags])
     assert not (tmp_path / "stats.ap").exists()
     assert not list(tmp_path.glob(".quik-*"))
+
+
+def test_inspect_reads_verified_file_without_source(capture, capsys):
+    main([*capture, "--all-blocks"])
+    original = capsys.readouterr().out
+    main(["inspect-profiles", capture[3]])
+    assert capsys.readouterr().out == original
+    main(["inspect-profiles", capture[3], "--top", "3", "--layer", _QUERY])
+    report = json.loads(capsys.readouterr().out)
+    assert report["payload_bytes"] == 16 * 12
+    assert list(report["layers"]) == [_QUERY]
+    profile = load_input_profiles(capture[3])[_QUERY]
+    for name, values in [("peak", profile.peaks), ("rms", profile.rms)]:
+        order = sorted(range(16), key=lambda i: -float(values[i]))
+        assert report["layers"][_QUERY]["top_" + name] == [
+            {"column": i, "value": float(values[i])} for i in order[:3]
+        ]
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        ["--top", "-1"],
+        ["--top", "129"],
+        ["--layer", "missing"],
+        ["--layer", _QUERY, "--layer", _QUERY],
+        ["--max-profile-bytes", "1"],
+    ],
+)
+def test_failed_inspection_prints_no_statistics(capture, flags, capsys):
+    main([*capture, "--layer", _QUERY])
+    capsys.readouterr()
+    with pytest.raises(SystemExit):
+        main(["inspect-profiles", capture[3], *flags])
+    assert not capsys.readouterr().out
