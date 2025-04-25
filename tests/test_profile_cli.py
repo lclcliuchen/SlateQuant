@@ -1,8 +1,11 @@
 """Profile commands operate on files produced by the installed decoder APIs."""
 
 import json
+import os
+from pathlib import Path
 
 import pytest
+import torch
 
 from quik import load_input_profiles
 from quik.cli import main
@@ -116,3 +119,50 @@ def test_failed_inspection_prints_no_statistics(capture, flags, capsys):
     with pytest.raises(SystemExit):
         main(["inspect-profiles", capture[3], *flags])
     assert not capsys.readouterr().out
+
+
+def test_merge_recovers_moments_of_uneven_documents(capture, tmp_path, capsys):
+    parts = [tmp_path / f"{i}.ap" for i in range(2)]
+    joined = tmp_path / "joined.ap"
+    main([*capture, "--all-blocks"])
+    complete = load_input_profiles(capture[3])
+    for path, line in zip(parts, (b"[1,2,3]\n", b"[4,5]\n"), strict=True):
+        Path(capture[2]).write_bytes(line)
+        main([*capture[:3], str(path), *capture[4:], "--all-blocks"])
+    capsys.readouterr()
+    inputs = [p.read_bytes() for p in parts]
+    main(["merge-profiles", str(joined), *map(str, parts)])
+    report = json.loads(capsys.readouterr().out)
+    assert report["layers"][_QUERY]["rows"] == 5
+    assert [p.read_bytes() for p in parts] == inputs
+    combined = load_input_profiles(joined)
+    assert combined.keys() == complete.keys()
+    for name, profile in combined.items():
+        expected = complete[name]
+        assert (profile.calls, profile.rows) == (expected.calls, expected.rows)
+        torch.testing.assert_close(profile.peaks, expected.peaks, rtol=0, atol=0)
+        torch.testing.assert_close(profile.rms, expected.rms, rtol=1e-14, atol=0)
+
+
+@pytest.mark.parametrize("case", ["single", "alias", "damaged", "layers", "overflow"])
+def test_merge_rejects_repeated_and_incompatible_inputs(
+    capture, tmp_path, capsys, case
+):
+    first, second, joined = Path(capture[3]), tmp_path / "two", tmp_path / "out"
+    main([*capture, "--layer", _QUERY])
+    flags = []
+    if case == "alias":
+        os.link(first, second)
+    elif case == "damaged":
+        second.write_bytes(first.read_bytes()[:-1])
+    elif case == "layers":
+        main([*capture[:3], str(second), *capture[4:], "--all-blocks"])
+    elif case == "overflow":
+        second.write_bytes(first.read_bytes())
+        flags = ["--max-profile-bytes", "191"]
+    paths = [str(first)] if case == "single" else [str(first), str(second)]
+    capsys.readouterr()
+    with pytest.raises(SystemExit):
+        main(["merge-profiles", str(joined), *paths, *flags])
+    assert not capsys.readouterr().out
+    assert not joined.exists()

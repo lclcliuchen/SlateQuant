@@ -5,7 +5,7 @@ from pathlib import Path
 
 from .checkpoint import _DEFAULT_TENSOR_LIMIT
 from .profile_archive import load_input_profiles, save_input_profiles
-from .profiles import _DEFAULT_PROFILE_BYTES
+from .profiles import _DEFAULT_PROFILE_BYTES, merge_input_profiles
 from .stock_evaluation import _DEFAULT_DOCUMENT_TOKENS, _DEFAULT_LINE_BYTES
 from .stock_profiles import profile_stock_inputs
 from .transformers_cli import _TEMPLATE_LIMIT
@@ -88,6 +88,25 @@ def _inspect(args):
     print(json.dumps(_summary(profiles, args.top), indent=2, allow_nan=False))
 
 
+def _merge(args):
+    _check_destination(args.destination)
+    if len(args.parts) < 2:
+        raise ValueError("Supply at least two input profile files")
+    identities = set()
+    for path in args.parts:
+        info = path.stat()
+        key = (info.st_dev, info.st_ino)
+        if key in identities:
+            raise ValueError(f"Repeated input profile file: {path}")
+        identities.add(key)
+    parts = (
+        load_input_profiles(path, max_profile_bytes=args.max_profile_bytes)
+        for path in args.parts
+    )
+    combined = merge_input_profiles(parts, max_profile_bytes=args.max_profile_bytes)
+    _publish(args, combined)
+
+
 def add_profile_commands(commands):
     parser = commands.add_parser(
         "profile-stock",
@@ -132,3 +151,16 @@ def add_profile_commands(commands):
         "--max-profile-bytes", type=int, default=_DEFAULT_PROFILE_BYTES
     )
     inspect.set_defaults(handler=_inspect)
+
+    merge = commands.add_parser(
+        "merge-profiles",
+        help="Pool statistics from disjoint token partitions in order.",
+    )
+    merge.add_argument(
+        "destination", type=Path, help="New combined input profile file."
+    )
+    merge.add_argument(
+        "parts", type=Path, nargs="+", help="At least two distinct profile files."
+    )
+    merge.add_argument("--max-profile-bytes", type=int, default=_DEFAULT_PROFILE_BYTES)
+    merge.set_defaults(handler=_merge)
