@@ -16,10 +16,11 @@ from .model_calibration import (
     _observe_inputs,
     _positive_integer,
 )
-from .projection import _residual_count, _select_residual_columns
+from .projection import _residual_count
 
 _DEFAULT_PROFILE_BYTES = 64 << 20
 _FEATURE_BYTES = 12
+_PROFILE_METRICS = ("peak", "rms", "weighted-peak", "weighted-rms")
 
 
 def _validate_binding(binding):
@@ -153,6 +154,15 @@ def _weight_peaks(binding, layer):
     return peaks
 
 
+def _profile_order(binding, layer, item, metric):
+    if item.binding != binding or item.parameter_sha256 != _layer_digest(layer):
+        raise ValueError(f"Input profile does not match projection {binding.name!r}")
+    scores = item.rms if metric.endswith("rms") else item.peaks.double()
+    if metric.startswith("weighted-"):
+        scores = scores * _weight_peaks(binding, layer)
+    return scores.argsort(descending=True, stable=True)
+
+
 @torch.no_grad()
 def rank_profile_columns(model, profiles, count=0, *, fraction=0.0, metric="peak"):
     """Select floating input columns from prior full-stream observations.
@@ -161,23 +171,16 @@ def rank_profile_columns(model, profiles, count=0, *, fraction=0.0, metric="peak
     weight in each input column. Require exact target parameters and aliases.
     Ties favor lower column indices. Results are returned in input order.
     """
-    if metric not in ("peak", "rms", "weighted-peak", "weighted-rms"):
+    if metric not in _PROFILE_METRICS:
         raise ValueError("Expected peak, rms, weighted-peak or weighted-rms")
     selected = _profile_set(profiles, float("inf"))
     result = {}
     with _evaluation_mode(model):
         _, targets = _resolve_targets(model, selected)
         for binding, layer in targets:
-            item = selected[binding.name]
-            if item.binding != binding or item.parameter_sha256 != _layer_digest(layer):
-                raise ValueError(
-                    f"Input profile does not match projection {binding.name!r}"
-                )
             keep = _residual_count(binding.inputs, count, fraction, "activation-peak")
-            scores = item.rms if metric.endswith("rms") else item.peaks.double()
-            if metric.startswith("weighted-"):
-                scores = scores * _weight_peaks(binding, layer)
-            result[binding.name] = _select_residual_columns(scores, keep)
+            order = _profile_order(binding, layer, selected[binding.name], metric)
+            result[binding.name] = tuple(sorted(order[:keep].tolist()))
     return result
 
 
