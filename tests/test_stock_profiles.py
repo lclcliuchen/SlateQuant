@@ -5,7 +5,15 @@ import json
 import pytest
 import torch
 
-from quik import load_stock_model, profile_stock_inputs
+from quik import (
+    LayerCalibrationOptions,
+    StockBlockPlan,
+    load_model_checkpoint,
+    load_stock_model,
+    pack_stock_checkpoint,
+    profile_stock_inputs,
+    rank_profile_columns,
+)
 
 _QUERY = "model.layers.0.self_attn.q_proj"
 _DOWN = "model.layers.0.mlp.down_proj"
@@ -80,3 +88,102 @@ def test_profile_selection_precedes_corpus_io(decoder, tmp_path, options, error)
         profile_stock_inputs(
             decoder, tmp_path / "missing", **{"context_size": 3, **options}
         )
+
+
+def test_precomputed_profile_controls_columns_independently_of_fit_stream(
+    decoder, corpus, tmp_path
+):
+    profiles = profile_stock_inputs(decoder, corpus, context_size=4, layers=[_DOWN])
+    model = load_stock_model(decoder)
+    columns = rank_profile_columns(model, profiles, fraction=0.125, metric="rms")[_DOWN]
+    fit = tmp_path / "fit.jsonl"
+    fit.write_bytes(b"[11, 12, 13, 14]\n")
+    options = LayerCalibrationOptions(group_size=8, keep_fraction=0.125)
+    actual = tmp_path / "actual"
+    report = pack_stock_checkpoint(
+        decoder,
+        fit,
+        actual,
+        layers={_DOWN: options},
+        context_size=4,
+        max_rows=3,
+        input_profiles=profiles,
+        profile_metric="rms",
+    )
+    assert report["calibration"]["tokens"] == 4
+    assert report["input_profiles"] == {
+        "metric": "rms",
+        "layers": {
+            _DOWN: {
+                "rows": 7,
+                "calls": 3,
+                "parameter_sha256": profiles[_DOWN].parameter_sha256,
+            }
+        },
+    }
+    summary = report["layers"][_DOWN]
+    assert summary["sampled_rows"] == 3
+    assert summary["residual_selection"] == "fixed"
+    assert summary["residual_columns"] == columns
+    expected = tmp_path / "selected"
+    fixed = LayerCalibrationOptions(group_size=8, residual_columns=columns)
+    manual = pack_stock_checkpoint(
+        decoder,
+        fit,
+        expected,
+        layers={_DOWN: fixed},
+        context_size=4,
+        max_rows=3,
+    )
+    assert "input_profiles" not in manual
+    assert actual.read_bytes() == expected.read_bytes()
+
+
+def test_profiled_block_restores_all_residual_columns(decoder, corpus, tmp_path):
+    profiles = profile_stock_inputs(decoder, corpus, context_size=7)
+    dense = load_stock_model(decoder)
+    expected = rank_profile_columns(dense, profiles, 2, metric="weighted-peak")
+    path = tmp_path / "shards"
+    report = pack_stock_checkpoint(
+        decoder,
+        corpus,
+        path,
+        layers=StockBlockPlan(LayerCalibrationOptions(keep=2)),
+        context_size=3,
+        progressive=True,
+        input_profiles=profiles,
+        max_shard_bytes=4096,
+    )
+    assert report["input_profiles"]["metric"] == "weighted-peak"
+    assert report["storage"]["format"] == "sharded"
+    packed = load_model_checkpoint(path, dense)
+    assert {
+        name: tuple(packed.get_submodule(name).residual_columns.tolist())
+        for name in profiles
+    } == expected
+
+
+@pytest.mark.parametrize(
+    ("metric", "present", "reason"),
+    [
+        ("rms", False, "requires input"),
+        ("unknown", True, "Expected peak"),
+        ("peak", True, "Missing input"),
+    ],
+)
+def test_profile_pack_rejects_bad_layers_before_reading_fit(
+    decoder, corpus, tmp_path, metric, present, reason
+):
+    profiles = profile_stock_inputs(decoder, corpus, context_size=4, layers=[_QUERY])
+    output = tmp_path / "missing-output"
+    with pytest.raises(ValueError, match=reason):
+        pack_stock_checkpoint(
+            decoder,
+            tmp_path / "absent",
+            output,
+            layers={_DOWN: LayerCalibrationOptions(keep=1)},
+            input_profiles=profiles if present else None,
+            profile_metric=metric,
+            context_size=4,
+        )
+    assert not output.exists()

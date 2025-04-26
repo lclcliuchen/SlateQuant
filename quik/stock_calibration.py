@@ -25,6 +25,7 @@ from .model_calibration import (
     _sample_capacity,
     calibrate_model,
 )
+from .profile_selection import _profile_layers
 from .progressive import _calibrate_stages
 from .stock_blocks import StockBlockPlan
 from .stock_evaluation import (
@@ -110,6 +111,8 @@ def pack_stock_checkpoint(
     layers,
     context_size,
     progressive=False,
+    input_profiles=None,
+    profile_metric=None,
     max_windows=32,
     max_rows=128,
     seed=0,
@@ -127,6 +130,9 @@ def pack_stock_checkpoint(
     model is owned by this call. Input documents contain token IDs,
     optional scoring masks do not exclude activation rows from calibration.
     In progressive mode, each block is calibrated using the packed prefix.
+    An input profile mapping fixes the floating columns using dense model
+    statistics before any block is packed. Fitting still uses the supplied
+    calibration documents and the current prefix.
     The sample budget covers paired activation reservoirs, peak profiles,
     and retained token batches. Model weights and workspaces are separate.
     """
@@ -166,6 +172,9 @@ def pack_stock_checkpoint(
         layers = {name: opt for group in blocks for name, opt in group.items()}
         if progressive:
             groups = tuple(tuple(group) for group in blocks)
+    layers, profile_info = _profile_layers(
+        model, layers, input_profiles, profile_metric
+    )
     replay_bytes = 8 * context_size * max_windows if progressive else 0
     sample_bytes = _sample_budget(
         model, layers, groups, max_rows, replay_bytes, sample_limit
@@ -180,6 +189,8 @@ def pack_stock_checkpoint(
         forward=_backbone,
     )
     details = {}
+    if profile_info is not None:
+        details["input_profiles"] = profile_info
     with closing(
         iter_stock_token_documents(
             documents,
