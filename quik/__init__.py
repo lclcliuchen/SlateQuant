@@ -39,6 +39,7 @@ from .model_calibration import (
 )
 from .prepared import PreparedActivations
 from .profile_archive import load_input_profiles, save_input_profiles
+from .profile_selection import bind_input_profiles
 from .profiles import (
     LayerInputProfile,
     merge_input_profiles,
@@ -111,6 +112,7 @@ __all__ = [
     "StockPrecisionPlan",
     "benchmark_cached_continuation",
     "benchmark_projection",
+    "bind_input_profiles",
     "calibrate_model",
     "calibrate_model_progressively",
     "calibrate_projection",
