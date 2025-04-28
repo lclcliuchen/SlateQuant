@@ -17,6 +17,8 @@ from quik import (
     iter_cached_scores,
     load_model_checkpoint,
     pack_stock_checkpoint,
+    profile_stock_inputs,
+    rank_profile_columns,
     save_model_checkpoint,
 )
 from quik.cli import main
@@ -777,3 +779,40 @@ def test_owned_progressive_reuses_tensor_storage_and_matches_fresh_model_replays
     )
     assert [asdict(stage) for stage in oracle.stages] == report["stages"]
     assert out.read_bytes() == saved.read_bytes()
+
+
+@pytest.mark.parametrize("family", list(_FAMILIES))
+def test_profiled_residuals_survive_packed_prefix_replay_on_sharded_inputs(
+    tmp_path, family
+):
+    dense, source, docs = _source(tmp_path, family, split=True, depth=2)
+    profiles = profile_stock_inputs(source, docs, context_size=4)
+    order = rank_profile_columns(dense, profiles, fraction=0.125, metric="weighted-rms")
+    target = tmp_path / "fixed"
+    report = pack_stock_checkpoint(
+        source,
+        docs,
+        target,
+        layers=StockBlockPlan(
+            LayerCalibrationOptions(group_size=8, keep_fraction=0.125),
+            int8_down=True,
+        ),
+        context_size=5,
+        progressive=True,
+        max_rows=2,
+        input_profiles=profiles,
+        profile_metric="weighted-rms",
+    )
+    assert len(report["stages"]) == 2
+    assert set(report["input_profiles"]["layers"]) == set(profiles)
+    restored = load_model_checkpoint(target, dense)
+    for name, columns in order.items():
+        layer = restored.get_submodule(name)
+        assert layer.residual_columns.tolist() == list(columns)
+        assert report["layers"][name]["residual_selection"] == "fixed"
+        assert report["layers"][name]["sampled_rows"] == 2
+        assert profiles[name].rows == 9
+    with torch.no_grad():
+        output = restored(torch.tensor([[7, 6, 5]]), use_cache=False).logits
+    assert output.shape == (1, 3, 37)
+    assert torch.isfinite(output).all()
