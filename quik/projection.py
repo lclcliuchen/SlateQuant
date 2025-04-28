@@ -286,6 +286,19 @@ def _cpu_activation_groups(geometry, rows, included, prepared_groups, *, batch_r
         )
 
 
+def _cpu_joined_dense_weights(projections, width, group=slice(None)):
+    packed = [layer.codes[:, group] for layer in projections]
+    bits = [layer.shape.bits for layer in projections]
+    if all(precision == bits[0] for precision in bits):
+        return signed_codes(torch.cat(packed), bits[0])[..., :width]
+    return torch.cat(
+        [
+            signed_codes(values, precision)[..., :width]
+            for values, precision in zip(packed, bits, strict=True)
+        ]
+    )
+
+
 def _cpu_single_row_products(projections, groups, *, packed):
     geometry = projections[0].shape
     width = geometry.stored_width
@@ -298,11 +311,27 @@ def _cpu_single_row_products(projections, groups, *, packed):
     zero_points = zeros.T if zeros is not None else None
     activation_minimums = minimums.T if minimums is not None else None
 
-    outputs = []
-    for layer in projections:
-        weights = signed_codes(layer.codes, layer.shape.bits)[..., :width].to(
-            torch.int32
+    joined = (
+        len(projections) > 1
+        and sum(layer.codes.numel() * (8 // layer.shape.bits) for layer in projections)
+        <= _CPU_SINGLE_ROW_WEIGHT_ELEMENTS
+    )
+    if joined:
+        tiles = (
+            (
+                _cpu_joined_dense_weights(projections, width),
+                torch.cat([layer.scales for layer in projections]),
+            ),
         )
+    else:
+        tiles = (
+            (signed_codes(layer.codes, layer.shape.bits)[..., :width], layer.scales)
+            for layer in projections
+        )
+
+    outputs = []
+    for weights, weight_scales in tiles:
+        weights = weights.to(torch.int32)
         if tail < width:
             weights[:, -1, tail:].zero_()
         dot = torch.bmm(weights.transpose(0, 1), activations).squeeze(2)
@@ -310,32 +339,26 @@ def _cpu_single_row_products(projections, groups, *, packed):
         scaled = _rescale_products(
             dot,
             activation_steps,
-            layer.scales.T,
+            weight_scales.T,
             zero_points,
             sums,
             activation_minimums,
         )
-        output = torch.zeros(layer.shape.outputs, dtype=torch.float64, device=_CPU)
+        output = torch.zeros(weights.shape[0], dtype=torch.float64, device=_CPU)
         # Use the same FP64 group accumulation order as the streaming path.
         for group in scaled.unbind(0):
             output.add_(group)
         outputs.append(output.unsqueeze(0))
+    if joined:
+        widths = tuple(layer.shape.outputs for layer in projections)
+        return outputs[0].split(widths, dim=1)
     return outputs
 
 
 def _cpu_joint_dense_products(projections, groups, row_count, widths):
-    bits = projections[0].shape.bits
-    same_bits = all(layer.shape.bits == bits for layer in projections)
     output = torch.zeros((row_count, sum(widths)), dtype=torch.float64, device=_CPU)
     for group, (codes, scales, zeros, offsets) in enumerate(groups):
-        width = codes.shape[1]
-        if same_bits:
-            packed = torch.cat([layer.codes[:, group] for layer in projections])
-            weights = signed_codes(packed, bits)[:, :width]
-        else:
-            weights = torch.cat(
-                [layer._integer_weights(group, width) for layer in projections]
-            )
+        weights = _cpu_joined_dense_weights(projections, codes.shape[1], group)
         dot = integer_mm(codes, weights)
         sums = weights.sum(dim=-1, dtype=torch.int64) if zeros is not None else None
         weight_scales = torch.cat([layer.scales[:, group] for layer in projections])

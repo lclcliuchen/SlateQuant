@@ -233,6 +233,93 @@ def test_shared_cpu_execution_preserves_custom_weight_decoding():
 
 
 @pytest.mark.parametrize(
+    ("mode", "weight_bits", "activation_bits", "dtype"),
+    [
+        ("symmetric", (4, 4, 4), 4, None),
+        ("affine", (4, 8, 4), 4, None),
+        ("min-offset", (8, 8, 8), 8, "float16"),
+        ("min-offset", (4, 4, 4), 4, "bfloat16"),
+    ],
+)
+def test_single_row_joins_dense_weights_only_within_the_decode_budget(
+    monkeypatch, mode, weight_bits, activation_bits, dtype
+):
+    rng = torch.Generator().manual_seed(8911)
+    layers = {
+        name: PackedProjection.from_weight(
+            torch.randn(count, 71, generator=rng),
+            bits=bits,
+            group_size=33,
+            activation_bits=activation_bits,
+            activation_mode=mode,
+            activation_dtype=dtype,
+            residual_columns=(3, 69),
+            bias=torch.randn(count, generator=rng),
+        )
+        for name, count, bits in zip(
+            ("query", "key", "value"), (11, 5, 3), weight_bits, strict=True
+        )
+    }
+    values = torch.randn(142, generator=rng)[::2]
+    values[0], values[3] = -255, 70000
+    prepared = layers["query"].prepare_activations(values)
+    expected = {name: layer(values) for name, layer in layers.items()}
+    decoded = sum(
+        layer.codes.numel() * (8 // layer.shape.bits) for layer in layers.values()
+    )
+    observed = []
+    bmm = torch.bmm
+
+    def check_bmm(weights, activations):
+        assert activations.dtype == weights.dtype == torch.int32
+        assert activations.shape == (3, 33, 1)
+        expected_dot = weights.long() @ activations.long()
+        try:
+            actual_dot = bmm(weights, activations)
+        except NotImplementedError:
+            actual_dot = expected_dot.int()
+        assert torch.equal(actual_dot.long(), expected_dot)
+        observed.append(weights.shape)
+        return actual_dot
+
+    monkeypatch.setattr(torch, "bmm", check_bmm)
+    for budget, shapes in (
+        (decoded, [(3, 19, 33)]),
+        (decoded - 1, [(3, 11, 33), (3, 5, 33), (3, 3, 33)]),
+    ):
+        monkeypatch.setattr(runtime, "_CPU_SINGLE_ROW_WEIGHT_ELEMENTS", budget)
+        for argument in (values, prepared):
+            observed.clear()
+            actual = run_projections(layers, argument)
+            assert observed == shapes
+            for name in layers:
+                assert torch.equal(
+                    actual[name].contiguous().view(torch.int32),
+                    expected[name].contiguous().view(torch.int32),
+                )
+
+
+def test_single_row_join_falls_back_on_an_unsupported_batched_dot(monkeypatch):
+    values = torch.arange(7.0)
+    layers = {
+        "query": PackedProjection.from_weight(torch.eye(7), group_size=3),
+        "key": PackedProjection.from_weight(torch.ones(3, 7), group_size=3),
+    }
+    expected = {name: layer(values) for name, layer in layers.items()}
+    observed = []
+
+    def unavailable(weights, activations):
+        observed.append((weights.shape, activations.shape))
+        raise NotImplementedError("CPU integer batched matmul is unavailable")
+
+    monkeypatch.setattr(torch, "bmm", unavailable)
+    actual = run_projections(layers, values)
+    assert observed == [((3, 10, 3), (3, 3, 1))]
+    for name in layers:
+        torch.testing.assert_close(actual[name], expected[name], atol=0, rtol=0)
+
+
+@pytest.mark.parametrize(
     "overrides",
     [
         {"activation_bits": 8},
