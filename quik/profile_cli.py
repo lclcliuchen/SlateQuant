@@ -5,10 +5,48 @@ from pathlib import Path
 
 from .checkpoint import _DEFAULT_TENSOR_LIMIT
 from .profile_archive import load_input_profiles, save_input_profiles
-from .profiles import _DEFAULT_PROFILE_BYTES, merge_input_profiles
+from .profiles import _DEFAULT_PROFILE_BYTES, _PROFILE_METRICS, merge_input_profiles
 from .stock_evaluation import _DEFAULT_DOCUMENT_TOKENS, _DEFAULT_LINE_BYTES
 from .stock_profiles import profile_stock_inputs
 from .transformers_cli import _TEMPLATE_LIMIT
+
+
+def add_profile_selection(parser):
+    parser.add_argument(
+        "--input-profile",
+        type=Path,
+        help="Fix floating columns from a saved dense input profile before calibration.",
+    )
+    parser.add_argument(
+        "--profile-metric",
+        choices=_PROFILE_METRICS,
+        help="Rank profiled columns by this statistic (default: weighted-peak).",
+    )
+    parser.add_argument(
+        "--max-profile-bytes",
+        type=int,
+        help="Limit the input profile vector bytes (default: 64 MiB).",
+    )
+
+
+def profile_arguments(args):
+    if args.input_profile is None:
+        if args.profile_metric is not None or args.max_profile_bytes is not None:
+            raise ValueError(
+                "--profile-metric and --max-profile-bytes require --input-profile"
+            )
+        return {}
+    limit = (
+        _DEFAULT_PROFILE_BYTES
+        if args.max_profile_bytes is None
+        else args.max_profile_bytes
+    )
+    return {
+        "input_profiles": load_input_profiles(
+            args.input_profile, max_profile_bytes=limit
+        ),
+        "profile_metric": args.profile_metric,
+    }
 
 
 def _check_destination(path):

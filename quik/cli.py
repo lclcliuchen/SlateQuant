@@ -19,7 +19,7 @@ from .calibration import calibrate_projection
 from .checkpoint import _DEFAULT_TENSOR_LIMIT, shard_model_checkpoint
 from .evaluation import evaluate_projection
 from .model_calibration import LayerCalibrationOptions
-from .profile_cli import add_profile_commands
+from .profile_cli import add_profile_commands, add_profile_selection, profile_arguments
 from .projection import PackedProjection, rank_residual_columns, run_projections
 from .stock_blocks import StockBlockPlan
 from .stock_budget_cli import add_stock_budget_commands
@@ -358,6 +358,11 @@ def _add_packing_options(pack):
 
 
 def _pack_stock(args):
+    if args.input_profile is not None:
+        if args.residual_selection != "weighted-peak":
+            raise ValueError("Use --profile-metric to select a saved profile statistic")
+        if not args.keep and not args.keep_fraction:
+            raise ValueError("--input-profile requires --keep or --keep-fraction")
     if args.layers and len(set(args.layers)) != len(args.layers):
         raise ValueError("Each --layer path must be distinct")
     if args.layers and args.int8_down:
@@ -401,6 +406,7 @@ def _pack_stock(args):
         ),
         context_size=args.context_size,
         progressive=args.progressive,
+        **profile_arguments(args),
         max_windows=args.max_windows,
         max_rows=args.max_rows,
         seed=args.seed,
@@ -483,6 +489,7 @@ def _add_stock_packing(commands):
         "--max-document-tokens", type=int, default=_DEFAULT_DOCUMENT_TOKENS
     )
     _add_packing_options(parser)
+    add_profile_selection(parser)
     parser.set_defaults(handler=_pack_stock)
 
 

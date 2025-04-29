@@ -166,3 +166,101 @@ def test_merge_rejects_repeated_and_incompatible_inputs(
         main(["merge-profiles", str(joined), *paths, *flags])
     assert not capsys.readouterr().out
     assert not joined.exists()
+
+
+def test_pack_uses_checked_profile_and_reports_source_rows(capture, tmp_path, capsys):
+    main([*capture, "--all-blocks", "--max-windows", "1"])
+    capsys.readouterr()
+    output = tmp_path / "checkpoint"
+    args = [
+        "pack-stock",
+        capture[1],
+        capture[2],
+        str(output),
+        "--context-size",
+        "4",
+        "--layer",
+        _QUERY,
+        "--group-size",
+        "8",
+        "--keep",
+        "3",
+        "--input-profile",
+        capture[3],
+        "--profile-metric",
+        "rms",
+    ]
+    assert main(args) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["input_profiles"]["metric"] == "rms"
+    assert report["input_profiles"]["layers"][_QUERY]["rows"] == 2
+    assert report["calibration"]["tokens"] == 5
+    item = load_input_profiles(capture[3])[_QUERY]
+    expected = sorted(range(16), key=lambda i: -float(item.rms[i]))[:3]
+    assert report["layers"][_QUERY]["residual_columns"] == sorted(expected)
+    assert output.is_file()
+
+
+@pytest.mark.parametrize(
+    ("flags", "reason"),
+    [
+        (["--max-profile-bytes", "30"], "require --input-profile"),
+        (["--profile-metric", "peak"], "require --input-profile"),
+        (["--input-profile", "absent"], "requires --keep"),
+        (
+            [
+                "--input-profile",
+                "absent",
+                "--keep",
+                "1",
+                "--residual-selection",
+                "activation-peak",
+            ],
+            "Use --profile-metric",
+        ),
+    ],
+)
+def test_invalid_inline_profile_flags_fail_before_decoder_io(
+    tmp_path, flags, reason, capsys
+):
+    destination = tmp_path / "new"
+    with pytest.raises(SystemExit):
+        main(
+            [
+                "pack-stock",
+                "absent",
+                "absent",
+                str(destination),
+                "--context-size",
+                "3",
+                "--all-blocks",
+                *flags,
+            ]
+        )
+    assert reason in capsys.readouterr().err
+    assert not destination.exists()
+
+
+def test_pack_enforces_archive_size_before_model_io(capture, tmp_path, capsys):
+    main([*capture, "--layer", _QUERY])
+    capsys.readouterr()
+    with pytest.raises(SystemExit):
+        main(
+            [
+                "pack-stock",
+                "absent",
+                "absent",
+                str(tmp_path / "output"),
+                "--context-size",
+                "3",
+                "--layer",
+                _QUERY,
+                "--input-profile",
+                capture[3],
+                "--max-profile-bytes",
+                "191",
+                "--keep",
+                "2",
+            ]
+        )
+    assert "require 192" in capsys.readouterr().err
