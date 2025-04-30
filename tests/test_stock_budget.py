@@ -1,7 +1,7 @@
 """Local decoder precision menus, fit data and ranking contracts."""
 
 import json
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from types import SimpleNamespace
 
 import pytest
@@ -15,6 +15,8 @@ from quik import (
     load_model_checkpoint,
     load_stock_model,
     plan_stock_budget,
+    profile_stock_inputs,
+    rank_profile_columns,
     save_model_checkpoint,
 )
 from quik.cli import main
@@ -510,3 +512,75 @@ def test_invalid_shard_requests_fail_before_model_load(flags, message, capsys):
             ]
         )
     assert message in capsys.readouterr().err
+
+
+def test_profiled_precision_menu_validates_once_for_multiple_residual_widths(
+    decoder, search_inputs, monkeypatch
+):
+    import quik.profile_selection as selection
+
+    profiles = profile_stock_inputs(
+        decoder, search_inputs["fit_documents"], context_size=3
+    )
+    counts = {"four": 2, "eight": 5}
+    menu = {
+        label: replace(option, keep=counts[label])
+        for label, option in search_inputs["layers"][_TARGET].items()
+    }
+    search_inputs["layers"] = {_TARGET: menu}
+    calls = []
+    original = selection._profile_order
+
+    def once(binding, *args):
+        calls.append(binding.name)
+        return original(binding, *args)
+
+    monkeypatch.setattr(selection, "_profile_order", once)
+    result = plan_stock_budget(
+        decoder, **search_inputs, input_profiles=profiles, profile_metric="weighted-rms"
+    )
+    assert calls == [_TARGET]
+    assert result.plan.status == "selected"
+    report = result.report()
+    assert report["input_profiles"]["metric"] == "weighted-rms"
+    assert list(report["input_profiles"]["layers"]) == [_TARGET]
+    report["input_profiles"]["layers"].clear()
+    assert result.profile_info["layers"][_TARGET]["rows"] == 8
+    model = load_stock_model(decoder)
+    fixed = {}
+    for label, option in menu.items():
+        columns = rank_profile_columns(
+            model, {_TARGET: profiles[_TARGET]}, option.keep, metric="weighted-rms"
+        )
+        fixed[label] = replace(option, keep=0, residual_columns=columns[_TARGET])
+    manual = plan_stock_budget(decoder, **{**search_inputs, "layers": {_TARGET: fixed}})
+    assert manual.plan.report() == result.plan.report()
+    selected = result.plan.allocation[_TARGET]
+    assert result.plan.projections[_TARGET].residual_columns.tolist() == list(
+        fixed[selected].residual_columns
+    )
+    assert {name: option.keep for name, option in menu.items()} == counts
+
+
+def test_profile_price_keeps_dense_and_explicit_choices_unchanged(
+    decoder, search_inputs
+):
+    profile = profile_stock_inputs(
+        decoder, search_inputs["fit_documents"], context_size=4, layers=[_TARGET]
+    )
+    choices = {
+        _TARGET: {
+            "dense": None,
+            "auto": LayerCalibrationOptions(keep_fraction=0.125),
+            "fixed": LayerCalibrationOptions(residual_columns=(0, 1, 2, 3)),
+        }
+    }
+    price = estimate_stock_budget(decoder, layers=choices, input_profiles=profile)
+    assert price == estimate_stock_budget(decoder, layers=choices)
+    row = price.layer_bytes[_TARGET]
+    assert row["auto"] == row["fixed"]
+    assert row["dense"] == 32 * 16 * 4
+    with pytest.raises(ValueError, match="automatically selected"):
+        estimate_stock_budget(
+            decoder, layers={_TARGET: {"dense": None}}, input_profiles=profile
+        )

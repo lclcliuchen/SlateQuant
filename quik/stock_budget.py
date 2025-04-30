@@ -2,6 +2,7 @@
 
 from collections.abc import Mapping
 from contextlib import ExitStack, closing
+from copy import deepcopy
 from dataclasses import dataclass
 from itertools import islice
 from pathlib import Path
@@ -19,6 +20,7 @@ from .causal import _window_sizes, iter_causal_windows
 from .checkpoint import _DEFAULT_TENSOR_LIMIT
 from .generation import _configuration
 from .model_calibration import LayerCalibrationOptions, _positive_integer
+from .profile_selection import _profile_choices
 from .stock_blocks import StockBlockPlan
 from .stock_calibration import _DEFAULT_SAMPLE_BYTES, _backbone, _inputs
 from .stock_evaluation import (
@@ -74,6 +76,8 @@ def estimate_stock_budget(
     source,
     *,
     layers,
+    input_profiles=None,
+    profile_metric=None,
     max_rows=128,
     max_template_bytes=_TEMPLATE_LIMIT,
     max_tensor_bytes=_DEFAULT_TENSOR_LIMIT,
@@ -87,9 +91,10 @@ def estimate_stock_budget(
     model = load_stock_model(
         source, max_template_bytes=max_template_bytes, max_tensor_bytes=max_tensor_bytes
     )
-    return estimate_precision_budget(
-        model, _backbone_choices(model, layers), max_rows=max_rows
+    choices, _ = _profile_choices(
+        model, _backbone_choices(model, layers), input_profiles, profile_metric
     )
+    return estimate_precision_budget(model, choices, max_rows=max_rows)
 
 
 @dataclass(frozen=True)
@@ -108,11 +113,17 @@ class StockBudgetResult:
     streams: dict[str, dict[str, int]]
     workload: str
     max_held_out_mse: float | None
+    profile_info: dict | None = None
 
     def report(self):
         """Return serializable measurements for the allocation and its inputs."""
         return {
             **self.plan.report(),
+            **(
+                {"input_profiles": deepcopy(self.profile_info)}
+                if self.profile_info
+                else {}
+            ),
             "model_type": self.model_type,
             "workload": self.workload,
             "context_size": self.context_size,
@@ -185,6 +196,8 @@ def plan_stock_budget(
     context_size,
     held_out_documents=None,
     max_held_out_mse=None,
+    input_profiles=None,
+    profile_metric=None,
     stride=None,
     max_rows=128,
     max_windows=16,
@@ -206,6 +219,8 @@ def plan_stock_budget(
     Fit windows include all input tokens in non-overlapping chunks. Ranking
     and held-out windows use shifted, masked next-token logits. The window
     limit applies independently to each stream, including unscored windows.
+    Saved input profiles can supply a common feature order across every
+    automatic residual width. Fixed column lists and dense choices are kept.
     The sample limit counts fit reservoirs and retained token and mask tensors.
     Model copies, fitted options and transient solver allocations are separate.
     """
@@ -219,7 +234,9 @@ def plan_stock_budget(
     geometry = _configuration(model.config, 4)
     if context_size > geometry.context:
         raise ValueError(f"Context size exceeds the model limit of {geometry.context}")
-    choices = _backbone_choices(model, layers)
+    choices, profile_info = _profile_choices(
+        model, _backbone_choices(model, layers), input_profiles, profile_metric
+    )
     estimate = estimate_precision_budget(model, choices, max_rows=max_rows)
     paths = {"fit": fit_documents, "ranking": ranking_documents}
     if held_out_documents is not None:
@@ -289,6 +306,7 @@ def plan_stock_budget(
         sample_capacity_bytes=estimate.sample_capacity_bytes,
         replay_capacity_bytes=replay,
         streams=counts,
+        profile_info=profile_info,
         workload=workload,
         max_held_out_mse=None if max_held_out_mse is None else float(max_held_out_mse),
     )
