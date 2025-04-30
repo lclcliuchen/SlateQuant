@@ -17,6 +17,7 @@ from quik import (
     plan_stock_budget,
     profile_stock_inputs,
     rank_profile_columns,
+    save_input_profiles,
     save_model_checkpoint,
 )
 from quik.cli import main
@@ -584,3 +585,72 @@ def test_profile_price_keeps_dense_and_explicit_choices_unchanged(
         estimate_stock_budget(
             decoder, layers={_TARGET: {"dense": None}}, input_profiles=profile
         )
+
+
+def test_estimate_and_search_use_same_profile_menu(
+    decoder, search_inputs, tmp_path, capsys
+):
+    stats = profile_stock_inputs(
+        decoder, search_inputs["fit_documents"], layers=[_TARGET], context_size=5
+    )
+    path = tmp_path / "profile"
+    save_input_profiles(path, stats)
+    args = _search_args(decoder, search_inputs)
+    menu = decoder.parent / "menu.json"
+    menu.write_text(
+        '{"four":{"group_size":8,"keep_fraction":0.125},"eight":{"bits":8,"keep":2,"group_size":8}}'
+    )
+    selection = ["--input-profile", str(path), "--profile-metric", "weighted-rms"]
+    main(
+        [
+            "estimate-stock",
+            str(decoder),
+            "--layer",
+            _TARGET,
+            "--menu",
+            str(menu),
+            *selection,
+        ]
+    )
+    estimate = json.loads(capsys.readouterr().out)
+    destination = tmp_path / "selected"
+    main([*args, *selection, "--output", str(destination)])
+    chosen = json.loads(capsys.readouterr().out)
+    assert chosen["input_profiles"]["layers"][_TARGET]["calls"] == 3
+    assert chosen["minimum_model_bytes"] == estimate["minimum_model_bytes"]
+    assert chosen["measured_model_bytes"] == (
+        chosen["fixed_model_bytes"]
+        + estimate["layer_bytes"][_TARGET][chosen["allocation"][_TARGET]]
+    )
+    model = load_stock_model(decoder)
+    expected = rank_profile_columns(
+        model,
+        stats,
+        {"four": 4, "eight": 2}[chosen["allocation"][_TARGET]],
+        metric="weighted-rms",
+    )
+    packed = load_model_checkpoint(destination, model)
+    assert packed.get_submodule(_TARGET).residual_columns.tolist() == list(
+        expected[_TARGET]
+    )
+    assert load_stock_model(decoder).get_submodule(_TARGET).weight.shape == (16, 32)
+
+
+def test_profiled_budget_rejects_corruption_before_output(
+    decoder, search_inputs, tmp_path, capsys
+):
+    profile = tmp_path / "invalid"
+    profile.write_bytes(b"invalid")
+    output = tmp_path / "budget"
+    with pytest.raises(SystemExit):
+        main(
+            [
+                *_search_args(decoder, search_inputs),
+                "--input-profile",
+                str(profile),
+                "--output",
+                str(output),
+            ]
+        )
+    assert "input profile" in capsys.readouterr().err
+    assert not output.exists()

@@ -11,6 +11,7 @@ from .checkpoint import (
     save_sharded_model_checkpoint,
 )
 from .model_calibration import LayerCalibrationOptions
+from .profile_cli import add_profile_selection, profile_arguments
 from .stock_budget import StockPrecisionPlan, estimate_stock_budget, plan_stock_budget
 from .stock_calibration import _DEFAULT_SAMPLE_BYTES
 from .stock_evaluation import _DEFAULT_DOCUMENT_TOKENS, _DEFAULT_LINE_BYTES
@@ -58,6 +59,7 @@ def _plan_args(args):
         )
     return dict(
         layers=layers,
+        **profile_arguments(args),
         max_rows=args.max_rows,
         max_template_bytes=args.max_template_bytes,
         max_tensor_bytes=args.max_tensor_bytes,
@@ -139,6 +141,7 @@ def _search(args):
 
 def _menu_arguments(parser):
     parser.add_argument("source", type=Path, help="Local Safetensors model directory.")
+    add_profile_selection(parser)
     selection = parser.add_mutually_exclusive_group(required=True)
     selection.add_argument(
         "--layer",
