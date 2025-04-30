@@ -217,19 +217,33 @@ def test_joint_dense_respects_weight_and_dot_bounds(
         torch.testing.assert_close(actual[name], expected[name], atol=0, rtol=0)
 
 
-def test_shared_cpu_execution_preserves_custom_weight_decoding():
+@pytest.mark.parametrize("rows", [1, 4])
+@pytest.mark.parametrize("prepared", [False, True])
+def test_shared_cpu_execution_preserves_custom_weight_decoding(rows, prepared):
     class ReversedProjection(PackedProjection):
         def _integer_weights(self, group, width, columns=slice(None)):
             return super()._integer_weights(group, width, columns).neg()
 
-    weights = torch.arange(24.0).reshape(3, 8)
-    values = torch.arange(32.0).reshape(4, 8)
-    standard = PackedProjection.from_weight(weights, group_size=4)
-    reversed_layer = ReversedProjection.from_weight(weights, group_size=4)
-    actual = run_projections({"standard": standard, "reversed": reversed_layer}, values)
-    assert torch.equal(actual["standard"], standard(values))
-    assert torch.equal(actual["reversed"], reversed_layer(values))
-    assert torch.equal(actual["reversed"], actual["standard"].neg())
+    weights = torch.tensor(
+        [
+            [7.0, -4, 2, 0, -7, 2, 3, 4],
+            [1.0, 2, 3, 7, 2, 7, 0, -1],
+            [-7.0, 0, -3, 2, 7, -2, -6, 1],
+        ]
+    )
+    values = torch.tensor([7.0, 1, -4, 0, -7, -2, 1, 3])
+    values = values * torch.arange(1, rows + 1)[:, None]
+    reference = (values.long() @ weights.long().T).float()
+    options = {"group_size": 4, "bits": 4, "activation_bits": 4}
+    standard = PackedProjection.from_weight(weights, **options)
+    reversed_layer = ReversedProjection.from_weight(weights, **options)
+    argument = standard.prepare_activations(values) if prepared else values
+    actual = run_projections(
+        {"standard": standard, "reversed": reversed_layer}, argument
+    )
+    assert torch.equal(actual["standard"], reference)
+    assert torch.equal(actual["reversed"], reference.neg())
+    assert torch.equal(reversed_layer(argument), reference.neg())
 
 
 @pytest.mark.parametrize(

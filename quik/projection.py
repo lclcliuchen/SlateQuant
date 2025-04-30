@@ -375,7 +375,8 @@ def _cpu_group_products(projections, rows, included, prepared_groups):
         row_count == 1
         and geometry.groups > 1
         and all(
-            layer.masks is None
+            type(layer) is PackedProjection
+            and layer.masks is None
             and layer.codes.numel() * (8 // layer.shape.bits)
             <= _CPU_SINGLE_ROW_WEIGHT_ELEMENTS
             for layer in projections
