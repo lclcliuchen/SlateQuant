@@ -671,6 +671,7 @@ def plan_precision_budget(
                 max_checkpoint_bytes is not None
                 and checkpoint_bytes > max_checkpoint_bytes
             ):
+                del candidate
                 continue
         if candidate is not None or logit_metrics:
             if candidate is None:
@@ -688,6 +689,8 @@ def plan_precision_budget(
             ranking = _measure(
                 reference, projections, rank, f"{workload} ranking", forward, output
             )
+        # Keep only the measured price and metrics when rebinding the winner.
+        del candidate
         loss = ranking["error"]["mean_squared_error"]
         score = ranking["logits"]["mean_kl_divergence"] if logit_metrics else loss
         trials.append(
