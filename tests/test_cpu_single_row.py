@@ -15,8 +15,9 @@ from quik import PackedProjection, _cpu, projection, run_projections
         (8, 8, "min-offset", "bfloat16"),
     ],
 )
+@pytest.mark.parametrize("joined", [True, False])
 def test_single_row_batch_matches_streaming_for_raw_and_prepared(
-    monkeypatch, bits, activation_bits, mode, precision
+    monkeypatch, bits, activation_bits, mode, precision, joined
 ):
     rng = torch.Generator().manual_seed(39092)
     options = {
@@ -56,13 +57,19 @@ def test_single_row_batch_matches_streaming_for_raw_and_prepared(
         return bmm(left, right)
 
     monkeypatch.setattr(torch, "bmm", track)
+    elements = [layer.codes.numel() * (8 // bits) for layer in layers.values()]
+    monkeypatch.setattr(
+        projection,
+        "_CPU_SINGLE_ROW_WEIGHT_ELEMENTS",
+        sum(elements) if joined else max(elements),
+    )
     for inputs in (raw, raw.reshape(1, 1, -1), prepared):
         result = run_projections(layers, inputs)
         for name, actual in result.items():
             assert torch.equal(
                 actual.flatten().view(torch.int32), expected[name].view(torch.int32)
             )
-    assert calls == [35, 31, 8] * 3
+    assert calls == ([74] if joined else [35, 31, 8]) * 3
 
 
 def test_single_row_budget_keeps_large_weights_streaming(monkeypatch):
@@ -105,6 +112,9 @@ def test_single_row_bmm_fallback_replays_all_projections(monkeypatch):
     }
     prepared = layers["query"].prepare_activations(values)
     expected = run_projections(layers, prepared)
+    # Fit each bank independently so the second product can fail after the
+    # first bank has already produced an output. Retry both from scratch.
+    monkeypatch.setattr(projection, "_CPU_SINGLE_ROW_WEIGHT_ELEMENTS", 3 * 32 * 32)
     calls = []
     bmm = torch.bmm
 
