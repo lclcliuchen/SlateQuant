@@ -177,26 +177,28 @@ def test_joint_dense_uses_one_integer_product_per_group(
 
 
 @pytest.mark.parametrize(
-    ("rows", "weight_budget", "dot_budget", "sparsity", "expected_joint"),
+    ("rows", "group_size", "weight_budget", "dot_budget", "sparsity", "expected_joint"),
     [
-        (6, 8 * 9, 6 * 9, "dense", True),
-        (6, 8 * 9 - 1, 6 * 9, "dense", False),
-        (6, 8 * 9, 6 * 9 - 1, "dense", False),
-        (1, 8 * 9, 6 * 9, "dense", False),
-        (0, 8 * 9, 6 * 9, "dense", False),
-        (6, 8 * 9, 6 * 9, "2:4", False),
+        (6, 8, 8 * 9, 6 * 9, "dense", True),
+        (6, 8, 8 * 9 - 1, 6 * 9, "dense", False),
+        (6, 8, 8 * 9, 6 * 9 - 1, "dense", False),
+        (6, 5, 5 * 9, 6 * 9, "dense", False),
+        (6, 5, 6 * 9, 6 * 9, "dense", True),
+        (1, 8, 8 * 9, 6 * 9, "dense", False),
+        (0, 8, 8 * 9, 6 * 9, "dense", False),
+        (6, 8, 8 * 9, 6 * 9, "2:4", False),
     ],
 )
 def test_joint_dense_respects_weight_and_dot_bounds(
-    monkeypatch, rows, weight_budget, dot_budget, sparsity, expected_joint
+    monkeypatch, rows, group_size, weight_budget, dot_budget, sparsity, expected_joint
 ):
     rng = torch.Generator().manual_seed(18385)
     values = torch.randn(rows, 17, generator=rng)
     query = PackedProjection.from_weight(
-        torch.randn(5, 17, generator=rng), group_size=8
+        torch.randn(5, 17, generator=rng), group_size=group_size
     )
     key = PackedProjection.from_weight(
-        torch.randn(4, 17, generator=rng), group_size=8, sparsity=sparsity
+        torch.randn(4, 17, generator=rng), group_size=group_size, sparsity=sparsity
     )
     expected = {"query": query(values), "key": key(values)}
     joint = runtime._cpu_joint_dense_products
@@ -204,7 +206,8 @@ def test_joint_dense_respects_weight_and_dot_bounds(
 
     def check_joint(layers, groups, row_count, widths):
         observed.append((row_count, widths))
-        assert sum(widths) * layers[0].shape.stored_width <= weight_budget
+        decoded_width = layers[0].codes.shape[-1] * (8 // layers[0].shape.bits)
+        assert sum(widths) * decoded_width <= weight_budget
         assert sum(widths) * row_count <= dot_budget
         return joint(layers, groups, row_count, widths)
 
@@ -219,11 +222,14 @@ def test_joint_dense_respects_weight_and_dot_bounds(
 
 @pytest.mark.parametrize("rows", [1, 4])
 @pytest.mark.parametrize("prepared", [False, True])
-def test_shared_cpu_execution_preserves_custom_weight_decoding(rows, prepared):
+def test_shared_cpu_execution_preserves_custom_weight_decoding(
+    monkeypatch, rows, prepared
+):
     class ReversedProjection(PackedProjection):
-        def _integer_weights(self, group, width, columns=slice(None)):
-            return super()._integer_weights(group, width, columns).neg()
+        def _integer_weights(self, group, width):
+            return super()._integer_weights(group, width).neg()
 
+    monkeypatch.setattr(runtime, "_CPU_DENSE_DOT_TILE_ELEMENTS", 3)
     weights = torch.tensor(
         [
             [7.0, -4, 2, 0, -7, 2, 3, 4],

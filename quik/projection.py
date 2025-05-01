@@ -9,7 +9,8 @@ from torch import nn
 from torch.nn import functional as F
 
 from ._activations import MIN_OFFSET_DTYPES, min_offset_codes
-from ._cpu import integer_mm, sparse_tile_weights, use_int8_mm, use_sparse_mm
+from ._cpu import integer_mm, use_int8_mm, use_sparse_mm
+from ._cpu import sparse_tile_weights as _widen_integer_tile_weights
 from ._cuda import MAX_FUSED_RESIDUALS
 from ._cuda import grouped_projection as _cuda_grouped_projection
 from ._cuda import quantize_activations as _cuda_quantize_activations
@@ -26,7 +27,9 @@ _CPU = torch.device("cpu")
 _CPU_ACTIVATION_TILE_ELEMENTS = 1 << 18
 _CPU_SINGLE_ROW_WEIGHT_ELEMENTS = 1 << 18
 _CPU_WEIGHT_TILE_ELEMENTS = 1 << 18
-_CPU_JOINT_WEIGHT_ELEMENTS = 1 << 20
+_CPU_DENSE_WEIGHT_TILE_ELEMENTS = 1 << 20
+_CPU_DENSE_DOT_TILE_ELEMENTS = 1 << 16
+_CPU_JOINT_WEIGHT_ELEMENTS = _CPU_DENSE_WEIGHT_TILE_ELEMENTS
 _CPU_JOINT_DOT_ELEMENTS = 1 << 18
 _SPARSE_TILE_ELEMENTS = 1 << 18
 _SPARSE_INT8_OUTPUT_TILE = 512
@@ -412,8 +415,11 @@ def _cpu_group_products(projections, rows, included, prepared_groups):
     ):
         widths = tuple(layer.shape.outputs for layer in projections)
         total_outputs = sum(widths)
+        decoded_width = max(
+            layer.codes.shape[-1] * (8 // layer.shape.bits) for layer in projections
+        )
         if (
-            total_outputs * geometry.stored_width <= _CPU_JOINT_WEIGHT_ELEMENTS
+            total_outputs * decoded_width <= _CPU_JOINT_WEIGHT_ELEMENTS
             and total_outputs * row_count <= _CPU_JOINT_DOT_ELEMENTS
         ):
             return _cpu_joint_dense_products(projections, groups, row_count, widths)
@@ -1004,6 +1010,32 @@ class PackedProjection(nn.Module):
     def _accumulate_dense_group(
         self, output, activations, activation_scales, zero_points, minimums, group
     ):
+        outputs = self.shape.outputs
+        decoded_width = self.codes.shape[-1] * (8 // self.shape.bits)
+        if type(self) is PackedProjection and (
+            output.numel() > _CPU_DENSE_DOT_TILE_ELEMENTS
+            or outputs * decoded_width > _CPU_DENSE_WEIGHT_TILE_ELEMENTS
+        ):
+            column_batch = min(
+                outputs,
+                _CPU_DENSE_WEIGHT_TILE_ELEMENTS // decoded_width,
+                _CPU_DENSE_DOT_TILE_ELEMENTS,
+            )
+            row_batch = min(
+                _CPU_DENSE_DOT_TILE_ELEMENTS // column_batch,
+                _CPU_ACTIVATION_TILE_ELEMENTS // activations.shape[1],
+            )
+            self._accumulate_integer_tiles(
+                output,
+                activations,
+                activation_scales,
+                zero_points,
+                minimums,
+                group,
+                column_batch,
+                max(1, row_batch),
+            )
+            return
         weights = self._integer_weights(group, activations.shape[1])
         dot = (
             activations @ weights.to(torch.int32).T
@@ -1040,16 +1072,43 @@ class PackedProjection(nn.Module):
             _SPARSE_INT8_ROW_TILE,
             _SPARSE_TILE_ELEMENTS // max(width, column_batch),
         )
+        self._accumulate_integer_tiles(
+            output,
+            activations,
+            activation_scales,
+            zero_points,
+            minimums,
+            group,
+            column_batch,
+            row_batch,
+        )
+
+    def _accumulate_integer_tiles(
+        self,
+        output,
+        activations,
+        activation_scales,
+        zero_points,
+        minimums,
+        group,
+        column_batch,
+        row_batch,
+    ):
+        width = activations.shape[1]
         for column in range(0, self.shape.outputs, column_batch):
             columns = slice(column, column + column_batch)
-            weights = sparse_tile_weights(
-                self._integer_weights(group, width, columns)
+            weights = self._integer_weights(group, width, columns)
+            weights = (
+                weights.to(torch.int32)
+                if activations.dtype == torch.int32
+                else _widen_integer_tile_weights(weights)
             ).contiguous()
             sums = (
                 weights.sum(dim=-1, dtype=torch.int64)
                 if zero_points is not None
                 else None
             )
+            weight_scales = self.scales[columns, group]
             for row in range(0, activations.shape[0], row_batch):
                 batch = slice(row, row + row_batch)
                 dot = integer_mm(activations[batch], weights)
@@ -1059,7 +1118,7 @@ class PackedProjection(nn.Module):
                     _rescale_products(
                         dot,
                         activation_scales[batch],
-                        self.scales[columns, group],
+                        weight_scales,
                         zeros,
                         sums,
                         offsets,

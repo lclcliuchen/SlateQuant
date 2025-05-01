@@ -133,6 +133,80 @@ def test_unsupported_int8_backend_falls_back_without_changing_products(monkeypat
     [
         (4, "symmetric", 4, None),
         (4, "affine", 8, None),
+        (4, "min-offset", 4, "bfloat16"),
+        (8, "min-offset", 8, "float16"),
+    ],
+)
+def test_dense_integer_tiles_bound_decoding_and_dots_at_odd_group_tails(
+    monkeypatch, bits, mode, activation_bits, precision
+):
+    rng = torch.Generator().manual_seed(89223)
+    values = torch.randn(13, 262, generator=rng)[:, ::2]
+    values[0, :65] = -93
+    values[0, 1] = -255
+    values[:, 3] = 70000
+    layer = PackedProjection.from_weight(
+        torch.randn(67, 131, generator=rng),
+        bits=bits,
+        group_size=65,
+        bias=torch.randn(67, generator=rng),
+        activation_mode=mode,
+        activation_bits=activation_bits,
+        activation_dtype=precision,
+        residual_columns=(3, 129),
+    )
+    prepared = layer.prepare_activations(values)
+    expected = layer(values)
+    decoded_width = layer.codes.shape[-1] * (8 // bits)
+    weight_limit = 33 * decoded_width - 1
+    dot_limit = 160
+    decoded = []
+    dotted = []
+    weights = PackedProjection._integer_weights
+    dot = projection.integer_mm
+
+    def check_decode(self, group, width, columns=slice(None)):
+        count = self.codes[columns, group].shape[0]
+        assert count * decoded_width <= weight_limit
+        decoded.append((group, count))
+        return weights(self, group, width, columns)
+
+    def check_dot(activations, weights):
+        rows = activations.shape[0]
+        columns = weights.shape[0]
+        assert rows * columns <= dot_limit
+        result = dot(activations, weights)
+        assert torch.equal(result.long(), activations.long() @ weights.long().T)
+        dotted.append((activations.shape[1], rows, columns))
+        return result
+
+    monkeypatch.setattr(projection, "_CPU_DENSE_WEIGHT_TILE_ELEMENTS", weight_limit)
+    monkeypatch.setattr(projection, "_CPU_DENSE_DOT_TILE_ELEMENTS", dot_limit)
+    monkeypatch.setattr(PackedProjection, "_integer_weights", check_decode)
+    monkeypatch.setattr(projection, "integer_mm", check_dot)
+    for argument in (values, prepared):
+        actual = layer(argument)
+        assert torch.equal(actual.view(torch.int32), expected.view(torch.int32))
+    assert (
+        decoded == [(group, count) for group in range(3) for count in (32, 32, 3)] * 2
+    )
+    assert (
+        dotted
+        == [
+            (width, rows, columns)
+            for width in (65, 65, 1)
+            for columns in (32, 32, 3)
+            for rows in (5, 5, 3)
+        ]
+        * 2
+    )
+
+
+@pytest.mark.parametrize(
+    ("bits", "mode", "activation_bits", "precision"),
+    [
+        (4, "symmetric", 4, None),
+        (4, "affine", 8, None),
         (8, "min-offset", 8, "float16"),
         (8, "min-offset", 8, "bfloat16"),
     ],
