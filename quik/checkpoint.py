@@ -15,6 +15,7 @@ import numpy as np
 import torch
 from torch import nn
 
+from ._model_copy import _copy_model
 from ._shards import _DEFAULT_SHARD_BYTES, _open_shards, _write_shards
 from .archive import (
     _ACTIVATION_BITS_SCHEMA,
@@ -23,7 +24,6 @@ from .archive import (
     _unique_object,
     atomic_output,
 )
-from .budget import _copy_model
 from .generation import _configuration
 from .model import (
     _LINEAR_KIND,

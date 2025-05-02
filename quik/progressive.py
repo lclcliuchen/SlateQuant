@@ -8,7 +8,8 @@ from hashlib import sha256
 import torch
 from torch import nn
 
-from .budget import _bounded_batches, _copy_model
+from ._model_copy import _copy_model
+from .budget import _bounded_batches
 from .causal import _registered_payload
 from .model import _projection_input, _resolve_targets, plan_projection_bindings
 from .model_calibration import (
