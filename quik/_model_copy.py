@@ -35,6 +35,8 @@ def _copy_model(model, *, operation="Precision budget"):
         clone = deepcopy(model)
     except Exception as error:
         raise ValueError(f"{operation} could not isolate the CPU model") from error
+    if not isinstance(clone, nn.Module):
+        raise ValueError(f"{operation} could not isolate a registered module")
     original, copied = _registered_tensors(model), _registered_tensors(clone)
     if clone is model or original.keys() & copied.keys():
         raise ValueError(f"{operation} model copies must isolate registered tensors")

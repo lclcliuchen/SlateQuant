@@ -49,3 +49,20 @@ def test_empty_and_tied_tensors_do_not_trigger_cross_copy_alias_errors():
     assert clone.alias is clone[0].weight
     assert clone[0].weight.data_ptr() != model[0].weight.data_ptr()
     assert clone.tail.data_ptr() != model.tail.data_ptr()
+
+
+@pytest.mark.parametrize("failure", ["returned", "shared", "failed"])
+def test_invalid_model_clone_never_changes_source_mode(failure):
+    class InvalidModel(nn.Sequential):
+        def __deepcopy__(self, memo):
+            if failure == "returned":
+                return object()
+            if failure == "failed":
+                raise RuntimeError("copy failed")
+            return self
+
+    model = InvalidModel(nn.Linear(8, 4))
+    model[0].eval()
+    with pytest.raises(ValueError, match="isolate"):
+        _copy_model(model)
+    assert model.training and not model[0].training
