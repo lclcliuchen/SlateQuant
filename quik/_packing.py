@@ -40,9 +40,18 @@ def signed_codes(codes, bits):
 def pack_codes(signed, bits):
     if bits == 8:
         return signed.contiguous().view(torch.uint8)
-    if signed.shape[-1] % 2:
-        signed = F.pad(signed, (0, 1))
-    return ((signed[..., ::2] & 15) | ((signed[..., 1::2] & 15) << 4)).to(torch.uint8)
+    if signed.dtype == torch.int8:
+        unsigned = signed.view(torch.uint8)
+    elif signed.dtype == torch.uint8:
+        unsigned = signed
+    else:
+        unsigned = (signed & 255).to(torch.uint8)
+    if unsigned.shape[-1] % 2:
+        unsigned = F.pad(unsigned, (0, 1))
+    packed = unsigned[..., ::2] & 15
+    # Shifting a byte left by four already drops its upper four bits.
+    packed.bitwise_or_(unsigned[..., 1::2] << 4)
+    return packed
 
 
 def activation_gram(rows):

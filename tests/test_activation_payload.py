@@ -20,6 +20,28 @@ def test_signed_nibbles_round_trip_every_strided_byte_value():
 
 
 @pytest.mark.parametrize(
+    "dtype", [torch.int8, torch.uint8, torch.int16, torch.int64, torch.bool]
+)
+def test_nibble_packing_keeps_low_bits_and_zero_pads_strided_rows(dtype):
+    storage = torch.arange(-198, 198, dtype=torch.int16).reshape(12, 33).to(dtype)
+    values = storage[:, ::2]
+    original = storage.clone()
+    packed = pack_codes(values, 4)
+    expected = []
+    for row in values.tolist():
+        nibbles = [int(value) % 16 for value in row] + [0]
+        expected.append(
+            [
+                low + 16 * high
+                for low, high in zip(nibbles[::2], nibbles[1::2], strict=True)
+            ]
+        )
+    assert packed.dtype == torch.uint8
+    assert packed.tolist() == expected
+    assert torch.equal(storage, original)
+
+
+@pytest.mark.parametrize(
     ("mode", "values", "expected_bytes", "metadata_bytes"),
     [
         ("symmetric", [-7, -3, 0, 5, 7], [0xD9, 0x50, 0x07], 4),
