@@ -11,6 +11,25 @@ def _registered_tensors(model):
     return {id(tensor): tensor for tensor in chain(model.parameters(), model.buffers())}
 
 
+def _shares_storage(original, copied):
+    # Separate NumPy slices can expose overlapping storage with different
+    # starting addresses. Track both sets of half-open byte ranges in order.
+    spans = []
+    for owner, tensors in enumerate((original, copied)):
+        for tensor in tensors.values():
+            if tensor.layout != torch.strided or not tensor.numel():
+                continue
+            storage = tensor.untyped_storage()
+            start = storage.data_ptr()
+            spans.append((start, start + storage.nbytes(), owner))
+    ends = [0, 0]
+    for start, stop, owner in sorted(spans):
+        if start < ends[1 - owner]:
+            return True
+        ends[owner] = max(ends[owner], stop)
+    return False
+
+
 def _copy_model(model, *, operation="Precision budget"):
     try:
         clone = deepcopy(model)
@@ -26,13 +45,6 @@ def _copy_model(model, *, operation="Precision budget"):
     if any(nn.parameter.is_lazy(tensor) for tensor in copied.values()):
         raise ValueError(f"{operation} model copies need materialized tensors")
 
-    def storage_addresses(tensors):
-        return {
-            tensor.untyped_storage().data_ptr()
-            for tensor in tensors.values()
-            if tensor.layout == torch.strided and tensor.numel()
-        }
-
-    if storage_addresses(original) & storage_addresses(copied):
+    if _shares_storage(original, copied):
         raise ValueError(f"{operation} model copies must isolate tensor storage")
     return clone.eval()
