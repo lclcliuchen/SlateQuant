@@ -173,8 +173,8 @@ def _row_quantize(values, limit, clip=1.0):
     threshold = peak if clip == 1.0 else peak * clip
     # Keep zero rows canonical and avoid a zero scale for subnormal inputs.
     minimum = torch.finfo(torch.float32).tiny
-    scales = torch.where(peak == 0, 1.0, (threshold / limit).clamp_min(minimum))
-    codes = torch.round(values / scales).clamp(-limit, limit).to(torch.int8)
+    scales = torch.where(peak == 0, 1.0, (threshold / limit).clamp_min_(minimum))
+    codes = (values / scales).round_().clamp_(-limit, limit).to(torch.int8)
     return codes, scales
 
 
@@ -185,23 +185,25 @@ def _quantize_activations(values, mode, bits=8):
         return codes, scales, None
 
     limit = 2 * shift - 1
-    lower = values.amin(dim=-1, keepdim=True).clamp_max(0).double()
-    upper = values.amax(dim=-1, keepdim=True).clamp_min(0).double()
+    lower = values.amin(dim=-1, keepdim=True).clamp_max_(0).double()
+    upper = values.amax(dim=-1, keepdim=True).clamp_min_(0).double()
     # Widen before subtracting opposite-sign endpoints of the float32 range.
     width = upper - lower
     minimum_scale = torch.finfo(torch.float32).tiny
     scales = torch.where(
-        width == 0, 1.0, (width / limit).clamp_min(minimum_scale)
+        width == 0, 1.0, (width / limit).clamp_min_(minimum_scale)
     ).float()
     step = scales.double()
     unsigned_zero = torch.where(
-        width == 0, float(shift), (-lower / step).round().clamp(0, limit)
+        width == 0, float(shift), (-lower / step).round_().clamp_(0, limit)
     )
-    codes = ((values.double() / step).round() + unsigned_zero).clamp(0, limit)
+    codes = values.to(torch.float64, copy=True)
+    codes.div_(step).round_()
+    codes.add_(unsigned_zero).clamp_(0, limit).sub_(shift)
     return (
-        (codes - shift).to(torch.int8),
+        codes.to(torch.int8),
         scales,
-        (unsigned_zero - shift).to(torch.int32),
+        unsigned_zero.sub_(shift).to(torch.int32),
     )
 
 

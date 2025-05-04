@@ -82,16 +82,24 @@ def test_affine_matches_independent_centered_integer_products(bits, sparsity):
     assert layer(torch.empty(0, 11)).shape == (0, 3)
 
 
-def test_affine_rounds_half_even_before_the_odd_zero_point_shift():
-    values = torch.tensor([[-127.0, -1.5, -0.5, 0.5, 1.5, 128.0], [0.0] * 6])
-    codes, scales, zeros = _quantize_activations(values, "affine")
+@pytest.mark.parametrize("bits", [4, 8])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_affine_rounds_half_even_before_the_odd_zero_point_shift(bits, dtype):
+    shift = 1 << (bits - 1)
+    storage = torch.full((2, 12), 17.0, dtype=dtype)
+    values = storage[:, ::2]
+    values[0] = torch.tensor([1.0 - shift, -1.5, -0.5, 0.5, 1.5, float(shift)])
+    values[1].zero_()
+    original = storage.clone()
+    codes, scales, zeros = _quantize_activations(values, "affine", bits)
 
     assert zeros.tolist() == [[-1], [0]]
     assert scales.tolist() == [[1.0], [1.0]]
     assert (codes.to(torch.int32) - zeros).tolist() == [
-        [-127, -2, 0, 0, 2, 128],
+        [1 - shift, -2, 0, 0, 2, shift],
         [0] * 6,
     ]
+    assert torch.equal(storage, original)
 
 
 def test_affine_widens_correction_beyond_int32():
