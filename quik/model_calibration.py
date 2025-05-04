@@ -12,6 +12,7 @@ import torch
 from torch import nn
 
 from ._gptq import _DEFAULT_BLOCK_SIZE, _DEFAULT_DAMPING, _weight_method_options
+from ._model_copy import _copy_model
 from .calibration import calibrate_projection
 from .evaluation import _LogitMetrics, _tolerance
 from .model import (
@@ -607,12 +608,7 @@ def evaluate_calibrated_model(
         raise TypeError("Evaluation forward and output adapters must be callable")
 
     with _evaluation_mode(model):
-        try:
-            packed = deepcopy(model)
-        except Exception as error:
-            raise ValueError(
-                "Could not copy the dense model for packed evaluation"
-            ) from error
+        packed = _copy_model(model, operation="Packed evaluation")
         plan_projection_bindings(packed, projections).apply()
         return _compare_model_outputs(
             model,

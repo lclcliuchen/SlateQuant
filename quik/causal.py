@@ -2,7 +2,6 @@
 
 from collections.abc import Iterable, Mapping
 from contextlib import ExitStack
-from copy import deepcopy
 from dataclasses import dataclass
 from itertools import chain, islice, zip_longest
 from math import exp, isfinite
@@ -11,6 +10,7 @@ import torch
 from numpy import bool_
 from torch.nn import functional as F
 
+from ._model_copy import _copy_model
 from .evaluation import _payload_bytes, _storage_report
 from .model import plan_projection_bindings
 from .model_calibration import (
@@ -228,12 +228,7 @@ def _registered_payload(model):
 
 
 def _bound_copy(model, projections):
-    try:
-        packed = deepcopy(model)
-    except Exception as error:
-        raise ValueError(
-            "Could not copy the dense model for packed causal evaluation"
-        ) from error
+    packed = _copy_model(model, operation="Packed causal evaluation")
     plan = plan_projection_bindings(packed, projections)
     plan.apply()
     storage = {}
