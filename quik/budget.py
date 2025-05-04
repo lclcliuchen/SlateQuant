@@ -1,6 +1,6 @@
 """Deterministic CPU precision selection under a checked model tensor budget."""
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field, replace
 from heapq import heappop, heappush
 from itertools import chain, islice
@@ -23,7 +23,6 @@ from .model_calibration import (
     _run_batch,
     _sample_capacity,
     calibrate_model,
-    evaluate_calibrated_model,
 )
 from .projection import PackedProjection, ProjectionShape, _integer
 
@@ -379,13 +378,30 @@ def _fit_rounds(groups):
         }
 
 
-def _fit_candidates(model, groups, fit, max_rows, seed, forward):
+@dataclass(frozen=True)
+class _BudgetModels:
+    """Create one private execution graph for each pass over the inputs."""
+
+    reference: nn.Module
+    clone: Callable[[nn.Module], nn.Module]
+
+    def dense(self):
+        return self.clone(self.reference)
+
+    def bound(self, projections):
+        model = self.dense()
+        if projections:
+            plan_projection_bindings(model, projections).apply()
+        return model
+
+
+def _fit_candidates(models, groups, fit, max_rows, seed, forward):
     packed = {name: {} for name in groups}
     fits = {name: {} for name in groups}
     for selected in _fit_rounds(groups):
         data = (_copy_evaluation_batch(value, i) for i, value in enumerate(fit, 1))
         result = calibrate_model(
-            _copy_model(model),
+            models.dense(),
             {name: option for name, (_, option) in selected.items()},
             data,
             max_rows=max_rows,
@@ -399,15 +415,14 @@ def _fit_candidates(model, groups, fit, max_rows, seed, forward):
     return packed, fits
 
 
-def _measure(model, projections, data, workload, forward, output):
-    reference = _copy_model(model)
+def _measure(models, projections, data, workload, forward, output):
+    reference = models.dense()
     if projections:
-        return evaluate_calibrated_model(
+        return _compare_model_outputs(
             reference,
-            projections,
+            models.bound(projections),
             data,
             workload=workload,
-            max_batches=len(data),
             forward=forward,
             output=output,
         )
@@ -444,15 +459,8 @@ def _measure(model, projections, data, workload, forward, output):
     }
 
 
-def _bind_copy(model, projections):
-    bound = _copy_model(model)
-    if projections:
-        plan_projection_bindings(bound, projections).apply()
-    return bound
-
-
 def _ranking_candidates(
-    model, targets, groups, estimates, packed, fits, rank, workload, forward, output
+    models, targets, groups, estimates, packed, fits, rank, workload, forward, output
 ):
     reports = {}
     for binding, layer in targets:
@@ -471,7 +479,7 @@ def _ranking_candidates(
                         f"Packed tensor byte accounting differs for {name!r}/{label!r}"
                     )
                 metrics = _measure(
-                    model, {name: projection}, rank, workload, forward, output
+                    models, {name: projection}, rank, workload, forward, output
                 )
                 loss = metrics["error"]["mean_squared_error"]
             candidates.append(
@@ -561,8 +569,8 @@ def plan_precision_budget(
 
     groups = _option_mapping(layer_options)
     original = _original_payload(model)
-    reference = _copy_model(model)
-    targets, layout = _precision_layout(reference, groups, original, max_rows)
+    models = _BudgetModels(_copy_model(model), _copy_model)
+    targets, layout = _precision_layout(models.reference, groups, original, max_rows)
     fixed, minimum = layout.fixed_model_bytes, layout.minimum_model_bytes
     if minimum > budget:
         return PrecisionBudgetResult(
@@ -581,9 +589,9 @@ def plan_precision_budget(
 
     fit = _bounded_batches(fit_batches, max_batches, "fit")
     rank = _bounded_batches(ranking_batches, max_batches, "ranking")
-    packed, fits = _fit_candidates(reference, groups, fit, max_rows, seed, forward)
+    packed, fits = _fit_candidates(models, groups, fit, max_rows, seed, forward)
     reports = _ranking_candidates(
-        reference,
+        models,
         targets,
         groups,
         layout.layer_bytes,
@@ -634,7 +642,7 @@ def plan_precision_budget(
         candidate = None
         checkpoint_bytes = None
         if require_checkpoint:
-            candidate = _bind_copy(reference, projections)
+            candidate = models.bound(projections)
             checkpoint_bytes = _model_checkpoint_bytes(candidate)
             if (
                 max_checkpoint_bytes is not None
@@ -644,9 +652,9 @@ def plan_precision_budget(
                 continue
         if candidate is not None or logit_metrics:
             if candidate is None:
-                candidate = _bind_copy(reference, projections)
+                candidate = models.bound(projections)
             ranking = _compare_model_outputs(
-                _copy_model(reference),
+                models.dense(),
                 candidate,
                 rank,
                 workload=f"{workload} ranking",
@@ -656,7 +664,7 @@ def plan_precision_budget(
             )
         else:
             ranking = _measure(
-                reference, projections, rank, f"{workload} ranking", forward, output
+                models, projections, rank, f"{workload} ranking", forward, output
             )
         # Keep only the measured price and metrics when rebinding the winner.
         del candidate
@@ -688,7 +696,7 @@ def plan_precision_budget(
             status, False, budget, minimum, fixed, original, **selection_report
         )
     state, allocation, projections, ranking, checkpoint_bytes = selected
-    bound = _bind_copy(reference, projections)
+    bound = models.bound(projections)
     actual = _registered_payload(bound)
     if (
         actual["uninitialized_tensors"]
@@ -712,8 +720,8 @@ def plan_precision_budget(
         data = _bounded_batches(held_out_batches, max_batches, "held-out")
         if logit_metrics:
             held_out = _compare_model_outputs(
-                _copy_model(reference),
-                _bind_copy(reference, projections),
+                models.dense(),
+                models.bound(projections),
                 data,
                 workload=f"{workload} held-out",
                 forward=forward,
@@ -722,7 +730,7 @@ def plan_precision_budget(
             )
         else:
             held_out = _measure(
-                reference, projections, data, f"{workload} held-out", forward, output
+                models, projections, data, f"{workload} held-out", forward, output
             )
         # A zero limit requires an exact match even if a squared error rounds to zero.
         gate_metric = (
