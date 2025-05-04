@@ -654,3 +654,50 @@ def test_profiled_budget_rejects_corruption_before_output(
         )
     assert "input profile" in capsys.readouterr().err
     assert not output.exists()
+
+
+@pytest.mark.parametrize(
+    ("metric", "search"), [("mse", "pareto"), ("logit_kl", "joint")]
+)
+def test_imported_planner_shares_only_weights_and_matches_fully_isolated_passes(
+    decoder, search_inputs, tmp_path, monkeypatch, metric, search
+):
+    import quik.stock_budget as stock
+    from quik._model_copy import _copy_model
+
+    search_inputs.update(ranking_metric=metric, search=search, require_checkpoint=True)
+    with monkeypatch.context() as baseline:
+        baseline.setattr(stock, "_stock_prefix", _copy_model)
+        isolated = stock.plan_stock_budget(decoder, **search_inputs)
+    baseline_file = tmp_path / "isolated"
+    save_model_checkpoint(baseline_file, isolated.plan.model)
+    counts = []
+    clone = stock._stock_prefix
+
+    def checked(model):
+        candidate = clone(model)
+        assert not (
+            {id(m) for m in model.modules()} & {id(m) for m in candidate.modules()}
+        )
+        for get in ("named_parameters", "named_buffers"):
+            original = dict(getattr(model, get)())
+            current = dict(getattr(candidate, get)())
+            assert current.keys() == original.keys()
+            assert all(value is original[name] for name, value in current.items())
+        counts.append(1)
+        return candidate
+
+    monkeypatch.setattr(stock, "_stock_prefix", checked)
+    result = stock.plan_stock_budget(decoder, **search_inputs)
+    assert len(counts) >= 10
+    assert result.report() == isolated.report()
+    target = tmp_path / "owned"
+    save_model_checkpoint(target, result.plan.model)
+    assert target.read_bytes() == baseline_file.read_bytes()
+    model = result.plan.model
+    assert model.get_input_embeddings().weight is model.get_output_embeddings().weight
+    assert model.get_submodule(_TARGET) is not result.plan.projections[_TARGET]
+    with torch.no_grad():
+        model.get_input_embeddings().weight.zero_()
+    assert isolated.plan.model.get_input_embeddings().weight.count_nonzero() > 0
+    assert load_stock_model(decoder).get_input_embeddings().weight.count_nonzero() > 0

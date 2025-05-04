@@ -13,8 +13,8 @@ import torch
 from .budget import (
     PrecisionBudgetResult,
     _option_mapping,
+    _plan_precision_budget,
     estimate_precision_budget,
-    plan_precision_budget,
 )
 from .causal import _window_sizes, iter_causal_windows
 from .checkpoint import _DEFAULT_TENSOR_LIMIT
@@ -22,7 +22,7 @@ from .generation import _configuration
 from .model_calibration import LayerCalibrationOptions, _positive_integer
 from .profile_selection import _profile_choices
 from .stock_blocks import StockBlockPlan
-from .stock_calibration import _DEFAULT_SAMPLE_BYTES, _backbone, _inputs
+from .stock_calibration import _DEFAULT_SAMPLE_BYTES, _backbone, _inputs, _stock_prefix
 from .stock_evaluation import (
     _DEFAULT_DOCUMENT_TOKENS,
     _DEFAULT_LINE_BYTES,
@@ -222,7 +222,9 @@ def plan_stock_budget(
     Saved input profiles can supply a common feature order across every
     automatic residual width. Fixed column lists and dense choices are kept.
     The sample limit counts fit reservoirs and retained token and mask tensors.
-    Model copies, fitted options and transient solver allocations are separate.
+    Each pass has independent module registries and shares the importer's
+    read-only parameters and buffers. Weights, fitted options and transient
+    solver allocations have separate costs.
     """
     context_size, stride = _window_sizes(context_size, stride)
     max_windows = _positive_integer(max_windows, "Window limit")
@@ -273,11 +275,14 @@ def plan_stock_budget(
                     documents, context_size, stride, max_windows, counts[role]
                 )
 
-        result = plan_precision_budget(
+        # Both model and forward adapter are owned here. User-supplied models
+        # and callbacks in the public planner always receive isolated tensors.
+        result = _plan_precision_budget(
             model,
             choices,
             read("fit"),
             read("ranking"),
+            clone=_stock_prefix,
             max_model_bytes=max_model_bytes,
             workload=workload,
             held_out_batches=read("held_out")

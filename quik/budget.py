@@ -491,7 +491,6 @@ def _ranking_candidates(
     return reports
 
 
-@torch.no_grad()
 def plan_precision_budget(
     model,
     layer_options,
@@ -526,6 +525,54 @@ def plan_precision_budget(
     serialized size even when there is no file byte cap.
     A separately supplied held-out stream can measure or gate the chosen model.
     """
+    return _plan_precision_budget(
+        model,
+        layer_options,
+        fit_batches,
+        ranking_batches,
+        clone=_copy_model,
+        max_model_bytes=max_model_bytes,
+        workload=workload,
+        held_out_batches=held_out_batches,
+        max_held_out_mse=max_held_out_mse,
+        max_rows=max_rows,
+        max_batches=max_batches,
+        frontier_limit=frontier_limit,
+        max_trials=max_trials,
+        seed=seed,
+        forward=forward,
+        output=output,
+        search=search,
+        ranking_metric=ranking_metric,
+        max_checkpoint_bytes=max_checkpoint_bytes,
+        require_checkpoint=require_checkpoint,
+    )
+
+
+@torch.no_grad()
+def _plan_precision_budget(
+    model,
+    layer_options,
+    fit_batches,
+    ranking_batches,
+    *,
+    clone,
+    max_model_bytes,
+    workload,
+    held_out_batches=None,
+    max_held_out_mse=None,
+    max_rows=128,
+    max_batches=16,
+    frontier_limit=512,
+    max_trials=8,
+    seed=0,
+    forward=None,
+    output=None,
+    search="pareto",
+    ranking_metric="mse",
+    max_checkpoint_bytes=None,
+    require_checkpoint=False,
+):
     if not isinstance(model, nn.Module):
         raise TypeError("Expected a torch.nn.Module")
     if not isinstance(workload, str) or not workload.strip():
@@ -569,7 +616,7 @@ def plan_precision_budget(
 
     groups = _option_mapping(layer_options)
     original = _original_payload(model)
-    models = _BudgetModels(_copy_model(model), _copy_model)
+    models = _BudgetModels(clone(model), clone)
     targets, layout = _precision_layout(models.reference, groups, original, max_rows)
     fixed, minimum = layout.fixed_model_bytes, layout.minimum_model_bytes
     if minimum > budget:
