@@ -73,8 +73,8 @@ class StockBlockPlan:
             if len(set(self.blocks)) != len(self.blocks):
                 raise ValueError("Decoder block indices must be distinct")
 
-    def groups(self, config):
-        """Return one name-to-options mapping per selected block."""
+    def indices(self, config):
+        """Validate a block selection and return immutable indices in execution order."""
         family = getattr(config, "model_type", None)
         if family not in _LAYOUTS:
             raise ValueError(f"Unsupported decoder architecture {family!r}")
@@ -84,7 +84,12 @@ class StockBlockPlan:
             raise ValueError(
                 f"Decoder block {selected[-1]} exceeds the last index {count - 1}"
             )
-        prefix, paths = _LAYOUTS[family]
+        return tuple(selected)
+
+    def groups(self, config):
+        """Return one name-to-options mapping per selected block."""
+        selected = self.indices(config)
+        prefix, paths = _LAYOUTS[config.model_type]
         output = (
             replace(self.options, bits=8, activation_bits=8)
             if self.int8_down
