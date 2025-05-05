@@ -79,6 +79,7 @@ from .stock_calibration import pack_stock_checkpoint
 from .stock_evaluation import iter_stock_token_documents, score_stock_checkpoint
 from .stock_import import load_stock_model
 from .stock_profiles import profile_stock_inputs
+from .stock_smoothing import StockSmoothingGroup, stock_smoothing_groups
 
 __version__ = "2.0.0"
 __all__ = [
@@ -110,6 +111,7 @@ __all__ = [
     "StockBlockPlan",
     "StockBudgetResult",
     "StockPrecisionPlan",
+    "StockSmoothingGroup",
     "benchmark_cached_continuation",
     "benchmark_projection",
     "bind_input_profiles",
@@ -153,4 +155,5 @@ __all__ = [
     "score_stock_checkpoint",
     "shard_model_checkpoint",
     "smoothing_factors",
+    "stock_smoothing_groups",
 ]
