@@ -3,8 +3,15 @@
 from types import SimpleNamespace
 
 import pytest
+import torch
 
-from quik import StockBlockPlan, stock_smoothing_groups
+from quik import (
+    StockBlockPlan,
+    inspect_stock_smoothing,
+    load_stock_model,
+    profile_stock_inputs,
+    stock_smoothing_groups,
+)
 
 
 def config(family, **kwargs):
@@ -94,3 +101,45 @@ def test_norm_consumer_layout_matches_backbone_and_excludes_outputs(
 def test_no_scale_group_for_unsupported_normalization(unsupported):
     with pytest.raises(ValueError):
         stock_smoothing_groups(unsupported)
+
+
+def test_inspected_profile_budget_is_exact_for_planned_readers(decoder, tmp_path):
+    inputs = tmp_path / "tokens.jsonl"
+    inputs.write_bytes(b"[1, 2, 3]\n")
+    plan = inspect_stock_smoothing(decoder, blocks=[0])
+    assert plan.model_type == "llama" and plan.probe_tokens == 2
+    assert len(plan.layers) == 5
+    assert plan.profile_bytes == 5 * 16 * 12
+    profiles = profile_stock_inputs(
+        decoder,
+        inputs,
+        context_size=3,
+        layers=plan.layers,
+        max_profile_bytes=plan.profile_bytes,
+    )
+    assert sum(p.payload_bytes for p in profiles.values()) == plan.profile_bytes
+    for group in plan.groups:
+        assert (
+            len({p.rows for name, p in profiles.items() if name in group.projections})
+            == 1
+        )
+        for name in group.projections:
+            assert torch.equal(
+                profiles[name].peaks, profiles[group.projections[0]].peaks
+            )
+
+
+def test_plan_rejects_invalid_normalization_and_aliases_before_forward(decoder):
+    from quik.stock_smoothing import _checked_plan
+
+    model = load_stock_model(decoder)
+    block = model.model.layers[0]
+    block.input_layernorm.weight.detach()[1] = torch.inf
+    with pytest.raises(ValueError, match="finite normalization"):
+        _checked_plan(model, None)
+    block.alias = block.self_attn.k_proj
+    with pytest.raises(ValueError, match="independently registered"):
+        _checked_plan(model, None)
+    assert all(
+        not m._forward_hooks and not m._forward_pre_hooks for m in model.modules()
+    )

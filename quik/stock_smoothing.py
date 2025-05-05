@@ -5,10 +5,14 @@ from dataclasses import dataclass
 
 import torch
 
+from .checkpoint import _DEFAULT_TENSOR_LIMIT
 from .generation import _configuration
-from .model import _projection_input
+from .model import _projection_input, _resolve_targets
+from .profiles import _FEATURE_BYTES
 from .stock_blocks import _LAYOUTS, StockBlockPlan
 from .stock_calibration import _backbone
+from .stock_import import load_stock_model
+from .transformers_cli import _TEMPLATE_LIMIT
 
 
 @dataclass(frozen=True)
@@ -125,3 +129,69 @@ def _verify_fanouts(model, groups):
                 f"Unexpected consumers of normalization {group.normalization!r}"
             )
     return tokens.numel()
+
+
+@dataclass(frozen=True)
+class StockSmoothingPlan:
+    """A checked trace and the exact input statistics needed for folding."""
+
+    model_type: str
+    groups: tuple[StockSmoothingGroup, ...]
+    probe_tokens: int
+    profile_bytes: int
+
+    @property
+    def layers(self):
+        return tuple(name for group in self.groups for name in group.projections)
+
+
+def _norm_parameters(norm, width, name):
+    weight = getattr(norm, "weight", None)
+    bias = getattr(norm, "bias", None)
+    values = (weight,) if bias is None else (weight, bias)
+    for tensor in values:
+        if (
+            not isinstance(tensor, torch.nn.Parameter)
+            or tensor.shape != (width,)
+            or tensor.dtype != torch.float32
+            or tensor.device.type != "cpu"
+            or not torch.isfinite(tensor).all()
+        ):
+            raise ValueError(f"Expected finite normalization parameters for {name!r}")
+    return values
+
+
+def _checked_plan(model, blocks):
+    groups = stock_smoothing_groups(model.config, blocks=blocks)
+    names = [name for group in groups for name in group.projections]
+    paths, targets = _resolve_targets(model, names)
+    found = {spec.name: (spec, layer) for spec, layer in targets}
+    if any(len(spec.paths) != 1 for spec, _ in targets):
+        raise ValueError("Smoothing requires independently registered projections")
+    for group in groups:
+        inputs = {found[name][0].inputs for name in group.projections}
+        if len(inputs) != 1:
+            raise ValueError(
+                f"Inconsistent projection widths for {group.normalization!r}"
+            )
+        norm = paths.get(group.normalization)
+        _norm_parameters(norm, inputs.pop(), group.normalization)
+    tokens = _verify_fanouts(model, groups)
+    size = sum(spec.inputs * _FEATURE_BYTES for spec, _ in targets)
+    return StockSmoothingPlan(model.config.model_type, groups, tokens, size), found
+
+
+@torch.no_grad()
+def inspect_stock_smoothing(
+    source,
+    *,
+    blocks=None,
+    max_template_bytes=_TEMPLATE_LIMIT,
+    max_tensor_bytes=_DEFAULT_TENSOR_LIMIT,
+):
+    """Check normalized input routing before reading any calibration documents."""
+    model = load_stock_model(
+        source, max_template_bytes=max_template_bytes, max_tensor_bytes=max_tensor_bytes
+    )
+    plan, _ = _checked_plan(model, blocks)
+    return plan
