@@ -1,8 +1,14 @@
 """Fold a common input scale into a decoder normalization and its consumers."""
 
+from contextlib import ExitStack
 from dataclasses import dataclass
 
+import torch
+
+from .generation import _configuration
+from .model import _projection_input
 from .stock_blocks import _LAYOUTS, StockBlockPlan
+from .stock_calibration import _backbone
 
 
 @dataclass(frozen=True)
@@ -65,3 +71,57 @@ def stock_smoothing_groups(config, *, blocks=None):
                 )
             )
     return tuple(groups)
+
+
+@torch.no_grad()
+def _verify_fanouts(model, groups):
+    """Check actual CPU module wiring with one short decoder pass."""
+    geometry = _configuration(model.config, 4)
+    tokens = torch.arange(min(2, geometry.context, geometry.vocabulary), device="cpu")[
+        None
+    ]
+    selected = tuple(sorted({group.block for group in groups}))
+    projections = StockBlockPlan(blocks=selected).groups(model.config)
+    produced, consumed = {}, {}
+
+    def record_norm(name):
+        def remember(module, args, output):
+            if name in produced or not torch.is_tensor(output):
+                raise ValueError(f"Expected one tensor from normalization {name!r}")
+            produced[name] = output
+
+        return remember
+
+    def record_projection(name):
+        def remember(module, args, kwargs):
+            if name in consumed:
+                raise ValueError(f"Repeated projection in smoothing probe: {name!r}")
+            consumed[name] = _projection_input(args, kwargs)
+
+        return remember
+
+    with ExitStack() as hooks:
+        for group in groups:
+            name = group.normalization
+            hook = model.get_submodule(name).register_forward_hook(record_norm(name))
+            hooks.callback(hook.remove)
+        for block in projections:
+            for name in block:
+                hook = model.get_submodule(name).register_forward_pre_hook(
+                    record_projection(name), with_kwargs=True
+                )
+                hooks.callback(hook.remove)
+        _backbone(model, tokens)
+
+    for group in groups:
+        values = produced.get(group.normalization)
+        if values is None:
+            raise ValueError(
+                f"Missing output from normalization {group.normalization!r}"
+            )
+        readers = {name for name, value in consumed.items() if value is values}
+        if readers != set(group.projections):
+            raise ValueError(
+                f"Unexpected consumers of normalization {group.normalization!r}"
+            )
+    return tokens.numel()

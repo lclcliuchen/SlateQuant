@@ -816,3 +816,34 @@ def test_profiled_residuals_survive_packed_prefix_replay_on_sharded_inputs(
         output = restored(torch.tensor([[7, 6, 5]]), use_cache=False).logits
     assert output.shape == (1, 3, 37)
     assert torch.isfinite(output).all()
+
+
+@pytest.mark.parametrize("family", list(_FAMILIES))
+def test_scale_consumers_match_observed_normalization_outputs(family):
+    from quik.stock_smoothing import _verify_fanouts, stock_smoothing_groups
+
+    model = _dense(family, depth=2)
+    groups = stock_smoothing_groups(model.config, blocks=(1, 0))
+    assert _verify_fanouts(model, groups) == 2
+    assert all(
+        not m._forward_hooks and not m._forward_pre_hooks for m in model.modules()
+    )
+
+
+def test_smoothing_probe_rejects_a_projection_that_transforms_the_norm_input():
+    from quik.stock_smoothing import _verify_fanouts, stock_smoothing_groups
+
+    model = _dense("llama")
+    groups = stock_smoothing_groups(model.config)
+    target = model.get_submodule(groups[0].projections[0])
+    original = target.register_forward_pre_hook(lambda layer, args: (args[0].clone(),))
+    try:
+        with pytest.raises(ValueError, match="Unexpected consumers"):
+            _verify_fanouts(model, groups)
+        assert len(target._forward_pre_hooks) == 1
+    finally:
+        original.remove()
+    assert _verify_fanouts(model, groups) == 2
+    assert all(
+        not m._forward_hooks and not m._forward_pre_hooks for m in model.modules()
+    )
