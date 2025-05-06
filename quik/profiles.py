@@ -3,6 +3,7 @@
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from hashlib import sha256
+from struct import pack
 
 import numpy as np
 import torch
@@ -109,6 +110,19 @@ class LayerInputProfile:
         return len(self._peak_bytes) + len(self._square_bytes)
 
     @property
+    def statistics_sha256(self):
+        """Identify equal moments across projections with different parameters.
+
+        The digest covers the column count, calls, rows and raw vectors.
+        It cannot determine whether two corpora had identical tokens.
+        """
+        digest = sha256(b"QUIKAP01-moments")
+        digest.update(pack("<QQQ", self.binding.inputs, self.calls, self.rows))
+        digest.update(self._peak_bytes)
+        digest.update(self._square_bytes)
+        return digest.hexdigest()
+
+    @property
     def peaks(self):
         """Absolute maxima as a fresh FP32 tensor."""
         return torch.from_numpy(
@@ -154,9 +168,13 @@ def _weight_peaks(binding, layer):
     return peaks
 
 
-def _profile_order(binding, layer, item, metric):
+def _check_reference(binding, layer, item):
     if item.binding != binding or item.parameter_sha256 != _layer_digest(layer):
         raise ValueError(f"Input profile does not match projection {binding.name!r}")
+
+
+def _profile_order(binding, layer, item, metric):
+    _check_reference(binding, layer, item)
     scores = item.rms if metric.endswith("rms") else item.peaks.double()
     if metric.startswith("weighted-"):
         scores = scores * _weight_peaks(binding, layer)

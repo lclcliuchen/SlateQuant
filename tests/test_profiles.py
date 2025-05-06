@@ -249,3 +249,33 @@ def test_profile_selection_checks_aliases_and_tie_order():
     with pytest.raises(ValueError, match="does not match"):
         rank_profile_columns(model, profiles, 1)
     assert model.training and model.left.training
+
+
+def test_profile_moment_digest_compares_rows_across_different_readers():
+    from struct import pack
+
+    class TwoReaders(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.left = nn.Linear(5, 3)
+            self.right = nn.Linear(5, 3)
+
+        def forward(self, values):
+            return self.left(values) + self.right(values)
+
+    model = TwoReaders()
+    rows = torch.arange(10.0).reshape(2, 5)
+    profiles = profile_model_inputs(model, ["left", "right"], [rows])
+    left, right = profiles["left"], profiles["right"]
+    assert left.parameter_sha256 != right.parameter_sha256
+    assert left.statistics_sha256 == right.statistics_sha256
+    raw = (
+        b"QUIKAP01-moments"
+        + pack("<QQQ", 5, 1, 2)
+        + rows.abs().amax(0).numpy().astype("<f4").tobytes()
+        + rows.double().square().sum(0).numpy().astype("<f8").tobytes()
+    )
+    assert left.statistics_sha256 == sha256(raw).hexdigest()
+    assert replace(left, calls=2).statistics_sha256 != left.statistics_sha256
+    other = profile_model_inputs(model, ["left"], [rows + 1])["left"]
+    assert other.statistics_sha256 != left.statistics_sha256
