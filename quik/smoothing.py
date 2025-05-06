@@ -68,11 +68,21 @@ def _absolute_extrema(values):
 
 
 def _statistics(source, rows, max_factor):
-    fp32 = torch.finfo(torch.float32)
-    smallest = fp32.tiny * fp32.eps
     a_peak, a_min = _absolute_extrema(rows)
     w_peak, w_min = _absolute_extrema(source)
-    lower = torch.maximum(a_peak / fp32.max, smallest / w_min).clamp_min(1 / max_factor)
+    return _smoothing_statistics(a_peak, a_min, w_peak, w_min, max_factor)
+
+
+def _smoothing_statistics(
+    a_peak, a_min, w_peak, w_min, max_factor, *, divisor_peak=None
+):
+    """Bound scaled numerator and denominator operands to the FP32 range."""
+    fp32 = torch.finfo(torch.float32)
+    smallest = fp32.tiny * fp32.eps
+    largest = a_peak if divisor_peak is None else torch.maximum(a_peak, divisor_peak)
+    lower = torch.maximum(largest / fp32.max, smallest / w_min).clamp_min(
+        1 / max_factor
+    )
     upper = torch.minimum(fp32.max / w_peak, a_min / smallest).clamp_max(max_factor)
     return a_peak, w_peak, a_min, w_min, lower, upper
 

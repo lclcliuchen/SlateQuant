@@ -349,3 +349,16 @@ def test_archive_write_is_atomic_if_wrapping_the_packed_bundle_fails(
         save_smoothed_projection(path, layer)
     assert path.read_bytes() == original
     assert list(tmp_path.iterdir()) == [path]
+
+
+def test_extra_divisor_bound_preserves_normalization_coefficient_range():
+    from quik.smoothing import _factors, _smoothing_statistics
+
+    peak = torch.tensor([1 / 64, 1 / 64], dtype=torch.float64)
+    weight = torch.full_like(peak, 2)
+    limit = torch.finfo(torch.float32).max
+    norm = torch.tensor([1.0, limit], dtype=torch.float64)
+    stats = _smoothing_statistics(peak, peak, weight, weight, 64, divisor_peak=norm)
+    factors = _factors(stats, 1.0)
+    torch.testing.assert_close(factors, torch.tensor([1 / 64, 1.0]))
+    assert torch.isfinite((norm / factors).float()).all()
