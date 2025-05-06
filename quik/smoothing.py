@@ -67,6 +67,16 @@ def _absolute_extrema(values):
     return peak, floor
 
 
+@dataclass(frozen=True)
+class _SmoothingStatistics:
+    activation_peak: torch.Tensor
+    activation_minimum: torch.Tensor
+    weight_peak: torch.Tensor
+    weight_minimum: torch.Tensor
+    lower: torch.Tensor
+    upper: torch.Tensor
+
+
 def _statistics(source, rows, max_factor):
     a_peak, a_min = _absolute_extrema(rows)
     w_peak, w_min = _absolute_extrema(source)
@@ -84,11 +94,13 @@ def _smoothing_statistics(
         1 / max_factor
     )
     upper = torch.minimum(fp32.max / w_peak, a_min / smallest).clamp_max(max_factor)
-    return a_peak, w_peak, a_min, w_min, lower, upper
+    return _SmoothingStatistics(a_peak, a_min, w_peak, w_min, lower, upper)
 
 
 def _factors(statistics, alpha):
-    a_peak, w_peak, a_min, w_min, lower, upper = statistics
+    a_peak, a_min = statistics.activation_peak, statistics.activation_minimum
+    w_peak, w_min = statistics.weight_peak, statistics.weight_minimum
+    lower, upper = statistics.lower, statistics.upper
     live = (a_peak > 0) & (w_peak > 0)
     factors = torch.ones_like(a_peak, dtype=torch.float32)
     proposed = (alpha * a_peak[live].log() - (1 - alpha) * w_peak[live].log()).exp()
