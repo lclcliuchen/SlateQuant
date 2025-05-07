@@ -1,5 +1,6 @@
 """Model-specific normalization groups and end-to-end scale folding."""
 
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -143,3 +144,67 @@ def test_plan_rejects_invalid_normalization_and_aliases_before_forward(decoder):
     assert all(
         not m._forward_hooks and not m._forward_pre_hooks for m in model.modules()
     )
+
+
+@pytest.fixture
+def profile_inputs(decoder, tmp_path):
+    docs = tmp_path / "input.jsonl"
+    docs.write_bytes(b"[1,2,3,4,5,6,7,8,9]\n[7, 9, 11]\n")
+    return profile_stock_inputs(decoder, docs, context_size=5)
+
+
+def test_weight_limits_include_all_projections_with_a_common_input(
+    decoder, profile_inputs
+):
+    from quik.stock_smoothing import _checked_plan, _shared_statistics
+
+    model = load_stock_model(decoder)
+    plan, targets = _checked_plan(model, None)
+    for group in plan.groups:
+        statistics = _shared_statistics(model, group, targets, profile_inputs, 64)
+        weights = (
+            torch.cat(
+                [
+                    model.get_submodule(name).weight.detach()
+                    for name in group.projections
+                ]
+            )
+            .abs()
+            .double()
+        )
+        reference = profile_inputs[group.projections[0]].peaks.double()
+        assert torch.equal(statistics.activation_peak, reference)
+        assert torch.equal(statistics.weight_peak, weights.amax(0))
+        assert torch.equal(
+            statistics.weight_minimum,
+            weights.masked_fill(weights == 0, torch.inf).amin(0),
+        )
+
+
+@pytest.mark.parametrize(
+    ("fault", "reason"),
+    [
+        ("missing", "Missing"),
+        ("changed", "does not match"),
+        ("calls", "Different input"),
+        ("rows", "Different input"),
+    ],
+)
+def test_shared_statistics_reject_partial_or_stale_profiles(
+    decoder, profile_inputs, fault, reason
+):
+    from quik.stock_smoothing import _checked_plan, _shared_statistics
+
+    model = load_stock_model(decoder)
+    plan, targets = _checked_plan(model, None)
+    group = plan.groups[0]
+    name = group.projections[-1]
+    if fault == "missing":
+        profile_inputs.pop(name)
+    elif fault == "changed":
+        model.get_submodule(name).weight.detach().add_(1)
+    else:
+        old = profile_inputs[name]
+        profile_inputs[name] = replace(old, **{fault: getattr(old, fault) + 1})
+    with pytest.raises(ValueError, match=reason):
+        _shared_statistics(model, group, targets, profile_inputs, 64)

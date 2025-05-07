@@ -7,8 +7,10 @@ import torch
 
 from .checkpoint import _DEFAULT_TENSOR_LIMIT
 from .generation import _configuration
-from .model import _projection_input, _resolve_targets
-from .profiles import _FEATURE_BYTES
+from .model import _projection_input, _projection_weight, _resolve_targets
+from .model_calibration import _activation_tiles
+from .profiles import _FEATURE_BYTES, _check_reference
+from .smoothing import _absolute_extrema, _smoothing_statistics
 from .stock_blocks import _LAYOUTS, StockBlockPlan
 from .stock_calibration import _backbone
 from .stock_import import load_stock_model
@@ -195,3 +197,41 @@ def inspect_stock_smoothing(
     )
     plan, _ = _checked_plan(model, blocks)
     return plan
+
+
+def _shared_statistics(model, group, targets, profiles, max_factor):
+    """Pool all consumer weight extrema and check that each saw the same inputs."""
+    primary = None
+    for name in group.projections:
+        if name not in profiles:
+            raise ValueError(f"Missing smoothing profile for {name!r}")
+        spec, layer = targets[name]
+        profile = profiles[name]
+        _check_reference(spec, layer, profile)
+        if primary is None:
+            primary = profile
+            statistics = primary.statistics_sha256
+            w_peak = torch.zeros(spec.inputs, dtype=torch.float64, device="cpu")
+            w_min = torch.full_like(w_peak, torch.inf)
+        elif profile.statistics_sha256 != statistics:
+            raise ValueError(f"Different input statistics for {group.normalization!r}")
+        weight = _projection_weight(layer, spec.source_kind)
+        for tile in _activation_tiles(weight.detach(), spec.outputs):
+            high, low = _absolute_extrema(tile)
+            torch.maximum(w_peak, high, out=w_peak)
+            torch.minimum(w_min, low, out=w_min)
+    norm = model.get_submodule(group.normalization)
+    coefficients = _norm_parameters(norm, primary.binding.inputs, group.normalization)
+    norm_peak, norm_min = _absolute_extrema(torch.stack(coefficients).detach())
+    activation_peak = primary.peaks.double()
+    # Archives retain activation peaks and energy, but no minimum magnitude.
+    # Protect both the observed peaks and each nonzero stored coefficient.
+    minimum = activation_peak.masked_fill(activation_peak == 0, torch.inf)
+    return _smoothing_statistics(
+        activation_peak,
+        torch.minimum(norm_min, minimum),
+        w_peak,
+        w_min,
+        max_factor,
+        divisor_peak=norm_peak,
+    )
