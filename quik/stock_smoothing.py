@@ -10,7 +10,7 @@ from .generation import _configuration
 from .model import _projection_input, _projection_weight, _resolve_targets
 from .model_calibration import _activation_tiles
 from .profiles import _FEATURE_BYTES, _check_reference
-from .smoothing import _absolute_extrema, _smoothing_statistics
+from .smoothing import _absolute_extrema, _factors, _smoothing_statistics
 from .stock_blocks import _LAYOUTS, StockBlockPlan
 from .stock_calibration import _backbone
 from .stock_import import load_stock_model
@@ -235,3 +235,19 @@ def _shared_statistics(model, group, targets, profiles, max_factor):
         max_factor,
         divisor_peak=norm_peak,
     )
+
+
+def _channel_scales(statistics, alpha, scale_mode):
+    values = _factors(statistics, alpha)
+    if scale_mode == "continuous":
+        return values
+    if scale_mode != "power-of-two":
+        raise ValueError("Scale mode must be continuous or power-of-two")
+    # Prefer exact exponent changes when both products stay in the normal
+    # range. Every legal interval contains the identity scale.
+    exponents = torch.log2(values.double()).round()
+    lower = torch.log2(statistics.lower).ceil()
+    upper = torch.log2(statistics.upper).floor()
+    powers = torch.exp2(exponents.clamp(min=lower, max=upper))
+    inside = (powers >= statistics.lower) & (powers <= statistics.upper)
+    return torch.where(inside, powers, 1.0).float()

@@ -208,3 +208,37 @@ def test_shared_statistics_reject_partial_or_stale_profiles(
         profile_inputs[name] = replace(old, **{fault: getattr(old, fault) + 1})
     with pytest.raises(ValueError, match=reason):
         _shared_statistics(model, group, targets, profile_inputs, 64)
+
+
+@pytest.mark.parametrize("maximum", [1.0, 1.5, 3.1, 64.0, 256.0])
+@pytest.mark.parametrize("alpha", [0.0, 0.5, 1.0])
+def test_discrete_scaling_respects_original_feature_bounds(maximum, alpha):
+    from quik.smoothing import _statistics, smoothing_factors
+    from quik.stock_smoothing import _channel_scales
+
+    fp32 = torch.finfo(torch.float32)
+    subnormal = fp32.tiny * fp32.eps
+    x = torch.tensor([[0.0, 2.5, 1.2, fp32.max, subnormal, 6.0, 1.5]])
+    weight = torch.tensor([[1.0, 8.0, 0.2, subnormal, fp32.max, 0.0, 0.03]])
+    statistics = _statistics(weight, x, maximum)
+    scales = _channel_scales(statistics, alpha, "power-of-two")
+    assert torch.all(scales.double() >= statistics.lower)
+    assert torch.all(scales.double() <= statistics.upper)
+    assert torch.equal(scales.log2(), scales.log2().round())
+    assert scales[0] == scales[5] == 1
+    actual = _channel_scales(statistics, alpha, "continuous")
+    assert torch.equal(
+        actual, smoothing_factors(weight, x, alpha=alpha, max_factor=maximum)
+    )
+
+
+def test_power_of_two_scales_round_in_log_space_and_stop_inside_cap():
+    from quik.smoothing import _statistics
+    from quik.stock_smoothing import _channel_scales
+
+    x = torch.tensor([[0.2, 0.38, 1.5, 2.6, 4.0, 9.0]])
+    statistics = _statistics(torch.ones_like(x), x, 6)
+    factors = _channel_scales(statistics, 1.0, "power-of-two")
+    assert factors.tolist() == [0.25, 0.5, 2.0, 2.0, 4.0, 4.0]
+    with pytest.raises(ValueError, match="Scale mode"):
+        _channel_scales(statistics, 0.5, "other")
