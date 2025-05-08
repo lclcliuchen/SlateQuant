@@ -80,9 +80,12 @@ from .stock_evaluation import iter_stock_token_documents, score_stock_checkpoint
 from .stock_import import load_stock_model
 from .stock_profiles import profile_stock_inputs
 from .stock_smoothing import (
+    SmoothedStockModel,
+    StockScale,
     StockSmoothingGroup,
     StockSmoothingPlan,
     inspect_stock_smoothing,
+    smooth_stock_model,
     stock_smoothing_groups,
 )
 
@@ -111,11 +114,13 @@ __all__ = [
     "ScoredToken",
     "ShardPublicationDurabilityError",
     "SmoothedProjection",
+    "SmoothedStockModel",
     "SmoothingCalibrationResult",
     "SmoothingTrial",
     "StockBlockPlan",
     "StockBudgetResult",
     "StockPrecisionPlan",
+    "StockScale",
     "StockSmoothingGroup",
     "StockSmoothingPlan",
     "benchmark_cached_continuation",
@@ -161,6 +166,7 @@ __all__ = [
     "save_smoothed_projection",
     "score_stock_checkpoint",
     "shard_model_checkpoint",
+    "smooth_stock_model",
     "smoothing_factors",
     "stock_smoothing_groups",
 ]

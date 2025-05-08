@@ -11,6 +11,7 @@ from quik import (
     inspect_stock_smoothing,
     load_stock_model,
     profile_stock_inputs,
+    smooth_stock_model,
     stock_smoothing_groups,
 )
 
@@ -242,3 +243,64 @@ def test_power_of_two_scales_round_in_log_space_and_stop_inside_cap():
     assert factors.tolist() == [0.25, 0.5, 2.0, 2.0, 4.0, 4.0]
     with pytest.raises(ValueError, match="Scale mode"):
         _channel_scales(statistics, 0.5, "other")
+
+
+@pytest.mark.parametrize("mode", ["power-of-two", "continuous"])
+def test_dense_smoothing_changes_only_consumers_and_preserves_outputs(
+    decoder, profile_inputs, mode
+):
+    original = {file.name: file.read_bytes() for file in decoder.iterdir()}
+    dense = load_stock_model(decoder)
+    result = smooth_stock_model(decoder, profile_inputs, scale_mode=mode)
+    assert {file.name: file.read_bytes() for file in decoder.iterdir()} == original
+    assert tuple(scale.group for scale in result.scales) == result.plan.groups
+    assert (
+        result.model.get_input_embeddings().weight
+        is result.model.get_output_embeddings().weight
+    )
+    changed = set()
+    for scale in result.scales:
+        assert scale.rows == 12
+        assert (
+            scale.statistics_sha256
+            == profile_inputs[scale.group.projections[0]].statistics_sha256
+        )
+        factors = torch.tensor(scale.factors)
+        assert torch.any(factors != 1)
+        name = scale.group.normalization
+        changed.add(f"{name}.weight")
+        assert torch.equal(
+            result.model.get_submodule(name).weight,
+            (dense.get_submodule(name).weight.double() / factors).float(),
+        )
+        for name in scale.group.projections:
+            changed.add(f"{name}.weight")
+            assert torch.equal(
+                result.model.get_submodule(name).weight,
+                (dense.get_submodule(name).weight.double() * factors).float(),
+            )
+    for name, value in dense.state_dict().items():
+        if name not in changed:
+            assert torch.equal(value, result.model.state_dict()[name])
+    with torch.no_grad():
+        ids = torch.tensor([[17, 34, 25, 11, 16]])
+        expected = dense(ids, use_cache=False).logits
+        actual = result.model(ids, use_cache=False).logits
+    if mode == "power-of-two":
+        assert torch.equal(actual, expected)
+    else:
+        torch.testing.assert_close(actual, expected, rtol=2e-5, atol=1e-6)
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"alpha": float("nan")},
+        {"alpha": False},
+        {"max_factor": 0.9},
+        {"scale_mode": "float"},
+    ],
+)
+def test_smoothing_settings_fail_before_reading_weights(options):
+    with pytest.raises(ValueError):
+        smooth_stock_model("absent", {}, **options)

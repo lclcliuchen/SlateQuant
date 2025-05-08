@@ -1,7 +1,7 @@
 """Fold a common input scale into a decoder normalization and its consumers."""
 
 from contextlib import ExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import torch
 
@@ -9,8 +9,16 @@ from .checkpoint import _DEFAULT_TENSOR_LIMIT
 from .generation import _configuration
 from .model import _projection_input, _projection_weight, _resolve_targets
 from .model_calibration import _activation_tiles
-from .profiles import _FEATURE_BYTES, _check_reference
-from .smoothing import _absolute_extrema, _factors, _smoothing_statistics
+from .profiles import _FEATURE_BYTES, _check_reference, _profile_set
+from .smoothing import (
+    _DEFAULT_FACTOR,
+    _FACTOR_LIMIT,
+    _absolute_extrema,
+    _factors,
+    _in_range,
+    _rescale,
+    _smoothing_statistics,
+)
 from .stock_blocks import _LAYOUTS, StockBlockPlan
 from .stock_calibration import _backbone
 from .stock_import import load_stock_model
@@ -251,3 +259,84 @@ def _channel_scales(statistics, alpha, scale_mode):
     powers = torch.exp2(exponents.clamp(min=lower, max=upper))
     inside = (powers >= statistics.lower) & (powers <= statistics.upper)
     return torch.where(inside, powers, 1.0).float()
+
+
+@dataclass(frozen=True)
+class StockScale:
+    """A common per-channel factor and the evidence used to choose it."""
+
+    group: StockSmoothingGroup
+    rows: int
+    statistics_sha256: str
+    factors: tuple[float, ...] = field(repr=False)
+
+
+@dataclass(frozen=True)
+class SmoothedStockModel:
+    """An owned FP32 decoder whose original layer types and paths are intact."""
+
+    model: torch.nn.Module = field(repr=False)
+    plan: StockSmoothingPlan
+    alpha: float
+    max_factor: float
+    scale_mode: str
+    scales: tuple[StockScale, ...]
+
+
+def _fold_group(model, group, targets, factors):
+    norm = model.get_submodule(group.normalization)
+    for parameter in _norm_parameters(norm, factors.numel(), group.normalization):
+        parameter.copy_(_rescale(parameter, factors, folding=False))
+    for name in group.projections:
+        spec, layer = targets[name]
+        weight = _projection_weight(layer, spec.source_kind)
+        # Keep slices as views into the owner even for transposed GPT-2 weights.
+        rows = max(1, (1 << 18) // spec.inputs)
+        for tile in weight.split(rows, dim=0):
+            tile.copy_(_rescale(tile, factors, folding=True))
+
+
+@torch.no_grad()
+def smooth_stock_model(
+    source,
+    input_profiles,
+    *,
+    blocks=None,
+    alpha=0.5,
+    max_factor=_DEFAULT_FACTOR,
+    scale_mode="power-of-two",
+    max_template_bytes=_TEMPLATE_LIMIT,
+    max_tensor_bytes=_DEFAULT_TENSOR_LIMIT,
+):
+    """Balance dense model channels before fitting an integer checkpoint.
+
+    Divide each selected normalization weight and bias by a common vector
+    and multiply every directly consuming projection's input columns by it.
+    Projection biases and the residual paths stay intact. Scales come from the
+    original model's input statistics. Recollect profiles before using them
+    for any later packing pass on the transformed model.
+    """
+    alpha = _in_range(alpha, 0.0, 1.0, "Smoothing alpha")
+    limit = _in_range(max_factor, 1.0, _FACTOR_LIMIT, "Maximum smoothing factor")
+    if scale_mode not in ("continuous", "power-of-two"):
+        raise ValueError("Scale mode must be continuous or power-of-two")
+    profiles = _profile_set(input_profiles, float("inf"))
+    model = load_stock_model(
+        source, max_template_bytes=max_template_bytes, max_tensor_bytes=max_tensor_bytes
+    )
+    plan, targets = _checked_plan(model, blocks)
+    scales = []
+    for group in plan.groups:
+        stats = _shared_statistics(model, group, targets, profiles, limit)
+        factors = _channel_scales(stats, alpha, scale_mode)
+        profile = profiles[group.projections[0]]
+        scales.append(
+            StockScale(
+                group, profile.rows, profile.statistics_sha256, tuple(factors.tolist())
+            )
+        )
+    for scale in scales:
+        factors = torch.tensor(scale.factors, dtype=torch.float32, device="cpu")
+        _fold_group(model, scale.group, targets, factors)
+    _verify_fanouts(model, plan.groups)
+    return SmoothedStockModel(model, plan, alpha, limit, scale_mode, tuple(scales))
