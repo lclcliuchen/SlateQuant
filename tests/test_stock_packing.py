@@ -16,10 +16,13 @@ from quik import (
     estimate_stock_budget,
     iter_cached_scores,
     load_model_checkpoint,
+    load_stock_model,
     pack_stock_checkpoint,
     profile_stock_inputs,
     rank_profile_columns,
     save_model_checkpoint,
+    smooth_stock_model,
+    stock_smoothing_groups,
 )
 from quik.cli import main
 
@@ -704,7 +707,7 @@ def test_owned_progressive_reuses_tensor_storage_and_matches_fresh_model_replays
     from dataclasses import asdict
     from itertools import chain
 
-    from quik import load_stock_model, progressive, stock_calibration
+    from quik import progressive, stock_calibration
 
     _, source, docs = _source(tmp_path, family, depth=2)
     reference = load_stock_model(source)
@@ -820,7 +823,7 @@ def test_profiled_residuals_survive_packed_prefix_replay_on_sharded_inputs(
 
 @pytest.mark.parametrize("family", list(_FAMILIES))
 def test_scale_consumers_match_observed_normalization_outputs(family):
-    from quik.stock_smoothing import _verify_fanouts, stock_smoothing_groups
+    from quik.stock_smoothing import _verify_fanouts
 
     model = _dense(family, depth=2)
     groups = stock_smoothing_groups(model.config, blocks=(1, 0))
@@ -831,7 +834,7 @@ def test_scale_consumers_match_observed_normalization_outputs(family):
 
 
 def test_smoothing_probe_rejects_a_projection_that_transforms_the_norm_input():
-    from quik.stock_smoothing import _verify_fanouts, stock_smoothing_groups
+    from quik.stock_smoothing import _verify_fanouts
 
     model = _dense("llama")
     groups = stock_smoothing_groups(model.config)
@@ -847,3 +850,56 @@ def test_smoothing_probe_rejects_a_projection_that_transforms_the_norm_input():
     assert all(
         not m._forward_hooks and not m._forward_pre_hooks for m in model.modules()
     )
+
+
+@pytest.mark.parametrize("family", list(_FAMILIES))
+def test_stock_scale_fold_preserves_logits_with_shifted_normalization_and_tied_head(
+    family, tmp_path
+):
+    dense = _dense(family, depth=2)
+    groups = stock_smoothing_groups(dense.config, blocks=(1,))
+    with torch.no_grad():
+        for group in groups:
+            norm = dense.get_submodule(group.normalization)
+            norm.weight.copy_(torch.linspace(0.25, 2, norm.weight.numel()))
+            if getattr(norm, "bias", None) is not None:
+                norm.bias.copy_(torch.linspace(-0.3, 0.6, norm.bias.numel()))
+            for name in group.projections:
+                bias = getattr(dense.get_submodule(name), "bias", None)
+                if bias is not None:
+                    bias.copy_(torch.linspace(-0.1, 0.2, bias.numel()))
+    source = tmp_path / "local"
+    dense.save_pretrained(source, safe_serialization=True, max_shard_size=2048)
+    docs = tmp_path / "ids"
+    docs.write_bytes(b"[1, 2, 3, 4, 5, 6]\n")
+    profiles = profile_stock_inputs(source, docs, context_size=4)
+    folded = smooth_stock_model(source, profiles, blocks=[1])
+    assert folded.plan.groups == groups
+    original = load_stock_model(source)
+    state = folded.model.state_dict()
+    expected = original.state_dict()
+    assert state.keys() == expected.keys()
+    assert (
+        folded.model.get_input_embeddings().weight
+        is folded.model.get_output_embeddings().weight
+    )
+    for name in expected:
+        if ".0." in name:
+            assert torch.equal(state[name], expected[name])
+    for scale in folded.scales:
+        factors = torch.tensor(scale.factors)
+        assert torch.any(factors != 1)
+        key = scale.group.normalization + ".bias"
+        if key in state:
+            assert torch.equal(state[key] * factors, expected[key])
+        for path in scale.group.projections:
+            key = path + ".weight"
+            row_scale = factors[:, None] if family == "gpt2" else factors
+            assert torch.equal(state[key], expected[key] * row_scale)
+            if path + ".bias" in state:
+                assert torch.equal(state[path + ".bias"], expected[path + ".bias"])
+    with torch.no_grad():
+        for token_ids in (torch.tensor([[10]]), torch.tensor([[11, 8, 12, 16, 31]])):
+            baseline = original(token_ids, use_cache=False).logits
+            actual = folded.model(token_ids, use_cache=False).logits
+            assert torch.equal(baseline, actual)
