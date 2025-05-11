@@ -1,5 +1,6 @@
 """Export local dense weights in the same byte order consumed by the stock loader."""
 
+import json
 import struct
 
 import pytest
@@ -74,3 +75,61 @@ def test_tensor_stream_rejects_invalid_scalar_values(tensor):
     (field,) = export._export_fields({"important": tensor})
     with pytest.raises(ValueError, match="important"):
         list(field.chunks())
+
+
+def test_shard_boundaries_account_for_escaped_names_offsets_and_alignment():
+    read = pytest.importorskip("safetensors.torch").load
+    state = {
+        'left"part': torch.arange(24).float(),
+        "β": torch.tensor(1.0),
+        "end": torch.zeros(0),
+        "next": torch.arange(100).half(),
+        "final": torch.tensor([-2, 1, 3], dtype=torch.int32),
+    }
+    fields = export._export_fields(state)
+    (one,) = export._partition(fields, None, 4096)
+    assert export._partition(fields, one.size, one.payload) == (one,)
+    parts = export._partition(fields, one.size - 1, one.payload)
+    assert len(parts) == 2
+    assert sum(part.payload for part in parts) == one.payload
+    recovered = {}
+    for part in parts:
+        assert len(part.header) % 8 == 0
+        header = json.loads(part.header)
+        assert header["__metadata__"] == {"format": "pt"}
+        data = (
+            struct.pack("<Q", len(part.header))
+            + part.header
+            + b"".join(chunk for item in part.fields for chunk in item.chunks())
+        )
+        assert len(data) == part.size < one.size
+        recovered.update(read(data))
+    assert recovered.keys() == state.keys()
+    for name, expected in state.items():
+        assert torch.equal(recovered[name], expected)
+
+
+def test_single_tensor_must_fit_even_when_payload_alone_fits():
+    fields = export._export_fields({"a": torch.arange(11)})
+    (part,) = export._partition(fields, None, 100)
+    with pytest.raises(ValueError, match="header exceed"):
+        export._partition(fields, part.size - 1, 100)
+    with pytest.raises(ValueError, match="payload exceeds"):
+        export._partition(fields, part.size, part.payload - 1)
+    for cap in (False, 0, -1):
+        with pytest.raises(ValueError):
+            export._partition(fields, cap, 100)
+
+
+def test_archive_limits_cover_all_headers_and_part_count(monkeypatch):
+    fields = export._export_fields({"a": torch.ones(100), "b": torch.ones(100)})
+    parts = export._partition(fields, 550, 800)
+    assert len(parts) == 2
+    with monkeypatch.context() as limit:
+        limit.setattr(export, "_MAX_SHARDS", 1)
+        with pytest.raises(ValueError, match="shard count"):
+            export._partition(fields, 550, 800)
+    header_bytes = sum(len(part.header) for part in parts)
+    monkeypatch.setattr(export, "_HEADER_LIMIT", header_bytes - 1)
+    with pytest.raises(ValueError, match="header byte"):
+        export._partition(fields, 550, 800)

@@ -1,14 +1,18 @@
 """Plan and publish bounded local Safetensors exports of dense CPU decoders."""
 
+import json
 import sys
 from dataclasses import dataclass
 
 import numpy as np
 import torch
 
-from .stock_import import _DTYPES, _IO_BYTES
+from ._shards import _MAX_SHARDS, _shard_limit
+from .model_calibration import _positive_integer
+from .stock_import import _DTYPES, _HEADER_LIMIT, _IO_BYTES, _LENGTH
 
 _LABELS = {dtype: key for key, (dtype, _) in _DTYPES.items()}
+_PREFIX = b'{"__metadata__":{"format":"pt"}'
 
 
 @dataclass(frozen=True, eq=False)
@@ -65,3 +69,80 @@ def _export_fields(state):
     if not fields:
         raise ValueError("Cannot export an empty model state")
     return tuple(fields)
+
+
+def _json(value):
+    return json.dumps(
+        value, ensure_ascii=True, separators=(",", ":"), allow_nan=False
+    ).encode("ascii")
+
+
+def _entry(field, offset):
+    description = {
+        "dtype": field.dtype,
+        "shape": list(field.tensor.shape),
+        "data_offsets": [offset, offset + field.size],
+    }
+    return b"," + _json(field.name) + b":" + _json(description)
+
+
+@dataclass(frozen=True)
+class _Partition:
+    fields: tuple[_Field, ...]
+    header: bytes
+    payload: int
+
+    @property
+    def size(self):
+        return _LENGTH.size + len(self.header) + self.payload
+
+
+def _partition(fields, max_shard_bytes, max_tensor_bytes):
+    """Greedily group whole tensors under an exact on-disk file limit."""
+    limit = _positive_integer(max_tensor_bytes, "Checkpoint tensor byte limit")
+    if max_shard_bytes is not None:
+        max_shard_bytes = _shard_limit(max_shard_bytes)
+    if sum(f.size for f in fields) > limit:
+        raise ValueError("Safetensors tensor payload exceeds its byte limit")
+    result = []
+    pending = []
+    metadata = bytearray(_PREFIX)
+    size = used = 0
+
+    def finish():
+        nonlocal used
+        if len(result) >= _MAX_SHARDS:
+            raise ValueError("Safetensors output exceeds the shard count limit")
+        metadata.extend(b"}")
+        metadata.extend(b" " * (-len(metadata) % 8))
+        used += len(metadata)
+        if used > _HEADER_LIMIT:
+            raise ValueError("Safetensors output exceeds the header byte limit")
+        result.append(_Partition(tuple(pending), bytes(metadata), size))
+
+    def fits(entry, field):
+        width = len(metadata) + len(entry) + 1
+        padded = width + (-width % 8)
+        total = _LENGTH.size + padded + size + field.size
+        return max_shard_bytes is None or total <= max_shard_bytes
+
+    for field in fields:
+        entry = _entry(field, size)
+        if pending and not fits(entry, field):
+            finish()
+            pending.clear()
+            metadata = bytearray(_PREFIX)
+            size = 0
+            entry = _entry(field, 0)
+        if not fits(entry, field):
+            raise ValueError(
+                f"Tensor {field.name!r} and its header exceed the shard byte limit"
+            )
+        if used + len(metadata) + len(entry) + 1 > _HEADER_LIMIT:
+            raise ValueError("Safetensors output exceeds the header byte limit")
+        metadata.extend(entry)
+        size += field.size
+        pending.append(field)
+    if pending:
+        finish()
+    return tuple(result)
