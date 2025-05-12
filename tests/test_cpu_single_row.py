@@ -19,6 +19,7 @@ from quik import PackedProjection, _cpu, projection, run_projections
 def test_single_row_batch_matches_streaming_for_raw_and_prepared(
     monkeypatch, bits, activation_bits, mode, precision, joined
 ):
+    monkeypatch.setattr(_cpu, "_NATIVE_W4_ROW", None)
     rng = torch.Generator().manual_seed(39092)
     options = {
         "bits": bits,
@@ -73,6 +74,7 @@ def test_single_row_batch_matches_streaming_for_raw_and_prepared(
 
 
 def test_single_row_budget_keeps_large_weights_streaming(monkeypatch):
+    monkeypatch.setattr(_cpu, "_NATIVE_W4_ROW", None)
     rng = torch.Generator().manual_seed(13761)
     values = torch.randn(97, generator=rng)
     layer = PackedProjection.from_weight(
@@ -105,6 +107,7 @@ def test_single_row_budget_keeps_large_weights_streaming(monkeypatch):
 
 
 def test_single_row_bmm_fallback_replays_all_projections(monkeypatch):
+    monkeypatch.setattr(_cpu, "_NATIVE_W4_ROW", None)
     values = torch.linspace(-2, 2, 69)
     layers = {
         "query": PackedProjection.from_weight(torch.ones(32, 69), group_size=32),
@@ -134,6 +137,7 @@ def test_single_row_bmm_fallback_replays_all_projections(monkeypatch):
 
 
 def test_single_row_budget_counts_unused_weight_nibbles(monkeypatch):
+    monkeypatch.setattr(_cpu, "_NATIVE_W4_ROW", None)
     layer = PackedProjection.from_weight(torch.ones(2, 7), bits=4, group_size=3)
     values = torch.arange(7.0)
     expected = layer(values)

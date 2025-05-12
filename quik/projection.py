@@ -9,7 +9,13 @@ from torch import nn
 from torch.nn import functional as F
 
 from ._activations import MIN_OFFSET_DTYPES, min_offset_codes
-from ._cpu import integer_mm, use_int8_mm, use_sparse_mm
+from ._cpu import (
+    integer_mm,
+    native_w4_rows,
+    use_int8_mm,
+    use_native_w4_row,
+    use_sparse_mm,
+)
 from ._cpu import sparse_tile_weights as _widen_integer_tile_weights
 from ._cuda import MAX_FUSED_RESIDUALS
 from ._cuda import grouped_projection as _cuda_grouped_projection
@@ -376,6 +382,27 @@ def _cpu_group_products(projections, rows, included, prepared_groups):
     row_count = (
         rows.shape[0] if prepared_groups is None else prepared_groups[0].shape[0]
     )
+    if (
+        row_count == 1
+        and use_native_w4_row()
+        and (
+            prepared_groups is not None
+            or geometry.groups * geometry.stored_width <= _CPU_ACTIVATION_TILE_ELEMENTS
+        )
+        and all(
+            type(layer) is PackedProjection
+            and layer.masks is None
+            and layer.shape.bits == 4
+            for layer in projections
+        )
+    ):
+        if prepared_groups is not None:
+            return native_w4_rows(
+                projections, prepared_groups, geometry.activation_bits
+            )
+        groups = _grouped_activation_codes(rows, geometry, included)
+        return native_w4_rows(projections, groups, 8)
+
     if (
         row_count == 1
         and geometry.groups > 1

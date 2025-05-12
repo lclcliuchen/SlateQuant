@@ -1,5 +1,8 @@
 import numpy as np
 import pytest
+import torch
+
+from quik import PackedProjection, _cpu, projection, run_projections
 
 native = pytest.importorskip("quik._native_cpu")
 
@@ -154,3 +157,95 @@ def test_native_row_rejects_result_aliasing_an_input():
     with pytest.raises(ValueError, match="overlaps an input"):
         native.project_w4_row(*args)
     np.testing.assert_array_equal(result, original)
+
+
+@pytest.mark.parametrize(
+    ("activation_bits", "mode", "dtype", "group_size"),
+    [
+        (4, "symmetric", None, 71),
+        (8, "symmetric", None, 33),
+        (4, "affine", None, 33),
+        (8, "affine", None, 33),
+        (4, "min-offset", "float16", 33),
+        (4, "min-offset", "bfloat16", 33),
+    ],
+)
+def test_native_dispatch_matches_portable_raw_and_prepared_projection(
+    monkeypatch, activation_bits, mode, dtype, group_size
+):
+    rng = torch.Generator().manual_seed(55398)
+    options = {
+        "bits": 4,
+        "activation_bits": activation_bits,
+        "activation_mode": mode,
+        "activation_dtype": dtype,
+        "group_size": group_size,
+        "residual_columns": (3, 70),
+    }
+    layers = {
+        name: PackedProjection.from_weight(
+            torch.randn(outputs, 71, generator=rng),
+            bias=torch.randn(outputs, generator=rng),
+            **options,
+        )
+        for name, outputs in (("query", 35), ("key", 13), ("value", 7))
+    }
+    query = layers["query"]
+    saved = query.state_dict()
+    saved["codes"] = torch.stack((saved["codes"], saved["codes"]), dim=-1)[..., 0]
+    saved["scales"] = torch._neg_view(-saved["scales"])
+    query.load_state_dict(saved, assign=True)
+    assert not query.codes.is_contiguous() and query.scales.is_neg()
+
+    raw = torch.randn(142, generator=rng)[::2]
+    raw[0] = -255
+    raw[3] = 70000
+    prepared = query.prepare_activations(raw)
+    with monkeypatch.context() as portable:
+        portable.setattr(_cpu, "_NATIVE_W4_ROW", None)
+        expected = run_projections(layers, raw)
+
+    calls = []
+    operation = _cpu._NATIVE_W4_ROW
+    assert operation is not None
+
+    def record(*args):
+        calls.append((args[1].shape[0], args[-1]))
+        return operation(*args)
+
+    monkeypatch.setattr(_cpu, "_NATIVE_W4_ROW", record)
+    for argument in (raw, prepared):
+        actual = run_projections(layers, argument)
+        for name in layers:
+            assert torch.equal(
+                actual[name].contiguous().view(torch.int32),
+                expected[name].contiguous().view(torch.int32),
+            )
+    assert calls == [
+        (outputs, bits) for bits in (8, activation_bits) for outputs in (35, 13, 7)
+    ]
+    assert torch.equal(
+        query(raw).view(torch.int32), expected["query"].view(torch.int32)
+    )
+
+
+def test_native_dispatch_leaves_ineligible_projections_to_portable_kernels(monkeypatch):
+    raw = torch.randn(2, 17, generator=torch.Generator().manual_seed(1931))
+    weights = torch.arange(51.0).reshape(3, 17) - 27.0
+    dense = PackedProjection.from_weight(weights, bits=4, group_size=8)
+    sparse = PackedProjection.from_weight(weights, group_size=8, sparsity="2:4")
+    w8 = PackedProjection.from_weight(weights, bits=8, group_size=8)
+    bank = {"dense": dense, "sparse": sparse, "w8": w8}
+    expected_bank = run_projections(bank, raw[0])
+    expected_batch = dense(raw)
+    expected_one = dense(raw[0])
+
+    def unexpected(*args):
+        pytest.fail("The native kernel received an ineligible projection")
+
+    monkeypatch.setattr(_cpu, "_NATIVE_W4_ROW", unexpected)
+    monkeypatch.setattr(projection, "_CPU_ACTIVATION_TILE_ELEMENTS", 16)
+    torch.testing.assert_close(dense(raw), expected_batch, atol=0, rtol=0)
+    torch.testing.assert_close(dense(raw[0]), expected_one, atol=0, rtol=0)
+    for name, actual in run_projections(bank, raw[0]).items():
+        torch.testing.assert_close(actual, expected_bank[name], atol=0, rtol=0)

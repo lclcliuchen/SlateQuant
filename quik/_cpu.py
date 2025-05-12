@@ -6,6 +6,11 @@ import sys
 
 import torch
 
+try:
+    from ._native_cpu import project_w4_row as _NATIVE_W4_ROW
+except ImportError:
+    _NATIVE_W4_ROW = None
+
 _INT8_MM = getattr(torch, "_int_mm", None)
 _MAX_INT8_DOT_WIDTH = ((1 << 31) - 1) // (128 * 128)
 _MIN_INT8_ROWS = 4
@@ -66,3 +71,39 @@ def integer_mm(activations, weights):
         except NotImplementedError:
             pass
     return activations.to(torch.int32) @ weights.to(torch.int32).T
+
+
+def use_native_w4_row():
+    """Return whether the installed package has the native CPU row kernel."""
+    return _NATIVE_W4_ROW is not None
+
+
+def _buffer(tensor):
+    if tensor is not None:
+        return tensor.detach().resolve_neg().contiguous().numpy()
+    return None
+
+
+def native_w4_rows(projections, groups, activation_bits):
+    """Return FP64 group sums from the CPU W4 single-row kernel."""
+    activations, activation_scales, zero_points, minimums = map(_buffer, groups)
+    outputs = []
+    for layer in projections:
+        shape = layer.shape
+        result = torch.empty((1, shape.outputs), dtype=torch.float64, device="cpu")
+        _NATIVE_W4_ROW(
+            activations,
+            _buffer(layer.codes),
+            activation_scales,
+            _buffer(layer.scales),
+            zero_points,
+            minimums,
+            result.numpy(),
+            shape.inputs,
+            shape.outputs,
+            shape.groups,
+            shape.stored_width,
+            activation_bits,
+        )
+        outputs.append(result)
+    return outputs
