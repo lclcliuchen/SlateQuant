@@ -133,3 +133,31 @@ def test_archive_limits_cover_all_headers_and_part_count(monkeypatch):
     monkeypatch.setattr(export, "_HEADER_LIMIT", header_bytes - 1)
     with pytest.raises(ValueError, match="header byte"):
         export._partition(fields, 550, 800)
+
+
+def test_index_uses_canonical_shard_names_and_counts_only_distinct_payloads(
+    monkeypatch,
+):
+    shared = torch.arange(100)
+    fields = export._export_fields({"α": shared, "β": shared.clone(), "alias": shared})
+    files, index = export._weight_files(export._partition(fields, None, 1600))
+    assert list(files) == ["model.safetensors"]
+    assert index is None
+    parts = export._partition(fields, 1000, 1600)
+    files, index = export._weight_files(parts)
+    expected = {
+        "α": "model-00001-of-00002.safetensors",
+        "β": "model-00002-of-00002.safetensors",
+    }
+    assert list(files) == list(expected.values())
+    assert json.loads(index) == {
+        "metadata": {"total_size": 1600},
+        "weight_map": expected,
+    }
+    monkeypatch.setattr(export, "_INDEX_LIMIT", len(index))
+    assert export._weight_files(parts)[1] == index
+    monkeypatch.setattr(export, "_INDEX_LIMIT", len(index) - 1)
+    with pytest.raises(ValueError, match="index byte limit"):
+        export._weight_files(parts)
+    with pytest.raises(ValueError, match="No Safetensors"):
+        export._weight_files(())

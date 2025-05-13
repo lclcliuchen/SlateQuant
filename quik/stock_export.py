@@ -9,7 +9,14 @@ import torch
 
 from ._shards import _MAX_SHARDS, _shard_limit
 from .model_calibration import _positive_integer
-from .stock_import import _DTYPES, _HEADER_LIMIT, _IO_BYTES, _LENGTH
+from .stock_import import (
+    _DTYPES,
+    _HEADER_LIMIT,
+    _INDEX_LIMIT,
+    _IO_BYTES,
+    _LENGTH,
+    _SINGLE,
+)
 
 _LABELS = {dtype: key for key, (dtype, _) in _DTYPES.items()}
 _PREFIX = b'{"__metadata__":{"format":"pt"}'
@@ -146,3 +153,26 @@ def _partition(fields, max_shard_bytes, max_tensor_bytes):
     if pending:
         finish()
     return tuple(result)
+
+
+def _weight_files(partitions):
+    """Assign stable stock file names and charge the shard index separately."""
+    count = len(partitions)
+    if count == 1:
+        return {_SINGLE: partitions[0]}, None
+    if not count:
+        raise ValueError("No Safetensors output files")
+    files = {
+        f"model-{number:05d}-of-{count:05d}.safetensors": part
+        for number, part in enumerate(partitions, start=1)
+    }
+    mapping = {
+        field.name: filename
+        for filename, part in files.items()
+        for field in part.fields
+    }
+    total = sum(part.payload for part in partitions)
+    index = _json({"metadata": {"total_size": total}, "weight_map": mapping})
+    if len(index) > _INDEX_LIMIT:
+        raise ValueError("Safetensors output exceeds the index byte limit")
+    return files, index
