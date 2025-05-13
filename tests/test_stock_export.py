@@ -2,6 +2,7 @@
 
 import json
 import struct
+from hashlib import sha256
 
 import pytest
 import torch
@@ -161,3 +162,42 @@ def test_index_uses_canonical_shard_names_and_counts_only_distinct_payloads(
         export._weight_files(parts)
     with pytest.raises(ValueError, match="No Safetensors"):
         export._weight_files(())
+
+
+@pytest.mark.parametrize("limit", [None, 4096])
+def test_official_reader_loads_streamed_files_with_exact_receipts(
+    tmp_path, limit, monkeypatch
+):
+    read = pytest.importorskip("safetensors.torch").load_file
+    state = {
+        "embed.weight": torch.arange(900).float().reshape(100, 9),
+        "scale": torch.tensor(5.0),
+        "proj.weight": torch.arange(1040).bfloat16().reshape(10, 104),
+        "indices": torch.arange(100).long(),
+    }
+    monkeypatch.setattr(export, "_IO_BYTES", 35)
+    parts = export._partition(export._export_fields(state), limit, 7000)
+    receipts = export._write_weights(tmp_path, parts)
+    assert len(receipts) == (1 if limit is None else 3)
+    assert {f.name for f in receipts} == {p.name for p in tmp_path.iterdir()}
+    found = {}
+    for f in receipts:
+        path = tmp_path / f.name
+        assert path.stat().st_size == f.size
+        assert sha256(path.read_bytes()).hexdigest() == f.sha256
+        if path.suffix == ".safetensors":
+            assert limit is None or f.size <= limit
+            found.update(read(path))
+    assert state.keys() == found.keys()
+    for name, tensor in state.items():
+        assert torch.equal(tensor, found[name]) and tensor.dtype == found[name].dtype
+
+
+def test_output_file_cannot_be_replaced_or_sealed_at_wrong_length(tmp_path):
+    path = tmp_path / "weights"
+    path.write_bytes(b"original")
+    with pytest.raises(FileExistsError):
+        export._write_file(path, [b"new"], 3)
+    assert path.read_bytes() == b"original"
+    with pytest.raises(ValueError, match="size changed"):
+        export._write_file(tmp_path / "short", [b"one", b"two"], 7)

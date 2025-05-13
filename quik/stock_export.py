@@ -1,8 +1,10 @@
 """Plan and publish bounded local Safetensors exports of dense CPU decoders."""
 
 import json
+import os
 import sys
 from dataclasses import dataclass
+from hashlib import sha256
 
 import numpy as np
 import torch
@@ -12,6 +14,7 @@ from .model_calibration import _positive_integer
 from .stock_import import (
     _DTYPES,
     _HEADER_LIMIT,
+    _INDEX,
     _INDEX_LIMIT,
     _IO_BYTES,
     _LENGTH,
@@ -176,3 +179,46 @@ def _weight_files(partitions):
     if len(index) > _INDEX_LIMIT:
         raise ValueError("Safetensors output exceeds the index byte limit")
     return files, index
+
+
+@dataclass(frozen=True)
+class StockFile:
+    """Size and SHA-256 of one completed file, relative to its model directory."""
+
+    name: str
+    size: int
+    sha256: str
+
+
+def _write_file(path, chunks, expected):
+    digest = sha256()
+    size = 0
+    with path.open("xb") as stream:
+        for chunk in chunks:
+            if stream.write(chunk) != len(chunk):
+                raise OSError(f"Incomplete write to {path.name!r}")
+            digest.update(chunk)
+            size += len(chunk)
+        if size != expected:
+            raise ValueError(f"Output size changed while exporting {path.name!r}")
+        stream.flush()
+        os.fsync(stream.fileno())
+    return StockFile(path.name, size, digest.hexdigest())
+
+
+def _file_chunks(part):
+    yield _LENGTH.pack(len(part.header))
+    yield part.header
+    for field in part.fields:
+        yield from field.chunks()
+
+
+def _write_weights(stage, partitions):
+    files, index = _weight_files(partitions)
+    written = [
+        _write_file(stage / name, _file_chunks(part), part.size)
+        for name, part in files.items()
+    ]
+    if index is not None:
+        written.append(_write_file(stage / _INDEX, [index], len(index)))
+    return tuple(written)
