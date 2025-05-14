@@ -249,3 +249,32 @@ def test_native_dispatch_leaves_ineligible_projections_to_portable_kernels(monke
     torch.testing.assert_close(dense(raw[0]), expected_one, atol=0, rtol=0)
     for name, actual in run_projections(bank, raw[0]).items():
         torch.testing.assert_close(actual, expected_bank[name], atol=0, rtol=0)
+
+
+def test_native_dispatch_falls_back_when_torch_has_no_numpy_adapter(monkeypatch):
+    layer = PackedProjection.from_weight(torch.eye(9), bits=4, group_size=4)
+    values = torch.arange(9.0)
+    with monkeypatch.context() as portable:
+        portable.setattr(_cpu, "_NATIVE_W4_ROW", None)
+        expected = layer(values)
+
+    attempts = []
+
+    def no_numpy(tensor):
+        attempts.append(tensor.shape)
+        raise RuntimeError("Numpy is not available")
+
+    def unexpected(*args):
+        pytest.fail("Native inference requires PyTorch's NumPy buffer adapter")
+
+    _cpu._numpy_buffers_available.cache_clear()
+    try:
+        monkeypatch.setattr(torch.Tensor, "numpy", no_numpy)
+        monkeypatch.setattr(_cpu, "_NATIVE_W4_ROW", unexpected)
+        for _ in range(2):
+            assert torch.equal(
+                layer(values).view(torch.int32), expected.view(torch.int32)
+            )
+        assert attempts == [(0,)]
+    finally:
+        _cpu._numpy_buffers_available.cache_clear()

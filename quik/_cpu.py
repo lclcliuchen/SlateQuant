@@ -3,6 +3,7 @@
 import platform
 import re
 import sys
+from functools import cache
 
 import torch
 
@@ -73,9 +74,18 @@ def integer_mm(activations, weights):
     return activations.to(torch.int32) @ weights.to(torch.int32).T
 
 
+@cache
+def _numpy_buffers_available():
+    try:
+        torch.empty(0, dtype=torch.uint8, device="cpu").numpy()
+    except RuntimeError:
+        return False
+    return True
+
+
 def use_native_w4_row():
-    """Return whether the installed package has the native CPU row kernel."""
-    return _NATIVE_W4_ROW is not None
+    """Check the optional CPU kernel and the PyTorch buffer adapter."""
+    return _NATIVE_W4_ROW is not None and _numpy_buffers_available()
 
 
 def _buffer(tensor):
