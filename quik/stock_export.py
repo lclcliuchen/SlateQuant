@@ -10,6 +10,7 @@ import numpy as np
 import torch
 
 from ._shards import _MAX_SHARDS, _shard_limit
+from .generation import _configuration
 from .model_calibration import _positive_integer
 from .stock_import import (
     _DTYPES,
@@ -20,6 +21,7 @@ from .stock_import import (
     _LENGTH,
     _SINGLE,
 )
+from .transformers_cli import _CONFIG_LIMIT, _stock_config
 
 _LABELS = {dtype: key for key, (dtype, _) in _DTYPES.items()}
 _PREFIX = b'{"__metadata__":{"format":"pt"}'
@@ -222,3 +224,32 @@ def _write_weights(stage, partitions):
     if index is not None:
         written.append(_write_file(stage / _INDEX, [index], len(index)))
     return tuple(written)
+
+
+def _stock_description(model):
+    """Retain built-in architecture fields without local paths or remote loaders."""
+    original = getattr(model, "config", None)
+    kind = getattr(original, "model_type", None)
+    constructor, defaults = _stock_config({"model_type": kind})
+    if type(model) is not constructor or type(original) is not type(defaults):
+        raise ValueError("Export requires an unwrapped stock decoder and config")
+    allowed = defaults.to_dict().keys() - {
+        "_name_or_path",
+        "tokenizer_class",
+        "task_specific_params",
+        "finetuning_task",
+    }
+    settings = {
+        name: value for name, value in original.to_dict().items() if name in allowed
+    }
+    settings["architectures"] = [constructor.__name__]
+    settings["dtype"] = "float32"
+    attention = original._attn_implementation
+    if attention is not None:
+        settings["attn_implementation"] = attention
+    data = _json(settings)
+    if len(data) > _CONFIG_LIMIT:
+        raise ValueError("Stock configuration exceeds its JSON byte limit")
+    _, restored = _stock_config(json.loads(data))
+    _configuration(restored, 4)
+    return data, constructor, restored

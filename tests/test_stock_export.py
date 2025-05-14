@@ -201,3 +201,53 @@ def test_output_file_cannot_be_replaced_or_sealed_at_wrong_length(tmp_path):
     assert path.read_bytes() == b"original"
     with pytest.raises(ValueError, match="size changed"):
         export._write_file(tmp_path / "short", [b"one", b"two"], 7)
+
+
+def test_export_description_keeps_stock_geometry_and_omits_loader_hints(decoder):
+    from quik import load_stock_model
+
+    model = load_stock_model(decoder)
+    original = model.config
+    original._name_or_path = "/local/checkpoint"
+    original.tokenizer_class = "LocalTokenizer"
+    original.trust_remote_code = True
+    original.auto_map = {"AutoConfig": "other.Configuration"}
+    original.experiment_note = "training directory"
+    original.architectures = ["Other"]
+    original.dtype = torch.bfloat16
+    original._attn_implementation = "eager"
+    original.rope_theta = 7301.0
+    encoded, constructor, config = export._stock_description(model)
+    settings = json.loads(encoded)
+    assert not settings.keys() & {
+        "_name_or_path",
+        "tokenizer_class",
+        "trust_remote_code",
+        "auto_map",
+        "experiment_note",
+    }
+    assert constructor is type(model) and type(config) is type(original)
+    assert settings["architectures"] == [type(model).__name__]
+    assert settings["dtype"] == "float32"
+    assert config.rope_theta == 7301 and config._attn_implementation == "eager"
+    assert original.dtype is torch.bfloat16 and original.architectures == ["Other"]
+    assert original._name_or_path == "/local/checkpoint"
+
+
+def test_export_rejects_unknown_model_and_nonlocal_attention(decoder, monkeypatch):
+    from quik import load_stock_model
+
+    model = load_stock_model(decoder)
+    wrapper = torch.nn.Module()
+    wrapper.config = model.config
+    with pytest.raises(ValueError, match="unwrapped"):
+        export._stock_description(wrapper)
+    with pytest.raises(ValueError, match="stock"):
+        export._stock_description(torch.nn.Linear(1, 2))
+    model.config._attn_implementation = "custom"
+    with pytest.raises(ValueError, match="attention"):
+        export._stock_description(model)
+    model.config._attn_implementation = "sdpa"
+    monkeypatch.setattr(export, "_CONFIG_LIMIT", 10)
+    with pytest.raises(ValueError, match="JSON byte limit"):
+        export._stock_description(model)
