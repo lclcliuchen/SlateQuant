@@ -17,6 +17,7 @@ loss and stream greedy decoding.
 | Collect, merge and reuse per-column activation statistics | [Input profiles](docs/input-profiles.md) |
 | Fit a decoder to a tensor and checkpoint budget | [Precision search](docs/precision-search.md) |
 | Measure projection latency and fixed-token decoding | [Benchmark protocol](docs/benchmarks.md) |
+| Build native or portable wheels and decode single tokens | [CPU inference](docs/cpu.md) |
 | Install GPU dependencies and select a CUDA execution path | [CUDA inference](docs/cuda.md) |
 | Inspect the bytes used by dense and 2:4 projection bundles | [Storage format](docs/format.md) |
 

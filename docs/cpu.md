@@ -1,0 +1,84 @@
+# CPU inference
+
+[Project guide](../README.md) · [Packed projections](projections.md) · [Benchmarks](benchmarks.md)
+
+Install from the repository root. Setuptools builds the optional native row
+kernel when a compatible C++ compiler is available. The native wheel loads
+its compiled extension during import. Its ARM dot-product instructions are
+selected at compile time when the compiler target supports them. Other
+targets use the scalar implementation. Inference needs no compiler.
+
+```sh
+python -m pip install .
+```
+
+To build a pure Python wheel from the same sources, set
+`QUIK_PURE_PYTHON=1`. QUIK also uses its Torch implementation when the
+extension or PyTorch's NumPy buffer adapter is unavailable.
+
+```sh
+QUIK_PURE_PYTHON=1 python -m pip wheel --no-deps --no-cache-dir --wheel-dir dist .
+```
+
+## Execute a packed projection
+
+```python
+import torch
+
+from quik import PackedProjection
+
+generator = torch.Generator().manual_seed(171)
+weights = torch.randn(128, 512, generator=generator)
+activations = torch.randn(1, 512, generator=generator)
+layer = PackedProjection.from_weight(
+    weights,
+    bits=4,
+    activation_bits=8,
+    activation_mode="affine",
+    group_size=128,
+    residual_columns=(2, 17),
+)
+output = layer(activations)
+snapshot = layer.prepare_activations(activations)
+assert torch.equal(output, layer(snapshot))
+```
+
+The native CPU path applies to dense W4 weights with one input row after
+flattening the leading input dimensions. It accepts A4 and A8 activations
+in symmetric and affine modes, and A4 in minimum-offset mode. Residual
+features and bias use the regular float64 epilogue and return float32.
+Raw inputs can use this path when their padded group geometry fits the
+activation work buffer. `run_projections` can use it for a compatible
+bank of dense W4 layers on the same token.
+
+The kernel reads signed nibbles from packed weight bytes. It forms integer
+products and widened zero-point corrections, then accumulates scaled
+groups in float64 in input order. Prepared snapshots preserve their
+packed activation bytes. Native and Torch output tensors follow the same
+shape, precision, and rounding contract.
+
+The Torch CPU path supports dense W4/W8 and 2:4 projections. Batched
+execution chooses signed integer matrix products when the available
+backend and shape permit them. It uses bounded product tiles for larger
+dense groups and can join compatible dense projections over their output
+columns. Sparse execution expands a bounded set of output weights for
+integer matrix products or gathers by retained lane indices.
+
+## Measure the decoding path
+
+Use the single-projection command in the [benchmark guide](benchmarks.md#a-reproducible-projection-workload)
+with one held-out row to measure token decoding. `direct` includes
+activation quantization and the projection. `prepared` measures the
+projection on an existing activation snapshot. The same report gives
+the dense FP32 reference and its storage size. For a complete CPU decoder,
+use [fixed-continuation scoring](benchmarks.md#a-fixed-continuation-for-two-models).
+The `following_scores` interval measures cached continuation after the
+first score.
+
+On an Apple M5 Max with one PyTorch 2.13.0 math thread, a seeded single-row
+W4/A4 projection with 4096 inputs and 1536 outputs took 2358 microseconds
+through the Torch path and 193 through the native wheel, including
+activation quantization. Its dense FP32 reference took 208 microseconds
+on the same input. Batch size, group size, precision, CPU, and PyTorch
+build affect these measurements. Retain the input and report JSON when
+comparing runs.
