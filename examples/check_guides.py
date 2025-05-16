@@ -120,9 +120,10 @@ def main():
     with tempfile.TemporaryDirectory() as temp:
         folder = Path(temp)
         shutil.copyfile(ROOT / "README.md", folder / "README.md")
-        for language, code in guides["README.md"]:
-            if language == "python":
-                run_example(code, folder)
+        for name in ("README.md", "cpu.md"):
+            for language, code in guides[name]:
+                if language == "python":
+                    run_example(code, folder)
         (budget_example,) = (
             code
             for language, code in guides["calibration.md"]
