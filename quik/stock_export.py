@@ -253,3 +253,34 @@ def _stock_description(model):
     _, restored = _stock_config(json.loads(data))
     _configuration(restored, 4)
     return data, constructor, restored
+
+
+def _checked_fields(model, constructor, config):
+    """Verify that the on-disk config can reconstruct all layers and ties."""
+    state = model.state_dict(keep_vars=True)
+    if config.num_hidden_layers > len(state):
+        raise ValueError("Decoder has fewer tensors than the configured layer count")
+    with torch.device("meta"):
+        expected = constructor(config)
+    if {k: type(v) for k, v in model.named_modules()} != {
+        k: type(v) for k, v in expected.named_modules()
+    }:
+        raise ValueError("Model layers do not match the stock decoder configuration")
+    template = expected.state_dict(keep_vars=True)
+    if state.keys() != template.keys():
+        raise ValueError("Model state keys differ from the stock decoder")
+    actual_names, expected_names = {}, {}
+    for name, target in template.items():
+        tensor = state[name]
+        if (
+            tensor.shape != target.shape
+            or tensor.dtype != target.dtype
+            or (tensor.is_floating_point() and tensor.dtype != torch.float32)
+        ):
+            raise ValueError(f"Expected stock shape and FP32 parameters for {name!r}")
+        actual = actual_names.setdefault(id(tensor), name)
+        required = expected_names.setdefault(id(target), name)
+        if actual != required:
+            raise ValueError(f"Model ties disagree with stock decoder at {name!r}")
+    # Visit keys in template order so repeated entries keep the canonical name.
+    return _export_fields({name: state[name] for name in template})

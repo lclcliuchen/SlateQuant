@@ -251,3 +251,59 @@ def test_export_rejects_unknown_model_and_nonlocal_attention(decoder, monkeypatc
     monkeypatch.setattr(export, "_CONFIG_LIMIT", 10)
     with pytest.raises(ValueError, match="JSON byte limit"):
         export._stock_description(model)
+
+
+def test_export_checks_the_stock_schema_without_allocating_a_second_decoder(decoder):
+    from quik import load_stock_model
+
+    model = load_stock_model(decoder)
+    _, constructor, config = export._stock_description(model)
+    seen = []
+
+    def record(config):
+        template = constructor(config)
+        seen.append({p.device.type for p in template.parameters()})
+        return template
+
+    fields = export._checked_fields(model, record, config)
+    assert seen == [{"meta"}]
+    assert len(fields) == len(model.state_dict()) - 1
+    assert "lm_head.weight" not in {f.name for f in fields}
+    by_name = model.state_dict(keep_vars=True)
+    assert all(f.tensor is by_name[f.name] for f in fields)
+
+
+@pytest.mark.parametrize(
+    "fault, reason",
+    [
+        ("untied", "ties"),
+        ("tied", "ties"),
+        ("extra", "keys"),
+        ("resized", "shape"),
+        ("dtype", "FP32"),
+        ("changed", "layers"),
+        ("layer_count", "layer count"),
+    ],
+)
+def test_export_requires_exact_state_topology(decoder, fault, reason):
+    from quik import load_stock_model
+
+    model = load_stock_model(decoder)
+    block = model.model.layers[0]
+    if fault == "untied":
+        model.lm_head.weight = torch.nn.Parameter(model.lm_head.weight.clone())
+    if fault == "tied":
+        block.self_attn.v_proj.weight = block.self_attn.k_proj.weight
+    if fault == "extra":
+        model.register_buffer("unrelated", torch.ones(1))
+    if fault == "resized":
+        block.mlp.down_proj.weight = torch.nn.Parameter(torch.randn(1, 2))
+    if fault == "dtype":
+        model.half()
+    if fault == "changed":
+        block.mlp.act_fn = torch.nn.ReLU()
+    if fault == "layer_count":
+        model.config.num_hidden_layers = 10000
+    _, constructor, config = export._stock_description(model)
+    with pytest.raises(ValueError, match=reason):
+        export._checked_fields(model, constructor, config)
