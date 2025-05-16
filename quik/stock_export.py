@@ -20,6 +20,9 @@ from .stock_import import (
     _IO_BYTES,
     _LENGTH,
     _SINGLE,
+    _inventory,
+    _LocalFile,
+    _model_directory,
 )
 from .transformers_cli import _CONFIG_LIMIT, _stock_config
 
@@ -284,3 +287,26 @@ def _checked_fields(model, constructor, config):
             raise ValueError(f"Model ties disagree with stock decoder at {name!r}")
     # Visit keys in template order so repeated entries keep the canonical name.
     return _export_fields({name: state[name] for name in template})
+
+
+def _verify_stage(stage, files, payload):
+    """Reopen staged bytes and check the reader's view before publication."""
+    with _model_directory(stage) as directory:
+        if set(os.listdir(directory)) != {file.name for file in files}:
+            raise ValueError("Unexpected or missing files in the staged stock model")
+        scratch = memoryview(bytearray(min(_IO_BYTES, max(f.size for f in files))))
+        for file in files:
+            digest = sha256()
+            remaining = file.size
+            with _LocalFile(directory, file.name).open("rb") as stream:
+                while remaining > 0:
+                    chunk = scratch[: min(remaining, len(scratch))]
+                    if stream.readinto(chunk) != len(chunk):
+                        raise ValueError(f"Truncated export file {file.name!r}")
+                    digest.update(chunk)
+                    remaining -= len(chunk)
+                if stream.read(1) or digest.hexdigest() != file.sha256:
+                    raise ValueError(f"Export integrity check failed for {file.name!r}")
+        _, records = _inventory(directory, payload)
+        if sum(t.stop - t.start for t in records.values()) != payload:
+            raise ValueError("Unexpected total size for exported decoder weights")

@@ -307,3 +307,46 @@ def test_export_requires_exact_state_topology(decoder, fault, reason):
     _, constructor, config = export._stock_description(model)
     with pytest.raises(ValueError, match=reason):
         export._checked_fields(model, constructor, config)
+
+
+@pytest.mark.parametrize(
+    "fault, reason",
+    [
+        ("missing", "missing files"),
+        ("stray", "Unexpected"),
+        ("truncated", "Truncated"),
+        ("long", "integrity"),
+        ("config", "integrity"),
+        ("payload", "integrity"),
+        ("index", "integrity"),
+        ("size", "total size"),
+    ],
+)
+def test_verifier_detects_late_writes_and_inventory_mismatch(
+    tmp_path, monkeypatch, fault, reason
+):
+    monkeypatch.setattr(export, "_IO_BYTES", 16)
+    fields = export._export_fields({"a": torch.arange(100), "b": torch.arange(100)})
+    parts = export._partition(fields, 1000, 1600)
+    files = export._write_weights(tmp_path, parts)
+    config = tmp_path / "config.json"
+    files += (export._write_file(config, [b"{}"], 2),)
+    export._verify_stage(tmp_path, files, 1600)
+    last = tmp_path / files[1].name
+    if fault == "missing":
+        last.unlink()
+    elif fault == "stray":
+        (tmp_path / "extra").touch()
+    elif fault == "truncated":
+        last.write_bytes(last.read_bytes()[:-1])
+    elif fault == "long":
+        last.write_bytes(last.read_bytes() + b"!")
+    elif fault == "config":
+        config.write_bytes(b"[]")
+    elif fault in {"payload", "index"}:
+        file = last if fault == "payload" else tmp_path / files[-2].name
+        data = bytearray(file.read_bytes())
+        data[-1] ^= 1
+        file.write_bytes(data)
+    with pytest.raises(ValueError, match=reason):
+        export._verify_stage(tmp_path, files, 1600 + (fault == "size"))
