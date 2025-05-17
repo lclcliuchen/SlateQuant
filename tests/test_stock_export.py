@@ -350,3 +350,30 @@ def test_verifier_detects_late_writes_and_inventory_mismatch(
         file.write_bytes(data)
     with pytest.raises(ValueError, match=reason):
         export._verify_stage(tmp_path, files, 1600 + (fault == "size"))
+
+
+@pytest.mark.parametrize("limit", [None, 4200])
+def test_public_export_round_trip_preserves_ties_and_receipts(decoder, tmp_path, limit):
+    from quik import StockExport, StockFile, load_stock_model, save_stock_model
+
+    model = load_stock_model(decoder)
+    path = tmp_path / "export"
+    payload = sum(p.numel() * p.element_size() for p in model.parameters())
+    report = save_stock_model(
+        path, model, max_shard_bytes=limit, max_tensor_bytes=payload
+    )
+    assert isinstance(report, StockExport)
+    assert report.shards == len(list(path.glob("*.safetensors")))
+    assert (report.shards == 1) == (limit is None)
+    assert report.model_type == "llama" and report.tensor_bytes == payload
+    assert report.tensors == len(list(model.parameters()))
+    assert report.file_bytes == sum(p.stat().st_size for p in path.iterdir())
+    assert all(isinstance(f, StockFile) for f in report.files)
+    assert save_stock_model(tmp_path / "again", model, max_shard_bytes=limit) == report
+    loaded = load_stock_model(path)
+    assert loaded.lm_head.weight is loaded.get_input_embeddings().weight
+    for name, tensor in loaded.state_dict().items():
+        assert torch.equal(tensor, model.state_dict()[name])
+    with pytest.raises(ValueError, match="payload"):
+        save_stock_model(tmp_path / "limited", model, max_tensor_bytes=payload - 1)
+    assert not (tmp_path / "limited").exists()

@@ -5,11 +5,14 @@ import os
 import sys
 from dataclasses import dataclass
 from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import numpy as np
 import torch
 
-from ._shards import _MAX_SHARDS, _shard_limit
+from ._shards import _MAX_SHARDS, _publish_new_directory, _shard_limit, _sync_directory
+from .checkpoint import _DEFAULT_TENSOR_LIMIT
 from .generation import _configuration
 from .model_calibration import _positive_integer
 from .stock_import import (
@@ -310,3 +313,53 @@ def _verify_stage(stage, files, payload):
         _, records = _inventory(directory, payload)
         if sum(t.stop - t.start for t in records.values()) != payload:
             raise ValueError("Unexpected total size for exported decoder weights")
+
+
+@dataclass(frozen=True)
+class StockExport:
+    """A verified local model directory. Tensor bytes exclude all metadata."""
+
+    model_type: str
+    tensors: int
+    tensor_bytes: int
+    shards: int
+    files: tuple[StockFile, ...]
+
+    @property
+    def file_bytes(self):
+        return sum(entry.size for entry in self.files)
+
+
+@torch.no_grad()
+def save_stock_model(
+    path,
+    model,
+    *,
+    max_tensor_bytes=_DEFAULT_TENSOR_LIMIT,
+    max_shard_bytes=None,
+):
+    """Publish a dense FP32 stock CPU decoder in a new local directory.
+
+    Keep the model fixed throughout the call. The tensor budget counts tied
+    parameters once. A shard cap includes the Safetensors header and padding.
+    The model config and optional weight index have separate limits. No
+    tokenizers or custom model code are included.
+    """
+    destination = Path(path)
+    if os.path.lexists(destination):
+        raise FileExistsError(f"Stock export path already exists: {destination}")
+    if max_shard_bytes is not None:
+        _shard_limit(max_shard_bytes)
+    maximum = _positive_integer(max_tensor_bytes, "Checkpoint tensor byte limit")
+    data, constructor, config = _stock_description(model)
+    fields = _checked_fields(model, constructor, config)
+    parts = _partition(fields, max_shard_bytes, maximum)
+    total = sum(part.payload for part in parts)
+    with TemporaryDirectory(dir=destination.parent, prefix=".quik-stock-") as folder:
+        stage = Path(folder)
+        files = (_write_file(stage / "config.json", [data], len(data)),)
+        files += _write_weights(stage, parts)
+        _verify_stage(stage, files, total)
+        _sync_directory(stage)
+        _publish_new_directory(stage, destination)
+    return StockExport(config.model_type, len(fields), total, len(parts), files)
