@@ -23,6 +23,7 @@ def profile_stock_inputs(
     context_size,
     layers=None,
     blocks=None,
+    smoothing_only=False,
     max_windows=32,
     max_profile_bytes=_DEFAULT_PROFILE_BYTES,
     max_template_bytes=_TEMPLATE_LIMIT,
@@ -34,6 +35,8 @@ def profile_stock_inputs(
 
     Read token documents in disjoint windows, preserving short tails. Every
     input token contributes to the statistics, including unscored prompts.
+    With smoothing_only, check each normalization fan-out and profile just
+    its direct consumers in the selected blocks.
     The returned mapping can be saved, merged or ranked directly.
     """
     from .stock_import import load_stock_model
@@ -41,7 +44,11 @@ def profile_stock_inputs(
     context_size = _positive_integer(context_size, "Profile context size")
     max_windows = _positive_integer(max_windows, "Profile window limit")
     max_profile_bytes = _positive_integer(max_profile_bytes, "Profile byte limit")
+    if not isinstance(smoothing_only, bool):
+        raise TypeError("smoothing_only must be a boolean")
     if layers is not None:
+        if smoothing_only:
+            raise ValueError("Smoothing profiles require a block selection")
         if blocks is not None:
             raise ValueError("Choose named layers or decoder blocks")
         if isinstance(layers, str):
@@ -61,7 +68,12 @@ def profile_stock_inputs(
         raise ValueError(
             f"Profile context exceeds the model limit of {geometry.context}"
         )
-    if layers is None:
+    if smoothing_only:
+        from .stock_smoothing import _checked_plan
+
+        selection, _ = _checked_plan(model, plan.blocks)
+        names = selection.layers
+    elif layers is None:
         names = tuple(name for group in plan.groups(model.config) for name in group)
     prefix = model.base_model_prefix + "."
     if any(not name.startswith(prefix) for name in names):

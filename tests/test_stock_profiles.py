@@ -54,6 +54,43 @@ def test_decoder_profiles_capture_all_token_rows_and_tail_windows(decoder, corpu
     )
 
 
+@pytest.mark.parametrize("blocks", [None, [0]])
+def test_smoothing_selection_matches_a_filtered_full_pass(decoder, corpus, blocks):
+    from quik import inspect_stock_smoothing
+
+    plan = inspect_stock_smoothing(decoder, blocks=blocks)
+    all_layers = profile_stock_inputs(decoder, corpus, context_size=3, blocks=blocks)
+    selected = profile_stock_inputs(
+        decoder,
+        corpus,
+        context_size=3,
+        blocks=blocks,
+        smoothing_only=True,
+        max_profile_bytes=plan.profile_bytes,
+    )
+    assert selected == {name: all_layers[name] for name in plan.layers}
+    assert plan.profile_bytes < sum(p.payload_bytes for p in all_layers.values())
+    assert all(p.calls == 3 and p.rows == 7 for p in selected.values())
+    with pytest.raises(ValueError, match="require"):
+        profile_stock_inputs(
+            decoder,
+            corpus,
+            context_size=3,
+            blocks=blocks,
+            smoothing_only=True,
+            max_profile_bytes=plan.profile_bytes - 1,
+        )
+
+
+def test_smoothing_selection_requires_whole_groups():
+    with pytest.raises(ValueError, match="block selection"):
+        profile_stock_inputs(
+            "missing", "missing", context_size=3, layers=[_QUERY], smoothing_only=True
+        )
+    with pytest.raises(TypeError, match="boolean"):
+        profile_stock_inputs("missing", "missing", context_size=3, smoothing_only=1)
+
+
 def test_decoder_profile_limit_stops_before_next_document(decoder, corpus):
     corpus.write_bytes(corpus.read_bytes() + b"invalid\n")
     subset = profile_stock_inputs(
