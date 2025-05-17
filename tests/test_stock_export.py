@@ -377,3 +377,66 @@ def test_public_export_round_trip_preserves_ties_and_receipts(decoder, tmp_path,
     with pytest.raises(ValueError, match="payload"):
         save_stock_model(tmp_path / "limited", model, max_tensor_bytes=payload - 1)
     assert not (tmp_path / "limited").exists()
+
+
+@pytest.mark.parametrize("fault", ["invalid", "full", "corruption", "sync"])
+def test_late_abort_cleans_staging_without_touching_the_input(
+    decoder, tmp_path, monkeypatch, fault
+):
+    from quik import load_stock_model, save_stock_model
+
+    model = load_stock_model(decoder)
+    destination = tmp_path / "output"
+    original = {path: path.read_bytes() for path in decoder.iterdir()}
+
+    def fail(*args):
+        raise OSError("storage error")
+
+    if fault == "invalid":
+        model.model.norm.weight.detach()[-1] = torch.nan
+    elif fault == "sync":
+        monkeypatch.setattr(export, "_sync_directory", fail)
+    else:
+        write = export._write_weights
+
+        def after_writes(stage, parts):
+            files = write(stage, parts)
+            if fault == "full":
+                fail()
+            with (stage / files[-2].name).open("ab") as stream:
+                stream.write(b"x")
+            return files
+
+        monkeypatch.setattr(export, "_write_weights", after_writes)
+
+    with pytest.raises(
+        (OSError, ValueError), match="Non-finite|integrity|storage error"
+    ):
+        save_stock_model(destination, model, max_shard_bytes=4400)
+    assert list(tmp_path.iterdir()) == [decoder]
+    assert {path: path.read_bytes() for path in decoder.iterdir()} == original
+
+
+def test_publication_preserves_concurrent_creator_and_preexisting_paths(
+    decoder, tmp_path, monkeypatch
+):
+    from quik import load_stock_model, save_stock_model
+
+    model = load_stock_model(decoder)
+    destination = tmp_path / "new"
+    finish = export._publish_new_directory
+
+    def conflict(stage, target):
+        target.mkdir()
+        finish(stage, target)
+
+    monkeypatch.setattr(export, "_publish_new_directory", conflict)
+    with pytest.raises(FileExistsError):
+        save_stock_model(destination, model)
+    assert list(destination.iterdir()) == []
+    destination.rmdir()
+    destination.write_bytes(b"owned")
+    with pytest.raises(FileExistsError):
+        save_stock_model(destination, model)
+    assert destination.read_bytes() == b"owned"
+    assert set(tmp_path.iterdir()) == {decoder, destination}
