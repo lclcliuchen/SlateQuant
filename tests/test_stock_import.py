@@ -430,3 +430,29 @@ assert 'transformers' not in sys.modules and 'safetensors' not in sys.modules
         timeout=15,
     )
     assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("family", ("gpt2", "llama", "opt", "falcon", "mistral"))
+@pytest.mark.parametrize("cap", [None, 11000])
+def test_export_can_be_loaded_by_stock_transformers_and_local_reader(
+    tmp_path, family, cap
+):
+    from quik import save_stock_model
+
+    pytest.importorskip("safetensors.torch")
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(41)
+        reference = _model(family)
+    destination = tmp_path / family
+    report = save_stock_model(destination, reference, max_shard_bytes=cap)
+    assert report.model_type == family
+    assert (report.shards > 1) == (cap is not None)
+    if cap is not None:
+        assert (
+            max(f.size for f in report.files if f.name.endswith(".safetensors")) <= cap
+        )
+    restored = type(reference).from_pretrained(
+        destination, local_files_only=True, use_safetensors=True
+    )
+    _assert_same(reference, restored)
+    _assert_same(reference, load_stock_model(destination))
