@@ -29,7 +29,13 @@ def capture(tmp_path, decoder):
 
 @pytest.mark.parametrize(
     ("flags", "size"),
-    [(["--all-blocks"], 7), (["--block", "0"], 7), (["--layer", _QUERY], 1)],
+    [
+        (["--all-blocks"], 7),
+        (["--block", "0"], 7),
+        (["--layer", _QUERY], 1),
+        (["--all-blocks", "--smoothing-only"], 5),
+        (["--block", "0", "--smoothing-only"], 5),
+    ],
 )
 def test_capture_summary_matches_saved_statistics(capture, flags, size, capsys):
     assert main([*capture, *flags]) == 0
@@ -47,6 +53,13 @@ def test_capture_summary_matches_saved_statistics(capture, flags, size, capsys):
         "max_rms": item.rms.max().item(),
         "parameter_sha256": item.parameter_sha256,
     }
+
+
+def test_smoothing_capture_rejects_partial_group_selection(capture, capsys):
+    with pytest.raises(SystemExit):
+        main([*capture, "--layer", _QUERY, "--smoothing-only"])
+    assert "block selection" in capsys.readouterr().err
+    assert not Path(capture[3]).exists()
 
 
 def test_capture_rejects_conflicting_destination_before_source(tmp_path, capsys):

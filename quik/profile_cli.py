@@ -100,6 +100,7 @@ def _capture(args):
         context_size=args.context_size,
         layers=args.layer,
         blocks=args.block,
+        smoothing_only=args.smoothing_only,
         max_windows=args.max_windows,
         max_profile_bytes=args.max_profile_bytes,
         max_template_bytes=args.max_template_bytes,
@@ -162,6 +163,11 @@ def add_profile_commands(commands):
     )
     selection.add_argument(
         "--all-blocks", action="store_true", help="Observe all decoder blocks."
+    )
+    parser.add_argument(
+        "--smoothing-only",
+        action="store_true",
+        help="With --block or --all-blocks, collect only direct normalization consumers.",
     )
     parser.add_argument("--context-size", type=int, required=True)
     parser.add_argument("--max-windows", type=int, default=32)
