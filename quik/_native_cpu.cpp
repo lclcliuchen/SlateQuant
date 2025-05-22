@@ -5,7 +5,7 @@
 #include <initializer_list>
 #include <limits>
 
-#include "_cpu_w4.h"
+#include "_cpu_packed_row.h"
 
 namespace {
 
@@ -78,15 +78,18 @@ class Buffer {
   std::uintptr_t stop_ = 0;
 };
 
-PyObject *project_w4_row(PyObject *, PyObject *arguments) {
+template <bool PackedWeight>
+PyObject *project_row(PyObject *, PyObject *arguments) {
   PyObject *activations, *weights, *activation_scales, *weight_scales;
   PyObject *zero_points, *minimums, *out;
   Py_ssize_t inputs, outputs, groups, width;
   int activation_bits;
-  if (!PyArg_ParseTuple(arguments, "OOOOOOOnnnni:project_w4_row", &activations,
-                        &weights, &activation_scales, &weight_scales,
-                        &zero_points, &minimums, &out, &inputs, &outputs,
-                        &groups, &width, &activation_bits)) {
+  const char *format = PackedWeight ? "OOOOOOOnnnni:project_w4_row"
+                                    : "OOOOOOOnnnni:project_w8_row";
+  if (!PyArg_ParseTuple(arguments, format, &activations, &weights,
+                        &activation_scales, &weight_scales, &zero_points,
+                        &minimums, &out, &inputs, &outputs, &groups, &width,
+                        &activation_bits)) {
     return nullptr;
   }
   if (inputs < 1 || outputs < 1 || width < 1 || width > inputs ||
@@ -102,6 +105,7 @@ PyObject *project_w4_row(PyObject *, PyObject *arguments) {
   }
 
   const auto packed_width = (width + 1) / 2;
+  const auto weight_width = PackedWeight ? packed_width : width;
   const bool packed_activation = activation_bits == 4;
   Buffer activation_codes, weight_codes, activation_steps, weight_steps;
   Buffer shifts, offsets, result;
@@ -109,7 +113,7 @@ PyObject *project_w4_row(PyObject *, PyObject *arguments) {
           activations, "Activation codes", packed_activation ? 'B' : 'b',
           {1, groups, packed_activation ? packed_width : width}) ||
       !weight_codes.acquire<std::uint8_t>(weights, "Weight codes", 'B',
-                                          {outputs, groups, packed_width}) ||
+                                          {outputs, groups, weight_width}) ||
       !activation_steps.acquire<float>(activation_scales, "Activation scales",
                                        'f', {1, groups}) ||
       !weight_steps.acquire<float>(weight_scales, "Weight scales", 'f',
@@ -145,13 +149,15 @@ PyObject *project_w4_row(PyObject *, PyObject *arguments) {
       std::size_t(groups),
       int(width),
   };
-  quik::cpu::project_w4_row(row, activation_bits);
+  quik::cpu::project_dense_row<PackedWeight>(row, activation_bits);
   Py_RETURN_NONE;
 }
 
 PyMethodDef methods[] = {
-    {"project_w4_row", project_w4_row, METH_VARARGS,
+    {"project_w4_row", project_row<true>, METH_VARARGS,
      "Compute one CPU activation row with dense signed four-bit weights."},
+    {"project_w8_row", project_row<false>, METH_VARARGS,
+     "Compute one CPU activation row with dense signed eight-bit weights."},
     {nullptr, nullptr, 0, nullptr},
 };
 

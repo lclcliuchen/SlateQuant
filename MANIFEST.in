@@ -1,2 +1,2 @@
-include quik/_cpu_w4.h
+include quik/_cpu_packed_row.h
 include quik/_native_cpu.cpp

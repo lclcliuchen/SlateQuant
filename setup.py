@@ -14,7 +14,7 @@ if os.environ.get("QUIK_PURE_PYTHON") != "1":
         Extension(
             "quik._native_cpu",
             sources=["quik/_native_cpu.cpp"],
-            depends=["quik/_cpu_w4.h"],
+            depends=["quik/_cpu_packed_row.h"],
             extra_compile_args=flags,
             language="c++",
             optional=True,
