@@ -14,13 +14,16 @@ def _pack_nibbles(values):
     return (nibbles[..., ::2] + 16 * nibbles[..., 1::2]).astype(np.uint8)
 
 
-def _arrays(inputs, width, activation_bits, mode):
+def _arrays(inputs, width, activation_bits, mode, weight_bits=4):
     rng = np.random.default_rng(15734)
     outputs = 3
     groups = (inputs + width - 1) // width
     bound = 1 << (activation_bits - 1)
+    weight_bound = 1 << (weight_bits - 1)
     activation = rng.integers(-bound, bound, (1, groups, width), dtype=np.int8)
-    weights = rng.integers(-8, 8, (outputs, groups, width), dtype=np.int8)
+    weights = rng.integers(
+        -weight_bound, weight_bound, (outputs, groups, width), dtype=np.int8
+    )
     activation_scales = rng.uniform(0.25, 2.0, (1, groups)).astype(np.float32)
     weight_scales = rng.uniform(0.25, 2.0, (outputs, groups)).astype(np.float32)
     zeros = (
@@ -36,7 +39,7 @@ def _arrays(inputs, width, activation_bits, mode):
     result = np.full((1, outputs), 17.0, dtype=np.float64)
     arguments = [
         _pack_nibbles(activation) if activation_bits == 4 else activation,
-        _pack_nibbles(weights),
+        _pack_nibbles(weights) if weight_bits == 4 else weights.view(np.uint8),
         activation_scales,
         weight_scales,
         zeros,
@@ -53,11 +56,14 @@ def _arrays(inputs, width, activation_bits, mode):
 
 @pytest.mark.parametrize(("inputs", "width"), [(1, 1), (33, 33), (97, 32), (131, 65)])
 @pytest.mark.parametrize("activation_bits", [4, 8])
+@pytest.mark.parametrize("weight_bits", [4, 8])
 @pytest.mark.parametrize("mode", ["symmetric", "affine", "min-offset"])
 def test_native_row_matches_independent_integer_and_float64_oracle(
-    inputs, width, activation_bits, mode
+    inputs, width, activation_bits, weight_bits, mode
 ):
-    args, activations, weights = _arrays(inputs, width, activation_bits, mode)
+    args, activations, weights = _arrays(
+        inputs, width, activation_bits, mode, weight_bits
+    )
     _, _, scales, weight_scales, zeros, minimums, result, _, outputs, groups, _, _ = (
         args
     )
@@ -85,7 +91,8 @@ def test_native_row_matches_independent_integer_and_float64_oracle(
     for array in args[:6]:
         if array is not None:
             array.flags.writeable = False
-    assert native.project_w4_row(*args) is None
+    execute = native.project_w4_row if weight_bits == 4 else native.project_w8_row
+    assert execute(*args) is None
     np.testing.assert_array_equal(
         result[0].view(np.int64), np.array(expected).view(np.int64)
     )
@@ -103,6 +110,30 @@ def test_native_row_widens_affine_shift_at_the_group_limit():
         activations, weights, scales, scales, zeros, None, result, width, 1, 1, width, 8
     )
     assert result.item() == (-128 - shift) * -8 * width
+
+
+@pytest.mark.parametrize("shift", [None, -(2**31)])
+def test_native_w8_row_widens_a_saturated_group_dot(shift):
+    width = 131072
+    activations = np.full((1, 1, width), -128, dtype=np.int8)
+    weights = np.full((1, 1, width), 0x80, dtype=np.uint8)
+    scales = np.ones((1, 1), dtype=np.float32)
+    zeros = None if shift is None else np.array([[shift]], dtype=np.int32)
+    result = np.zeros((1, 1), dtype=np.float64)
+    native.project_w8_row(
+        activations, weights, scales, scales, zeros, None, result, width, 1, 1, width, 8
+    )
+    assert result.item() == float((-128 - (shift or 0)) * -128 * width)
+
+
+@pytest.mark.parametrize("weight_bits", [4, 8])
+def test_native_row_rejects_the_other_weight_storage_width(weight_bits):
+    args, _, _ = _arrays(47, 17, 8, "affine", weight_bits)
+    original = args[6].copy()
+    execute = native.project_w8_row if weight_bits == 4 else native.project_w4_row
+    with pytest.raises(ValueError, match="Weight codes"):
+        execute(*args)
+    np.testing.assert_array_equal(args[6], original)
 
 
 @pytest.mark.parametrize(
