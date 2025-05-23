@@ -134,3 +134,40 @@ def test_smoothing_cli_reports_actual_export_and_channel_statistics(
         assert group["minimum"] == min(scale.factors)
         assert group["maximum"] == max(scale.factors)
         assert group["statistics_sha256"] == scale.statistics_sha256
+
+
+@pytest.mark.parametrize(
+    "options, message",
+    [
+        (["--alpha", "nan"], "alpha"),
+        (["--max-factor", "0"], "factor"),
+        (["--max-profile-bytes", "959"], "limit"),
+        (["--max-template-bytes", "1"], "limit"),
+        (["--max-tensor-bytes", "1"], "limit"),
+        (["--max-shard-bytes", "20"], "header"),
+        (["--scale-mode", "unknown"], "invalid choice"),
+    ],
+)
+def test_command_errors_leave_no_export_or_success_report(
+    smooth_args, tmp_path, capsys, options, message
+):
+    with pytest.raises(SystemExit) as error:
+        main([*smooth_args, *options])
+    assert error.value.code == 2
+    result = capsys.readouterr()
+    assert result.out == "" and message in result.err
+    assert not (tmp_path / "folded").exists()
+    assert not list(tmp_path.glob(".quik-stock-*"))
+
+
+def test_command_checks_destination_before_model_and_profile(capsys, tmp_path):
+    existing = tmp_path / "existing"
+    existing.write_bytes(b"other")
+    for path, reason in [
+        (existing, "already exists"),
+        (tmp_path / "absent" / "out", "parent"),
+    ]:
+        with pytest.raises(SystemExit):
+            main(["smooth-stock", "absent", "absent", str(path), "--all-blocks"])
+        assert reason in capsys.readouterr().err
+    assert existing.read_bytes() == b"other"
