@@ -5,7 +5,11 @@ from dataclasses import asdict
 from pathlib import Path
 
 from .checkpoint import _DEFAULT_TENSOR_LIMIT
-from .stock_smoothing import inspect_stock_smoothing
+from .profile_archive import load_input_profiles
+from .profiles import _DEFAULT_PROFILE_BYTES
+from .smoothing import _DEFAULT_FACTOR
+from .stock_export import save_stock_model
+from .stock_smoothing import inspect_stock_smoothing, smooth_stock_model
 from .transformers_cli import _TEMPLATE_LIMIT
 
 
@@ -22,6 +26,51 @@ def _inspect(args):
     print(
         json.dumps({**asdict(plan), "layers": plan.layers}, indent=2, allow_nan=False)
     )
+
+
+def _scale_summary(scale):
+    return {
+        **asdict(scale.group),
+        "rows": scale.rows,
+        "statistics_sha256": scale.statistics_sha256,
+        "channels": len(scale.factors),
+        "adjusted": sum(factor != 1.0 for factor in scale.factors),
+        "minimum": min(scale.factors),
+        "maximum": max(scale.factors),
+    }
+
+
+def _smooth(args):
+    path = args.destination
+    if path.exists() or path.is_symlink():
+        raise FileExistsError(f"Stock export path already exists: {path}")
+    if not path.parent.is_dir():
+        raise ValueError("Stock export requires an existing parent directory")
+    profiles = load_input_profiles(
+        args.profile, max_profile_bytes=args.max_profile_bytes
+    )
+    result = smooth_stock_model(
+        args.source,
+        profiles,
+        alpha=args.alpha,
+        max_factor=args.max_factor,
+        scale_mode=args.scale_mode,
+        **_limits(args),
+    )
+    report = {
+        "alpha": result.alpha,
+        "max_factor": result.max_factor,
+        "scale_mode": result.scale_mode,
+        "groups": [_scale_summary(scale) for scale in result.scales],
+    }
+    receipt = save_stock_model(
+        path,
+        result.model,
+        max_tensor_bytes=args.max_tensor_bytes,
+        max_shard_bytes=args.max_shard_bytes,
+    )
+    report["export"] = {**asdict(receipt), "file_bytes": receipt.file_bytes}
+    print(json.dumps(report, indent=2, allow_nan=False))
 
 
 def _model_options(parser):
@@ -44,3 +93,31 @@ def add_smoothing_commands(commands):
     )
     _model_options(inspect)
     inspect.set_defaults(handler=_inspect)
+
+    smooth = commands.add_parser(
+        "smooth-stock",
+        help="Fold shared input scales and export a new dense Safetensors decoder.",
+    )
+    _model_options(smooth)
+    smooth.add_argument("profile", type=Path, help="Original decoder input profiles.")
+    smooth.add_argument("destination", type=Path, help="New output directory.")
+    smooth.add_argument(
+        "--alpha",
+        type=float,
+        default=0.5,
+        help="Activation exponent between zero and one.",
+    )
+    smooth.add_argument(
+        "--max-factor",
+        type=float,
+        default=_DEFAULT_FACTOR,
+        help="Cap the scale and its reciprocal from 1 to 256.",
+    )
+    smooth.add_argument(
+        "--scale-mode", choices=("power-of-two", "continuous"), default="power-of-two"
+    )
+    smooth.add_argument("--max-profile-bytes", type=int, default=_DEFAULT_PROFILE_BYTES)
+    smooth.add_argument(
+        "--max-shard-bytes", type=int, help="Byte cap per output weight file."
+    )
+    smooth.set_defaults(handler=_smooth)

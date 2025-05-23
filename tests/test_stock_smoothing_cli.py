@@ -64,3 +64,73 @@ def test_smoothing_plan_requires_valid_selection_and_budgets(decoder, capsys, fl
     assert error.value.code == 2
     output = capsys.readouterr()
     assert not output.out and "error:" in output.err
+
+
+@pytest.fixture
+def smooth_args(decoder, tmp_path):
+    from quik import profile_stock_inputs, save_input_profiles
+
+    docs = tmp_path / "fit"
+    docs.write_bytes(b"[1,2,3,4]\n[8,9]\n")
+    profile = tmp_path / "fit.ap"
+    inputs = profile_stock_inputs(decoder, docs, context_size=3, smoothing_only=True)
+    save_input_profiles(profile, inputs)
+    return [
+        "smooth-stock",
+        str(decoder),
+        str(profile),
+        str(tmp_path / "folded"),
+        "--all-blocks",
+    ]
+
+
+@pytest.mark.parametrize("mode", ["power-of-two", "continuous"])
+def test_smoothing_cli_reports_actual_export_and_channel_statistics(
+    smooth_args, tmp_path, capsys, mode
+):
+    from hashlib import sha256
+
+    import torch
+
+    from quik import load_stock_model, smooth_stock_model
+
+    assert (
+        main(
+            [
+                *smooth_args,
+                "--scale-mode",
+                mode,
+                "--alpha",
+                "0.75",
+                "--max-factor",
+                "4",
+                "--max-shard-bytes",
+                "4200",
+            ]
+        )
+        == 0
+    )
+    report = json.loads(capsys.readouterr().out)
+    assert report["alpha"] == 0.75 and report["scale_mode"] == mode
+    assert report["max_factor"] == 4
+    exported = report["export"]
+    path = tmp_path / "folded"
+    assert exported["shards"] > 1
+    assert sum(p.stat().st_size for p in path.iterdir()) == exported["file_bytes"]
+    for item in exported["files"]:
+        assert sha256((path / item["name"]).read_bytes()).hexdigest() == item["sha256"]
+    actual = load_stock_model(path)
+    profiles = load_input_profiles(smooth_args[2])
+    expected = smooth_stock_model(
+        smooth_args[1], profiles, alpha=0.75, max_factor=4, scale_mode=mode
+    )
+    for name, value in actual.state_dict().items():
+        assert torch.equal(expected.model.state_dict()[name], value)
+    assert len(report["groups"]) == 2
+    for group, scale in zip(report["groups"], expected.scales):
+        assert group["rows"] == 6
+        assert group["channels"] == 16
+        assert group["adjusted"] == 16 - scale.factors.count(1.0)
+        assert group["minimum"] == min(scale.factors)
+        assert group["maximum"] == max(scale.factors)
+        assert group["statistics_sha256"] == scale.statistics_sha256
