@@ -191,22 +191,23 @@ def test_native_row_rejects_result_aliasing_an_input():
 
 
 @pytest.mark.parametrize(
-    ("activation_bits", "mode", "dtype", "group_size"),
+    ("weight_bits", "activation_bits", "mode", "dtype", "group_size"),
     [
-        (4, "symmetric", None, 71),
-        (8, "symmetric", None, 33),
-        (4, "affine", None, 33),
-        (8, "affine", None, 33),
-        (4, "min-offset", "float16", 33),
-        (4, "min-offset", "bfloat16", 33),
+        ((4, 4, 4), 4, "symmetric", None, 71),
+        ((8, 8, 8), 8, "symmetric", None, 33),
+        ((4, 8, 4), 4, "affine", None, 33),
+        ((8, 4, 8), 8, "affine", None, 33),
+        ((4, 4, 4), 4, "min-offset", "float16", 33),
+        ((4, 4, 4), 4, "min-offset", "bfloat16", 33),
+        ((8, 8, 8), 8, "min-offset", "float16", 33),
+        ((8, 8, 8), 8, "min-offset", "bfloat16", 33),
     ],
 )
 def test_native_dispatch_matches_portable_raw_and_prepared_projection(
-    monkeypatch, activation_bits, mode, dtype, group_size
+    monkeypatch, weight_bits, activation_bits, mode, dtype, group_size
 ):
     rng = torch.Generator().manual_seed(55398)
     options = {
-        "bits": 4,
         "activation_bits": activation_bits,
         "activation_mode": mode,
         "activation_dtype": dtype,
@@ -217,9 +218,12 @@ def test_native_dispatch_matches_portable_raw_and_prepared_projection(
         name: PackedProjection.from_weight(
             torch.randn(outputs, 71, generator=rng),
             bias=torch.randn(outputs, generator=rng),
+            bits=bits,
             **options,
         )
-        for name, outputs in (("query", 35), ("key", 13), ("value", 7))
+        for name, outputs, bits in zip(
+            ("query", "key", "value"), (35, 13, 7), weight_bits, strict=True
+        )
     }
     query = layers["query"]
     saved = query.state_dict()
@@ -233,18 +237,24 @@ def test_native_dispatch_matches_portable_raw_and_prepared_projection(
     raw[3] = 70000
     prepared = query.prepare_activations(raw)
     with monkeypatch.context() as portable:
-        portable.setattr(_cpu, "_NATIVE_W4_ROW", None)
+        portable.setattr(_cpu, "_NATIVE_ROWS", {})
         expected = run_projections(layers, raw)
 
     calls = []
-    operation = _cpu._NATIVE_W4_ROW
-    assert operation is not None
+    assert set(_cpu._NATIVE_ROWS) == {4, 8}
 
-    def record(*args):
-        calls.append((args[1].shape[0], args[-1]))
-        return operation(*args)
+    def track(precision, operation):
+        def record(*args):
+            calls.append((precision, args[1].shape[0], args[-1]))
+            return operation(*args)
 
-    monkeypatch.setattr(_cpu, "_NATIVE_W4_ROW", record)
+        return record
+
+    monkeypatch.setattr(
+        _cpu,
+        "_NATIVE_ROWS",
+        {bits: track(bits, operation) for bits, operation in _cpu._NATIVE_ROWS.items()},
+    )
     for argument in (raw, prepared):
         actual = run_projections(layers, argument)
         for name in layers:
@@ -253,7 +263,9 @@ def test_native_dispatch_matches_portable_raw_and_prepared_projection(
                 expected[name].contiguous().view(torch.int32),
             )
     assert calls == [
-        (outputs, bits) for bits in (8, activation_bits) for outputs in (35, 13, 7)
+        (weight_precision, outputs, activation_storage)
+        for activation_storage in (8, activation_bits)
+        for weight_precision, outputs in zip(weight_bits, (35, 13, 7), strict=True)
     ]
     assert torch.equal(
         query(raw).view(torch.int32), expected["query"].view(torch.int32)
@@ -274,11 +286,17 @@ def test_native_dispatch_leaves_ineligible_projections_to_portable_kernels(monke
     def unexpected(*args):
         pytest.fail("The native kernel received an ineligible projection")
 
-    monkeypatch.setattr(_cpu, "_NATIVE_W4_ROW", unexpected)
+    monkeypatch.setattr(_cpu, "_NATIVE_ROWS", {4: unexpected, 8: unexpected})
     monkeypatch.setattr(projection, "_CPU_ACTIVATION_TILE_ELEMENTS", 16)
     torch.testing.assert_close(dense(raw), expected_batch, atol=0, rtol=0)
     torch.testing.assert_close(dense(raw[0]), expected_one, atol=0, rtol=0)
     for name, actual in run_projections(bank, raw[0]).items():
+        torch.testing.assert_close(actual, expected_bank[name], atol=0, rtol=0)
+    monkeypatch.setattr(_cpu, "_NATIVE_ROWS", {4: unexpected})
+    partial = {"dense": dense, "w8": w8}
+    for name, actual in run_projections(
+        partial, dense.prepare_activations(raw[0])
+    ).items():
         torch.testing.assert_close(actual, expected_bank[name], atol=0, rtol=0)
 
 
@@ -286,7 +304,7 @@ def test_native_dispatch_falls_back_when_torch_has_no_numpy_adapter(monkeypatch)
     layer = PackedProjection.from_weight(torch.eye(9), bits=4, group_size=4)
     values = torch.arange(9.0)
     with monkeypatch.context() as portable:
-        portable.setattr(_cpu, "_NATIVE_W4_ROW", None)
+        portable.setattr(_cpu, "_NATIVE_ROWS", {})
         expected = layer(values)
 
     attempts = []
@@ -301,7 +319,7 @@ def test_native_dispatch_falls_back_when_torch_has_no_numpy_adapter(monkeypatch)
     _cpu._numpy_buffers_available.cache_clear()
     try:
         monkeypatch.setattr(torch.Tensor, "numpy", no_numpy)
-        monkeypatch.setattr(_cpu, "_NATIVE_W4_ROW", unexpected)
+        monkeypatch.setattr(_cpu, "_NATIVE_ROWS", {4: unexpected})
         for _ in range(2):
             assert torch.equal(
                 layer(values).view(torch.int32), expected.view(torch.int32)

@@ -264,7 +264,7 @@ def test_shared_cpu_execution_preserves_custom_weight_decoding(
 def test_single_row_joins_dense_weights_only_within_the_decode_budget(
     monkeypatch, mode, weight_bits, activation_bits, dtype
 ):
-    monkeypatch.setattr(_cpu, "_NATIVE_W4_ROW", None)
+    monkeypatch.setattr(_cpu, "_NATIVE_ROWS", {})
     rng = torch.Generator().manual_seed(8911)
     layers = {
         name: PackedProjection.from_weight(
@@ -321,7 +321,7 @@ def test_single_row_joins_dense_weights_only_within_the_decode_budget(
 
 
 def test_single_row_join_falls_back_on_an_unsupported_batched_dot(monkeypatch):
-    monkeypatch.setattr(_cpu, "_NATIVE_W4_ROW", None)
+    monkeypatch.setattr(_cpu, "_NATIVE_ROWS", {})
     values = torch.arange(7.0)
     layers = {
         "query": PackedProjection.from_weight(torch.eye(7), group_size=3),

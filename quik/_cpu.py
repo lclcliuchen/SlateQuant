@@ -8,9 +8,13 @@ from functools import cache
 import torch
 
 try:
-    from ._native_cpu import project_w4_row as _NATIVE_W4_ROW
+    from . import _native_cpu
 except ImportError:
-    _NATIVE_W4_ROW = None
+    _NATIVE_ROWS = {}
+else:
+    _NATIVE_ROWS = {4: _native_cpu.project_w4_row}
+    if hasattr(_native_cpu, "project_w8_row"):
+        _NATIVE_ROWS[8] = _native_cpu.project_w8_row
 
 _INT8_MM = getattr(torch, "_int_mm", None)
 _MAX_INT8_DOT_WIDTH = ((1 << 31) - 1) // (128 * 128)
@@ -83,9 +87,13 @@ def _numpy_buffers_available():
     return True
 
 
-def use_native_w4_row():
-    """Check the optional CPU kernel and the PyTorch buffer adapter."""
-    return _NATIVE_W4_ROW is not None and _numpy_buffers_available()
+def use_native_rows(projections):
+    """Check the installed row kernels and the PyTorch buffer adapter."""
+    return (
+        bool(_NATIVE_ROWS)
+        and all(layer.shape.bits in _NATIVE_ROWS for layer in projections)
+        and _numpy_buffers_available()
+    )
 
 
 def _buffer(tensor):
@@ -94,14 +102,14 @@ def _buffer(tensor):
     return None
 
 
-def native_w4_rows(projections, groups, activation_bits):
-    """Return FP64 group sums from the CPU W4 single-row kernel."""
+def native_rows(projections, groups, activation_bits):
+    """Return FP64 group sums from the CPU single-row kernels."""
     activations, activation_scales, zero_points, minimums = map(_buffer, groups)
     outputs = []
     for layer in projections:
         shape = layer.shape
         result = torch.empty((1, shape.outputs), dtype=torch.float64, device="cpu")
-        _NATIVE_W4_ROW(
+        _NATIVE_ROWS[shape.bits](
             activations,
             _buffer(layer.codes),
             activation_scales,
