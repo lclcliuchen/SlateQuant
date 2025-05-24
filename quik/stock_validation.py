@@ -1,0 +1,129 @@
+"""Replay a bounded set of stock decoder predictions across an in-place change."""
+
+from contextlib import closing
+from dataclasses import dataclass
+from itertools import islice
+from pathlib import Path
+
+import torch
+
+from .causal import CausalWindow, _window_sizes, iter_causal_windows
+from .evaluation import _tolerance
+from .generation import _configuration
+from .model_calibration import _positive_integer
+from .stock_evaluation import (
+    _DEFAULT_DOCUMENT_TOKENS,
+    _DEFAULT_LINE_BYTES,
+    iter_stock_token_documents,
+    stock_causal_forward,
+)
+
+_DEFAULT_REFERENCE_BYTES = 64 << 20
+
+
+@dataclass(frozen=True)
+class StockLogitCheck:
+    """Bounded next-token validation on a local JSONL document stream.
+
+    The byte cap applies separately to retained reference tensors and the
+    logits produced by any one forward pass. Absolute and relative limits
+    apply to every vocabulary entry at each selected position.
+    """
+
+    documents: str | Path
+    context_size: int
+    stride: int | None = None
+    max_windows: int = 32
+    max_reference_bytes: int = _DEFAULT_REFERENCE_BYTES
+    max_line_bytes: int = _DEFAULT_LINE_BYTES
+    max_document_tokens: int = _DEFAULT_DOCUMENT_TOKENS
+    atol: float = 0.0
+    rtol: float = 0.0
+    require_top1: bool = True
+
+    def __post_init__(self):
+        _window_sizes(self.context_size, self.stride)
+        _positive_integer(self.max_windows, "Validation window limit")
+        _positive_integer(self.max_reference_bytes, "Validation reference byte limit")
+        _positive_integer(self.max_line_bytes, "Validation line byte limit")
+        _positive_integer(self.max_document_tokens, "Validation document token limit")
+        _tolerance(self.atol, "Absolute logit tolerance")
+        _tolerance(self.rtol, "Relative logit tolerance")
+        if not isinstance(self.require_top1, bool):
+            raise TypeError("require_top1 must be a boolean")
+
+
+@dataclass(frozen=True)
+class _ReferenceWindow:
+    window: CausalWindow
+    logits: torch.Tensor
+
+
+@dataclass(frozen=True)
+class _Reference:
+    options: StockLogitCheck
+    windows: int
+    retained_bytes: int
+    entries: tuple[_ReferenceWindow, ...]
+
+
+def _logits(model, window, vocabulary):
+    scores = stock_causal_forward(model, window).logits
+    if (
+        scores.dtype != torch.float32
+        or scores.shape != (1, len(window.input_ids), vocabulary)
+        or scores.device.type != "cpu"
+    ):
+        raise ValueError("Validation requires one FP32 CPU logit vector per token")
+    positions = window.score_mask[1:].nonzero().flatten()
+    selected = scores[0].index_select(0, positions)
+    if not torch.isfinite(selected).all():
+        raise ValueError("Non-finite stock logits at a validation target")
+    return selected
+
+
+@torch.no_grad()
+def _capture_reference(model, options):
+    if not isinstance(options, StockLogitCheck):
+        raise TypeError("Expected a StockLogitCheck")
+    spec = _configuration(model.config, 4)
+    if options.context_size > spec.context:
+        raise ValueError("Logit validation exceeds the decoder context limit")
+    corpus = iter_stock_token_documents(
+        options.documents,
+        vocabulary_size=spec.vocabulary,
+        max_line_bytes=options.max_line_bytes,
+        max_document_tokens=options.max_document_tokens,
+    )
+    windows = (
+        window
+        for doc in corpus
+        for window in iter_causal_windows(
+            doc, context_size=options.context_size, stride=options.stride
+        )
+    )
+    entries = []
+    used = seen = 0
+    with closing(corpus):
+        for window in islice(windows, options.max_windows):
+            seen += 1
+            targets = int(window.score_mask.sum())
+            if not targets:
+                continue
+            length = len(window.input_ids)
+            row_bytes = 4 * spec.vocabulary
+            if length * row_bytes > options.max_reference_bytes:
+                raise ValueError("Validation forward logits exceed the byte limit")
+            # Retain IDs, the exact target mask and a compact copy of selected logits.
+            used += length * (
+                window.input_ids.element_size() + window.score_mask.element_size()
+            )
+            used += targets * row_bytes
+            if used > options.max_reference_bytes:
+                raise ValueError("Validation reference tensors exceed the byte limit")
+            entries.append(
+                _ReferenceWindow(window, _logits(model, window, spec.vocabulary))
+            )
+    if not entries:
+        raise ValueError("Validation needs a scored next-token target")
+    return _Reference(options, seen, used, tuple(entries))
