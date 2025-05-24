@@ -43,16 +43,18 @@ snapshot = layer.prepare_activations(activations)
 assert torch.equal(output, layer(snapshot))
 ```
 
-The native CPU path applies to dense W4 weights with one input row after
-flattening the leading input dimensions. It accepts A4 and A8 activations
-in symmetric and affine modes, and A4 in minimum-offset mode. Residual
-features and bias use the regular float64 epilogue and return float32.
+The native CPU path applies to dense W4 and W8 weights with one input row
+after flattening the leading input dimensions. It accepts A4 and A8
+activations in symmetric and affine modes. Minimum-offset mode uses
+matching activation and weight precisions. Residual features and bias
+use the regular float64 epilogue and return float32.
 Raw inputs can use this path when their padded group geometry fits the
 activation work buffer. `run_projections` can use it for a compatible
-bank of dense W4 layers on the same token.
+bank of dense layers on the same token, including banks with mixed weight
+precisions.
 
-The kernel reads signed nibbles from packed weight bytes. It forms integer
-products and widened zero-point corrections, then accumulates scaled
+The kernel reads signed nibbles for W4 and signed bytes for W8. It forms
+integer products and widened zero-point corrections, then accumulates scaled
 groups in float64 in input order. Prepared snapshots preserve their
 packed activation bytes. Native and Torch output tensors follow the same
 shape, precision, and rounding contract.
