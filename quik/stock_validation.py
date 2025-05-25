@@ -127,3 +127,66 @@ def _capture_reference(model, options):
     if not entries:
         raise ValueError("Validation needs a scored next-token target")
     return _Reference(options, seen, used, tuple(entries))
+
+
+@dataclass(frozen=True)
+class StockLogitReport:
+    """Elementwise errors and decisions on the same held-out predictions."""
+
+    windows: int
+    scored_windows: int
+    scored_tokens: int
+    vocabulary: int
+    reference_bytes: int
+    atol: float
+    rtol: float
+    max_absolute_error: float
+    differing_values: int
+    outside_tolerance: int
+    top1_changes: int
+    require_top1: bool
+
+    @property
+    def accepted(self):
+        return self.outside_tolerance == 0 and (
+            not self.require_top1 or self.top1_changes == 0
+        )
+
+
+@torch.no_grad()
+def _compare_reference(model, reference):
+    """Evaluate retained windows in order without touching the document file."""
+    options = reference.options
+    vocabulary = _configuration(model.config, 4).vocabulary
+    largest = 0.0
+    changes = violations = differing = scored = 0
+    for entry in reference.entries:
+        expected = entry.logits
+        if vocabulary != expected.shape[1]:
+            raise ValueError("Validation vocabulary changed after reference capture")
+        result = _logits(model, entry.window, vocabulary)
+        changes += int((result.argmax(-1) != expected.argmax(-1)).sum())
+        scored += len(result)
+        # Keep the FP64 comparison workspace independent of context length.
+        for left, right in zip(result.split(16), expected.split(16)):
+            baseline = right.double()
+            error = (left.double() - baseline).abs_()
+            largest = max(largest, error.max().item())
+            differing += int(torch.count_nonzero(error))
+            allowed = baseline.abs_().mul_(options.rtol).add_(options.atol)
+            violations += int((error > allowed).sum())
+        del result, left, right
+    return StockLogitReport(
+        windows=reference.windows,
+        scored_windows=len(reference.entries),
+        scored_tokens=scored,
+        vocabulary=vocabulary,
+        reference_bytes=reference.retained_bytes,
+        atol=float(options.atol),
+        rtol=float(options.rtol),
+        max_absolute_error=largest,
+        differing_values=differing,
+        outside_tolerance=violations,
+        top1_changes=changes,
+        require_top1=options.require_top1,
+    )

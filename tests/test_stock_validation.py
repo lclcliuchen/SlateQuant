@@ -82,3 +82,60 @@ def test_window_limit_counts_masked_context_and_does_not_read_a_later_line(
 def test_logit_validation_options_fail_before_opening_corpus(check, kwargs):
     with pytest.raises((ValueError, TypeError)):
         replace(check, **kwargs)
+
+
+def test_validation_replays_captured_tokens_even_after_input_removal(decoder, check):
+    from quik.stock_validation import _compare_reference
+
+    model = load_stock_model(decoder)
+    reference = _capture_reference(model, check)
+    check.documents.unlink()
+    report = _compare_reference(model, reference)
+    assert report.accepted and report.reference_bytes == reference.retained_bytes
+    assert report.windows == 4 and report.scored_windows == 3
+    assert report.scored_tokens == 5 and report.vocabulary == 61
+    assert (
+        report.differing_values == report.top1_changes == report.outside_tolerance == 0
+    )
+    assert report.max_absolute_error == 0.0
+
+
+def test_logit_and_argmax_gates_reject_independently(decoder, check):
+    from quik.stock_validation import _compare_reference
+
+    model = load_stock_model(decoder)
+    reference = _capture_reference(model, check)
+    with torch.no_grad():
+        model.lm_head.weight.zero_()
+    strict = _compare_reference(model, reference)
+    baseline = torch.cat([entry.logits for entry in reference.entries])
+    assert not strict.accepted
+    assert strict.max_absolute_error == baseline.abs().max().item()
+    assert (
+        strict.differing_values
+        == strict.outside_tolerance
+        == torch.count_nonzero(baseline)
+    )
+    assert strict.top1_changes == int((baseline.argmax(-1) != 0).sum()) > 0
+    for tolerances in ({"atol": strict.max_absolute_error}, {"rtol": 1.0}):
+        options = replace(check, **tolerances)
+        relaxed = _compare_reference(model, replace(reference, options=options))
+        assert not relaxed.accepted and relaxed.outside_tolerance == 0
+        options = replace(options, require_top1=False)
+        assert _compare_reference(model, replace(reference, options=options)).accepted
+
+
+def test_invalid_or_changed_validation_outputs_are_rejected(decoder, check):
+    from quik.stock_validation import _compare_reference
+
+    model = load_stock_model(decoder)
+    reference = _capture_reference(model, check)
+    model.config.vocab_size += 1
+    with pytest.raises(ValueError, match="vocabulary changed"):
+        _compare_reference(model, reference)
+    with pytest.raises(ValueError, match="vector per token"):
+        _capture_reference(model, check)
+    model.config.vocab_size -= 1
+    model.lm_head.weight.detach()[0] = torch.nan
+    with pytest.raises(ValueError, match="Non-finite"):
+        _compare_reference(model, reference)
