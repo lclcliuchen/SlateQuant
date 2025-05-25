@@ -22,6 +22,12 @@ from .smoothing import (
 from .stock_blocks import _LAYOUTS, StockBlockPlan
 from .stock_calibration import _backbone
 from .stock_import import load_stock_model
+from .stock_validation import (
+    StockLogitCheck,
+    StockLogitReport,
+    _capture_reference,
+    _compare_reference,
+)
 from .transformers_cli import _TEMPLATE_LIMIT
 
 
@@ -281,6 +287,19 @@ class SmoothedStockModel:
     max_factor: float
     scale_mode: str
     scales: tuple[StockScale, ...]
+    validation: StockLogitReport | None = None
+
+
+class SmoothingValidationError(ValueError):
+    """The transformed decoder failed its requested logit checks."""
+
+    def __init__(self, report):
+        self.report = report
+        super().__init__(
+            f"Smoothing validation failed over {report.scored_tokens} targets "
+            f"({report.outside_tolerance} logits outside tolerance, "
+            f"{report.top1_changes} changed first choices)"
+        )
 
 
 def _fold_group(model, group, targets, factors):
@@ -305,6 +324,7 @@ def smooth_stock_model(
     alpha=0.5,
     max_factor=_DEFAULT_FACTOR,
     scale_mode="power-of-two",
+    validation: StockLogitCheck | None = None,
     max_template_bytes=_TEMPLATE_LIMIT,
     max_tensor_bytes=_DEFAULT_TENSOR_LIMIT,
 ):
@@ -314,12 +334,16 @@ def smooth_stock_model(
     and multiply every directly consuming projection's input columns by it.
     Projection biases and the residual paths stay intact. Scales come from the
     original model's input statistics. Recollect profiles before using them
-    for any later packing pass on the transformed model.
+    for any later packing pass on the transformed model. Supply a StockLogitCheck
+    to compare selected positions before and after the fold. Failed checks raise
+    SmoothingValidationError with a report and do not return a transformed model.
     """
     alpha = _in_range(alpha, 0.0, 1.0, "Smoothing alpha")
     limit = _in_range(max_factor, 1.0, _FACTOR_LIMIT, "Maximum smoothing factor")
     if scale_mode not in ("continuous", "power-of-two"):
         raise ValueError("Scale mode must be continuous or power-of-two")
+    if validation is not None and not isinstance(validation, StockLogitCheck):
+        raise TypeError("Expected a StockLogitCheck")
     profiles = _profile_set(input_profiles, float("inf"))
     model = load_stock_model(
         source, max_template_bytes=max_template_bytes, max_tensor_bytes=max_tensor_bytes
@@ -335,8 +359,18 @@ def smooth_stock_model(
                 group, profile.rows, profile.statistics_sha256, tuple(factors.tolist())
             )
         )
+    reference = (
+        _capture_reference(model, validation) if validation is not None else None
+    )
     for scale in scales:
         factors = torch.tensor(scale.factors, dtype=torch.float32, device="cpu")
         _fold_group(model, scale.group, targets, factors)
     _verify_fanouts(model, plan.groups)
-    return SmoothedStockModel(model, plan, alpha, limit, scale_mode, tuple(scales))
+    report = None
+    if reference is not None:
+        report = _compare_reference(model, reference)
+        if not report.accepted:
+            raise SmoothingValidationError(report)
+    return SmoothedStockModel(
+        model, plan, alpha, limit, scale_mode, tuple(scales), report
+    )

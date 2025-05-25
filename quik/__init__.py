@@ -82,6 +82,7 @@ from .stock_import import load_stock_model
 from .stock_profiles import profile_stock_inputs
 from .stock_smoothing import (
     SmoothedStockModel,
+    SmoothingValidationError,
     StockScale,
     StockSmoothingGroup,
     StockSmoothingPlan,
@@ -89,6 +90,7 @@ from .stock_smoothing import (
     smooth_stock_model,
     stock_smoothing_groups,
 )
+from .stock_validation import StockLogitCheck, StockLogitReport
 
 __version__ = "2.0.0"
 __all__ = [
@@ -118,10 +120,13 @@ __all__ = [
     "SmoothedStockModel",
     "SmoothingCalibrationResult",
     "SmoothingTrial",
+    "SmoothingValidationError",
     "StockBlockPlan",
     "StockBudgetResult",
     "StockExport",
     "StockFile",
+    "StockLogitCheck",
+    "StockLogitReport",
     "StockPrecisionPlan",
     "StockScale",
     "StockSmoothingGroup",

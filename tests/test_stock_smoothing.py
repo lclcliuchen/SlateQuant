@@ -304,3 +304,47 @@ def test_dense_smoothing_changes_only_consumers_and_preserves_outputs(
 def test_smoothing_settings_fail_before_reading_weights(options):
     with pytest.raises(ValueError):
         smooth_stock_model("absent", {}, **options)
+
+
+def test_logit_validation_is_optional_and_returns_a_checked_result(
+    decoder, profile_inputs, tmp_path
+):
+    from quik import StockLogitCheck, StockLogitReport
+
+    source = tmp_path / "check"
+    source.write_bytes(b"[9,10,11,12,13,14,15]\n[4,3,2]\n")
+    check = StockLogitCheck(source, context_size=4, stride=2)
+    result = smooth_stock_model(decoder, profile_inputs, validation=check)
+    assert isinstance(result.validation, StockLogitReport)
+    assert result.validation.accepted and result.validation.scored_tokens == 8
+    assert result.validation.top1_changes == result.validation.differing_values == 0
+    assert smooth_stock_model(decoder, profile_inputs).validation is None
+    with pytest.raises(TypeError, match="StockLogitCheck"):
+        smooth_stock_model("missing", {}, validation={})
+
+
+def test_logit_gate_rejects_a_changed_projection_without_altering_the_source(
+    decoder, profile_inputs, tmp_path, monkeypatch
+):
+    import quik.stock_smoothing as runtime
+    from quik import SmoothingValidationError, StockLogitCheck
+
+    path = tmp_path / "gate"
+    path.write_bytes(b"[17,22,23,11]\n")
+    before = load_stock_model(decoder).state_dict()
+    original = runtime._fold_group
+
+    def break_weight(model, group, targets, factors):
+        original(model, group, targets, factors)
+        model.get_submodule(group.projections[-1]).weight.zero_()
+
+    monkeypatch.setattr(runtime, "_fold_group", break_weight)
+    check = StockLogitCheck(path, context_size=4)
+    with pytest.raises(SmoothingValidationError) as caught:
+        smooth_stock_model(decoder, profile_inputs, validation=check)
+    report = caught.value.report
+    assert not report.accepted and report.max_absolute_error > 0
+    assert report.outside_tolerance > 0
+    assert report.scored_tokens == 3
+    for name, tensor in load_stock_model(decoder).state_dict().items():
+        assert torch.equal(tensor, before[name])
