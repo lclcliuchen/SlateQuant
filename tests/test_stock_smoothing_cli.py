@@ -171,3 +171,73 @@ def test_command_checks_destination_before_model_and_profile(capsys, tmp_path):
             main(["smooth-stock", "absent", "absent", str(path), "--all-blocks"])
         assert reason in capsys.readouterr().err
     assert existing.read_bytes() == b"other"
+
+
+def test_checked_export_honors_masks_and_overlap(smooth_args, tmp_path, capsys):
+    checks = tmp_path / "check.jsonl"
+    checks.write_bytes(
+        b'{"tokens":[1,2,3,4,5,6],"score_mask":[false,false,true,true,true,true]}\n'
+    )
+    assert (
+        main(
+            [
+                *smooth_args,
+                "--validate",
+                str(checks),
+                "--context-size",
+                "4",
+                "--stride",
+                "2",
+            ]
+        )
+        == 0
+    )
+    report = json.loads(capsys.readouterr().out)
+    assert report["status"] == "exported"
+    validation = report["validation"]
+    assert validation["scored_tokens"] == 4 and validation["windows"] == 2
+    assert validation["top1_changes"] == validation["outside_tolerance"] == 0
+    assert validation["require_top1"]
+    assert validation["rtol"] == validation["atol"] == 0
+    assert (tmp_path / "folded" / "model.safetensors").is_file()
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        ["--validate", "absent"],
+        ["--allow-top1-change"],
+        ["--atol", "0"],
+        ["--max-windows", "0"],
+        ["--context-size", "4"],
+    ],
+)
+def test_validation_flags_require_a_complete_request(
+    smooth_args, tmp_path, capsys, options
+):
+    with pytest.raises(SystemExit) as error:
+        main([*smooth_args, *options])
+    assert error.value.code == 2 and "--validate" in capsys.readouterr().err
+    assert not (tmp_path / "folded").exists()
+
+
+def test_failed_check_produces_metrics_without_a_checkpoint(
+    smooth_args, tmp_path, capsys, monkeypatch
+):
+    import quik.stock_smoothing as runtime
+
+    path = tmp_path / "verify"
+    path.write_bytes(b"[17,22,23,11]\n")
+    fold = runtime._fold_group
+
+    def changed(model, group, targets, factors):
+        fold(model, group, targets, factors)
+        model.get_submodule(group.projections[-1]).weight.zero_()
+
+    monkeypatch.setattr(runtime, "_fold_group", changed)
+    arguments = [*smooth_args, "--validate", str(path), "--context-size", "4"]
+    assert main(arguments) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["status"] == "validation_failed" and "export" not in report
+    assert report["validation"]["outside_tolerance"] > 0
+    assert not (tmp_path / "folded").exists()

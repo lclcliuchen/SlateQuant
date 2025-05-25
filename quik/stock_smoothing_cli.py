@@ -9,7 +9,12 @@ from .profile_archive import load_input_profiles
 from .profiles import _DEFAULT_PROFILE_BYTES
 from .smoothing import _DEFAULT_FACTOR
 from .stock_export import save_stock_model
-from .stock_smoothing import inspect_stock_smoothing, smooth_stock_model
+from .stock_smoothing import (
+    SmoothingValidationError,
+    inspect_stock_smoothing,
+    smooth_stock_model,
+)
+from .stock_validation import StockLogitCheck
 from .transformers_cli import _TEMPLATE_LIMIT
 
 
@@ -40,29 +45,64 @@ def _scale_summary(scale):
     }
 
 
+def _validation(args):
+    options = {
+        name: getattr(args, name)
+        for name in (
+            "context_size",
+            "stride",
+            "max_windows",
+            "max_reference_bytes",
+            "max_line_bytes",
+            "max_document_tokens",
+            "atol",
+            "rtol",
+            "require_top1",
+        )
+        if getattr(args, name) is not None
+    }
+    if args.validate is None:
+        if options:
+            raise ValueError("Logit check options require --validate")
+        return None
+    if "context_size" not in options:
+        raise ValueError("Supply --context-size with --validate")
+    return StockLogitCheck(args.validate, **options)
+
+
 def _smooth(args):
     path = args.destination
     if path.exists() or path.is_symlink():
         raise FileExistsError(f"Stock export path already exists: {path}")
     if not path.parent.is_dir():
         raise ValueError("Stock export requires an existing parent directory")
+    check = _validation(args)
     profiles = load_input_profiles(
         args.profile, max_profile_bytes=args.max_profile_bytes
     )
-    result = smooth_stock_model(
-        args.source,
-        profiles,
-        alpha=args.alpha,
-        max_factor=args.max_factor,
-        scale_mode=args.scale_mode,
-        **_limits(args),
-    )
+    try:
+        result = smooth_stock_model(
+            args.source,
+            profiles,
+            alpha=args.alpha,
+            max_factor=args.max_factor,
+            scale_mode=args.scale_mode,
+            validation=check,
+            **_limits(args),
+        )
+    except SmoothingValidationError as error:
+        report = {"status": "validation_failed", "validation": asdict(error.report)}
+        print(json.dumps(report, indent=2, allow_nan=False))
+        return 1
     report = {
+        "status": "exported",
         "alpha": result.alpha,
         "max_factor": result.max_factor,
         "scale_mode": result.scale_mode,
         "groups": [_scale_summary(scale) for scale in result.scales],
     }
+    if result.validation is not None:
+        report["validation"] = asdict(result.validation)
     receipt = save_stock_model(
         path,
         result.model,
@@ -119,5 +159,36 @@ def add_smoothing_commands(commands):
     smooth.add_argument("--max-profile-bytes", type=int, default=_DEFAULT_PROFILE_BYTES)
     smooth.add_argument(
         "--max-shard-bytes", type=int, help="Byte cap per output weight file."
+    )
+    checks = smooth.add_argument_group("held-out next-token checks")
+    checks.add_argument(
+        "--validate", type=Path, help="JSONL tokens to check before export."
+    )
+    checks.add_argument(
+        "--context-size", type=int, help="Tokens per validation window."
+    )
+    checks.add_argument("--stride", type=int, help="New tokens per following window.")
+    checks.add_argument(
+        "--max-windows", type=int, help="Check up to this many windows (default 32)."
+    )
+    checks.add_argument(
+        "--max-reference-bytes",
+        type=int,
+        help="Cap retained tensors and each logits matrix (default 64 MiB).",
+    )
+    checks.add_argument("--max-line-bytes", type=int)
+    checks.add_argument("--max-document-tokens", type=int)
+    checks.add_argument(
+        "--atol", type=float, help="Absolute tolerance per logit (default 0)."
+    )
+    checks.add_argument(
+        "--rtol", type=float, help="Relative tolerance per logit (default 0)."
+    )
+    checks.add_argument(
+        "--allow-top1-change",
+        dest="require_top1",
+        action="store_false",
+        default=None,
+        help="Report changed first choices without requiring agreement.",
     )
     smooth.set_defaults(handler=_smooth)
