@@ -10,7 +10,8 @@ same CPU loader and support GPT-2, Llama, Mistral, OPT and Falcon.
 ## Run a complete search
 
 Run these commands from a checkout after installing the stock dependencies.
-The two-block byte decoder uses the README as its corpus. Training consumes
+The two-block decoder uses the same [text](../examples/byte-corpus.txt)
+as the stock decoder walkthrough. Training consumes
 the leading bytes. The last 1,024 bytes supply disjoint regions of 256 fit,
 256 ranking and 512 held-out tokens. Each byte is one token. The first
 decoder block has four projections, giving 16 assignments before filtering.
@@ -18,7 +19,7 @@ decoder block has four projections, giving 16 assignments before filtering.
 ```sh
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
 export HF_HUB_OFFLINE=1
-python examples/train_byte_model.py README.md allocation-run \
+python examples/train_byte_model.py examples/byte-corpus.txt allocation-run \
   --split-ranking --steps 32 --seed 1294
 cd allocation-run
 python - <<'PY'

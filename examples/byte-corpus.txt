@@ -1,0 +1,62 @@
+One token at a time
+
+A decoder reads a sequence and predicts a distribution for the next token.
+For a byte model, the vocabulary has exactly 256 entries. A line break is a
+token, as is a single space. A character that takes several bytes to write
+will take several steps to generate. The model needs only an integer for
+each byte. There is no rule that a sequence has to start with a capital or
+finish with a full stop.
+
+At the first position of a document there is no earlier text. We can feed
+that first byte to the model and score its prediction of the second. A
+page of one hundred bytes therefore gives us ninety-nine predictions. If
+a page contains a title and a paragraph, we might care only about the
+paragraph. We can still show the title to the model. We then ignore the
+scores for the title while retaining it as context for later predictions.
+
+The context window sets a limit on how many positions the decoder sees in
+one call. We can read a longer page in overlapping windows. At the start of
+each new window, some familiar text supplies context. Only the new targets
+count toward the score. A larger overlap gives the early targets more
+context. It also asks the decoder to read more of the same text again.
+
+Two readers
+
+Suppose we want to compare the original decoder and a smaller copy. Both
+readers begin with the same title. We could ask each reader to continue on
+its own. If one writes a comma and the other writes a period, every later
+choice will depend on a different prefix. This makes a useful demonstration
+of generation. It makes a poor way to locate the first loss of precision.
+
+An alternative is to keep the page open in front of both readers. After
+each guess, we give both readers the next byte from the page. Their guesses
+may still differ. The inputs to the following step now agree, so we can
+compare probabilities at the same positions. We can also compare the time
+each reader takes to process exactly the same prefix and continuation.
+
+When we change how weights are stored, a prediction can become slightly
+less certain while keeping the same first choice. Another prediction can
+cross a close boundary and swap the two most likely bytes. Keeping both a
+loss and a count of changed first choices helps distinguish these cases.
+For debugging a change in arithmetic we can go further. We can keep all
+the scores at selected positions and compare each of them after the change.
+
+Three regions
+
+The first part of the text supplies the examples used to train the model.
+A later part supplies examples for choosing the range of a packed number.
+A few unusually large values may determine that range for a whole group.
+We can keep selected columns in floating point and spend the remaining
+space on small integers and one scale per group.
+
+If we try several ways to spend the same budget, we reserve a separate
+piece of text for choosing among the candidates. We decide which measurements
+matter before that choice. This leaves the last piece of text untouched
+until we are ready to report how well the chosen model reads it.
+
+When the last line is reached, we count the predictions that actually
+contributed to the score. A partial window at the end still matters. We sum
+the losses and divide by the number of targets, giving each target the same
+weight. An average of window averages would give too much influence to a
+short final window. We record the context length, the stride, and the exact
+bytes of the input so that another reader can check the comparison.

@@ -119,7 +119,9 @@ def main():
     )
     with tempfile.TemporaryDirectory() as temp:
         folder = Path(temp)
-        shutil.copyfile(ROOT / "README.md", folder / "README.md")
+        (folder / "examples").mkdir()
+        corpus = Path("examples/byte-corpus.txt")
+        shutil.copyfile(ROOT / corpus, folder / corpus)
         for name in ("README.md", "cpu.md"):
             for language, code in guides[name]:
                 if language == "python":

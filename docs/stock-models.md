@@ -10,7 +10,7 @@ tokenizer, load a Python module from the model directory, or load pickle files.
 
 From the repository root, install the optional dependencies, then keep the
 following run on one CPU thread. Start with a new output directory. The
-training example reads the current README as bytes and writes a small GPT-2
+training example reads a [fixed text](../examples/byte-corpus.txt) as bytes and writes a small GPT-2
 and three disjoint data regions. The training region supplies random windows
 and a prompt. The two suffix regions supply calibration and held-out scoring.
 
@@ -18,7 +18,7 @@ and a prompt. The two suffix regions supply calibration and held-out scoring.
 python -m pip install '.[stock]'
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
 export HF_HUB_OFFLINE=1
-python examples/train_byte_model.py README.md byte-run --steps 32 --seed 1294
+python examples/train_byte_model.py examples/byte-corpus.txt byte-run --steps 32 --seed 1294
 cd byte-run
 quik pack-stock dense fit.jsonl packed \
   --all-blocks --progressive --int8-down --context-size 64 \
