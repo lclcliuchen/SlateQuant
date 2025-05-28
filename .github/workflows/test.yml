@@ -14,13 +14,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ['3.10', '3.12']
+        include:
+          - python-version: '3.10'
+            pure-python: '1'
+          - python-version: '3.12'
+            pure-python: '0'
     env:
       OMP_NUM_THREADS: '1'
       OPENBLAS_NUM_THREADS: '1'
       MKL_NUM_THREADS: '1'
       HF_HUB_OFFLINE: '1'
       TOKENIZERS_PARALLELISM: 'false'
+      QUIK_PURE_PYTHON: ${{ matrix.pure-python }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -31,12 +36,13 @@ jobs:
       - run: python -m pip check
       - run: ruff check --isolated --select E4,E7,E9,F,I,EXE
       - run: ruff format --isolated --check quik tests examples
-      - run: clang-format --dry-run --Werror quik/*.cu
+      - run: clang-format --dry-run --Werror quik/*.cu quik/*.cpp quik/*.h
       - name: Check the installed package outside the source tree
         working-directory: ${{ runner.temp }}
         run: |
           python - <<'PY'
           import os
+          from importlib.util import find_spec
           from pathlib import Path
           import quik
           import safetensors.torch
@@ -46,11 +52,20 @@ jobs:
           )
           package = Path(quik.__file__).resolve().parent
           assert not package.is_relative_to(Path(os.environ["GITHUB_WORKSPACE"]))
+          if os.environ["QUIK_PURE_PYTHON"] == "1":
+              assert find_spec("quik._native_cpu") is None
+          else:
+              from quik import _native_cpu, _cpu
+              assert Path(_native_cpu.__file__).resolve().parent == package
+              assert _cpu._numpy_buffers_available()
+              assert set(_cpu._NATIVE_ROWS) == {4, 8}
           for name in ("_grouped_projection.cu", "_quantize_activations.cu"):
               assert (package / name).is_file(), name
           PY
           quik pack-stock --help
           quik score-stock --help
+          quik inspect-smoothing --help
+          quik smooth-stock --help
           python -m pytest -q --import-mode=importlib "$GITHUB_WORKSPACE/tests"
       - name: Validate guide links and run the offline examples
         working-directory: ${{ runner.temp }}
