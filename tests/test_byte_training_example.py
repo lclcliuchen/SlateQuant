@@ -80,3 +80,28 @@ def test_ranking_split_preserves_training_and_held_out_bytes(tmp_path):
     )
     assert raw[selection["train_bytes"] :] == suffix
     assert json.loads((split / "training.json").read_text()) == selection
+
+
+def test_walkthrough_corpus_has_the_frozen_bytes_and_disjoint_suffixes(tmp_path):
+    pytest.importorskip("transformers")
+    pytest.importorskip("safetensors.torch")
+    source = Path(__file__).resolve().parents[1] / "examples" / "byte-corpus.txt"
+    raw = source.read_bytes()
+    assert (
+        hashlib.sha256(raw).hexdigest()
+        == "abee22778652d77ec05ffd12a6dfae9c7b5d1933e2b70fc9061326651cd13218"
+    )
+    assert raw.endswith(b"\n") and b"\r" not in raw
+    path = tmp_path / "ranking"
+    with torch.random.fork_rng(devices=[]):
+        summary = prepare(source, path, steps=1, seed=1294, split_ranking=True)
+    assert summary["train_bytes"] == len(raw) - 1024
+    assert summary["fit_bytes"] == summary["ranking_bytes"] == 256
+    assert summary["heldout_bytes"] == 512
+    for name, start, stop in [
+        ("fit", -1024, -768),
+        ("ranking", -768, -512),
+        ("heldout", -512, None),
+    ]:
+        tokens = json.loads((path / f"{name}.jsonl").read_text(encoding="utf-8"))
+        assert bytes(tokens) == raw[start:stop]
