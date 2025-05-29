@@ -137,8 +137,9 @@ def main():
         cpu = dict(guides["stock-models.md"])
         decoder = run_steps(cpu["sh"], folder)
         run_example(cpu["python"], decoder)
-        profiles = dict(guides["input-profiles.md"])
-        run_example(profiles["python"], run_steps(profiles["sh"], decoder))
+        for name in ("input-profiles.md", "stock-smoothing.md"):
+            workflow = dict(guides[name])
+            run_example(workflow["python"], run_steps(workflow["sh"], decoder))
         records = (
             (decoder / "generation.jsonl").read_text(encoding="utf-8").splitlines()
         )
