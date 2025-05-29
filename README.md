@@ -15,6 +15,7 @@ loss and stream greedy decoding.
 | Bind projections, restore a model or stream cached tokens | [Model integration](docs/models.md) |
 | Choose precision under a storage limit or measure residual error | [Calibration and evaluation](docs/calibration.md) |
 | Collect, merge and reuse per-column activation statistics | [Input profiles](docs/input-profiles.md) |
+| Balance decoder channels and verify a dense export | [Stock model smoothing](docs/stock-smoothing.md) |
 | Fit a decoder to a tensor and checkpoint budget | [Precision search](docs/precision-search.md) |
 | Measure projection latency and fixed-token decoding | [Benchmark protocol](docs/benchmarks.md) |
 | Build native or portable wheels and decode single tokens | [CPU inference](docs/cpu.md) |
