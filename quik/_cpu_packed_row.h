@@ -91,6 +91,22 @@ inline void row_products(const std::uint8_t *weights,
   }
 }
 
+template <bool WeightSum>
+inline double scale_group(const RowProjection &row, std::size_t index,
+                          std::size_t group, std::int64_t dot,
+                          std::int32_t weight_sum) {
+  if constexpr (WeightSum) {
+    dot -= std::int64_t(row.zero_points[group]) * weight_sum;
+  }
+  double scaled =
+      double(dot) * row.activation_scales[group] * row.weight_scales[index];
+  if (row.minimums != nullptr) {
+    scaled +=
+        double(row.minimums[group]) * weight_sum * row.weight_scales[index];
+  }
+  return scaled;
+}
+
 template <bool PackedWeight, bool PackedActivation, bool WeightSum>
 inline void project_row(const RowProjection &row) {
   const auto packed_width = std::size_t((row.width + 1) / 2);
@@ -102,22 +118,12 @@ inline void project_row(const RowProjection &row) {
     for (std::size_t group = 0; group < row.groups; ++group) {
       const auto index = output * row.groups + group;
       const auto lanes = int(std::min(width, row.inputs - group * width));
-      std::int64_t corrected = 0;
+      std::int64_t dot = 0;
       std::int32_t weight_sum = 0;
       row_products<PackedWeight, PackedActivation, WeightSum>(
           row.weights + index * weight_stride,
-          row.activations + group * activation_stride, lanes, corrected,
-          weight_sum);
-      if constexpr (WeightSum) {
-        corrected -= std::int64_t(row.zero_points[group]) * weight_sum;
-      }
-      double scaled = double(corrected) * row.activation_scales[group] *
-                      row.weight_scales[index];
-      if (row.minimums != nullptr) {
-        scaled +=
-            double(row.minimums[group]) * weight_sum * row.weight_scales[index];
-      }
-      accumulated += scaled;
+          row.activations + group * activation_stride, lanes, dot, weight_sum);
+      accumulated += scale_group<WeightSum>(row, index, group, dot, weight_sum);
     }
     row.result[output] = accumulated;
   }
