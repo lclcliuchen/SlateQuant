@@ -1,2 +1,3 @@
 include quik/_cpu_packed_row.h
+include quik/_cpu_sparse_row.h
 include quik/_native_cpu.cpp

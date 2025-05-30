@@ -5,7 +5,7 @@
 #include <initializer_list>
 #include <limits>
 
-#include "_cpu_packed_row.h"
+#include "_cpu_sparse_row.h"
 
 namespace {
 
@@ -78,22 +78,35 @@ class Buffer {
   std::uintptr_t stop_ = 0;
 };
 
-template <bool PackedWeight>
+template <bool PackedWeight, bool Sparse = false>
 PyObject *project_row(PyObject *, PyObject *arguments) {
   PyObject *activations, *weights, *activation_scales, *weight_scales;
   PyObject *zero_points, *minimums, *out;
+  PyObject *masks = Py_None;
   Py_ssize_t inputs, outputs, groups, width;
   int activation_bits;
-  const char *format = PackedWeight ? "OOOOOOOnnnni:project_w4_row"
-                                    : "OOOOOOOnnnni:project_w8_row";
-  if (!PyArg_ParseTuple(arguments, format, &activations, &weights,
-                        &activation_scales, &weight_scales, &zero_points,
-                        &minimums, &out, &inputs, &outputs, &groups, &width,
-                        &activation_bits)) {
+  int parsed;
+  if constexpr (Sparse) {
+    const char *format = PackedWeight ? "OOOOOOOOnnnni:project_sparse_w4_row"
+                                      : "OOOOOOOOnnnni:project_sparse_w8_row";
+    parsed = PyArg_ParseTuple(arguments, format, &activations, &weights, &masks,
+                              &activation_scales, &weight_scales, &zero_points,
+                              &minimums, &out, &inputs, &outputs, &groups,
+                              &width, &activation_bits);
+  } else {
+    const char *format = PackedWeight ? "OOOOOOOnnnni:project_w4_row"
+                                      : "OOOOOOOnnnni:project_w8_row";
+    parsed = PyArg_ParseTuple(arguments, format, &activations, &weights,
+                              &activation_scales, &weight_scales, &zero_points,
+                              &minimums, &out, &inputs, &outputs, &groups,
+                              &width, &activation_bits);
+  }
+  if (!parsed) {
     return nullptr;
   }
   if (inputs < 1 || outputs < 1 || width < 1 || width > inputs ||
       width > 131072 || groups != 1 + (inputs - 1) / width ||
+      (Sparse && groups > 1 && width % 4) ||
       (activation_bits != 4 && activation_bits != 8)) {
     PyErr_SetString(PyExc_ValueError, "Packed row geometry is invalid");
     return nullptr;
@@ -105,15 +118,22 @@ PyObject *project_row(PyObject *, PyObject *arguments) {
   }
 
   const auto packed_width = (width + 1) / 2;
-  const auto weight_width = PackedWeight ? packed_width : width;
+  const auto mask_quartets = (width + 3) / 4;
+  const auto mask_width = (mask_quartets + 1) / 2;
+  const auto dense_width = PackedWeight ? packed_width : width;
+  const auto weight_width =
+      Sparse ? mask_quartets * (PackedWeight ? 1 : 2) : dense_width;
   const bool packed_activation = activation_bits == 4;
   Buffer activation_codes, weight_codes, activation_steps, weight_steps;
-  Buffer shifts, offsets, result;
+  Buffer shifts, offsets, mask_codes, result;
   if (!activation_codes.acquire<std::uint8_t>(
           activations, "Activation codes", packed_activation ? 'B' : 'b',
           {1, groups, packed_activation ? packed_width : width}) ||
       !weight_codes.acquire<std::uint8_t>(weights, "Weight codes", 'B',
                                           {outputs, groups, weight_width}) ||
+      (Sparse &&
+       !mask_codes.acquire<std::uint8_t>(masks, "Sparse masks", 'B',
+                                         {outputs, groups, mask_width})) ||
       !activation_steps.acquire<float>(activation_scales, "Activation scales",
                                        'f', {1, groups}) ||
       !weight_steps.acquire<float>(weight_scales, "Weight scales", 'f',
@@ -129,7 +149,7 @@ PyObject *project_row(PyObject *, PyObject *arguments) {
   }
   for (const Buffer *source :
        {&activation_codes, &weight_codes, &activation_steps, &weight_steps,
-        &shifts, &offsets}) {
+        &shifts, &offsets, &mask_codes}) {
     if (result.overlaps(*source)) {
       PyErr_SetString(PyExc_ValueError, "The result buffer overlaps an input");
       return nullptr;
@@ -149,7 +169,20 @@ PyObject *project_row(PyObject *, PyObject *arguments) {
       std::size_t(groups),
       int(width),
   };
-  quik::cpu::project_dense_row<PackedWeight>(row, activation_bits);
+  if constexpr (Sparse) {
+    const auto *data = mask_codes.data<const std::uint8_t>();
+    if (!quik::cpu::valid_sparse_masks(
+            data, std::size_t(outputs) * std::size_t(groups),
+            int(mask_quartets))) {
+      PyErr_SetString(PyExc_ValueError,
+                      "Sparse masks require two retained lanes per quartet and "
+                      "zero padding");
+      return nullptr;
+    }
+    quik::cpu::project_sparse_row<PackedWeight>(row, data, activation_bits);
+  } else {
+    quik::cpu::project_dense_row<PackedWeight>(row, activation_bits);
+  }
   Py_RETURN_NONE;
 }
 
@@ -158,6 +191,10 @@ PyMethodDef methods[] = {
      "Compute one CPU activation row with dense signed four-bit weights."},
     {"project_w8_row", project_row<false>, METH_VARARGS,
      "Compute one CPU activation row with dense signed eight-bit weights."},
+    {"project_sparse_w4_row", project_row<true, true>, METH_VARARGS,
+     "Compute one CPU activation row with 2:4 signed four-bit weights."},
+    {"project_sparse_w8_row", project_row<false, true>, METH_VARARGS,
+     "Compute one CPU activation row with 2:4 signed eight-bit weights."},
     {nullptr, nullptr, 0, nullptr},
 };
 
