@@ -1,0 +1,67 @@
+"""Verify offline conversion without downloading a model or vocabulary."""
+
+from hashlib import sha256
+
+import pytest
+
+from quik.text_codec import LocalTokenizer
+
+
+@pytest.fixture
+def local_json(tmp_path):
+    t = pytest.importorskip("tokenizers")
+    vocab = {"h": 0, "i": 1, "hi": 2, "!": 3, "世": 4, "界": 5, "世界": 6, "<unk>": 7}
+    tokenizer = t.Tokenizer(
+        t.models.BPE(vocab, [("h", "i"), ("世", "界")], unk_token="<unk>")
+    )
+    tokenizer.add_special_tokens(["<extra>"])
+    tokenizer.enable_padding(length=8)
+    tokenizer.enable_truncation(max_length=1)
+    source = tmp_path / "tokenizer.json"
+    tokenizer.save(str(source))
+    return source
+
+
+def test_byte_tokenizer_needs_no_file():
+    codec = LocalTokenizer(None, vocabulary_size=256)
+    assert codec.kind == "utf8-bytes" and codec.vocabulary_size == 256
+    assert codec.tokenizer_sha256 is None
+    for size in [False, -1, 255, 2**63 + 1]:
+        with pytest.raises(ValueError):
+            LocalTokenizer(None, vocabulary_size=size)
+
+
+def test_json_identity_and_limits_include_added_tokens(local_json):
+    raw = local_json.read_bytes()
+    codec = LocalTokenizer(local_json, vocabulary_size=9, max_tokenizer_bytes=len(raw))
+    assert (
+        codec.kind == "tokenizer-json"
+        and codec.tokenizer_sha256 == sha256(raw).hexdigest()
+    )
+    assert codec.vocabulary_size == 9
+    assert local_json.read_bytes() == raw
+    with pytest.raises(ValueError, match="vocabulary"):
+        LocalTokenizer(local_json, vocabulary_size=8)
+    with pytest.raises(ValueError, match="byte limit"):
+        LocalTokenizer(local_json, vocabulary_size=9, max_tokenizer_bytes=len(raw) - 1)
+
+
+@pytest.mark.parametrize("payload", [b"", b"\xff", b'{"version":"1.0"}'])
+def test_invalid_tokenizer_rejected(tmp_path, payload):
+    pytest.importorskip("tokenizers")
+    file = tmp_path / "broken"
+    file.write_bytes(payload)
+    with pytest.raises(ValueError, match="tokenizer JSON"):
+        LocalTokenizer(file, vocabulary_size=9)
+    with pytest.raises(ValueError, match="file"):
+        LocalTokenizer(tmp_path, vocabulary_size=9)
+
+
+def test_nonzero_bpe_dropout_cannot_change_calibration_runs(tmp_path):
+    t = pytest.importorskip("tokenizers")
+    source = tmp_path / "random"
+    t.Tokenizer(t.models.BPE({"a": 0, "aa": 1}, [("a", "a")], dropout=0.25)).save(
+        str(source)
+    )
+    with pytest.raises(ValueError, match="dropout"):
+        LocalTokenizer(source, vocabulary_size=2)

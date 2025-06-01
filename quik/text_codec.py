@@ -1,0 +1,79 @@
+"""Offline text-to-token conversion for stock decoders."""
+
+from hashlib import sha256
+from pathlib import Path
+from stat import S_ISREG
+
+from .causal import _MAX_TOKEN_ID
+from .model_calibration import _positive_integer
+
+_DEFAULT_TOKENIZER_BYTES = 64 << 20
+
+
+def _read_tokenizer(path, maximum):
+    """Use one bounded snapshot for the tokenizer and its provenance digest."""
+    path = Path(path)
+    if not S_ISREG(path.stat().st_mode):
+        raise ValueError("Expected a local tokenizer JSON file")
+    with path.open("rb") as handle:
+        source = handle.read(maximum + 1)
+    if len(source) > maximum:
+        raise ValueError("Local tokenizer exceeds its byte limit")
+    if not source:
+        raise ValueError("Empty tokenizer JSON")
+    try:
+        from tokenizers import Tokenizer
+    except ImportError as error:
+        raise ValueError(
+            "Install the stock extra to load a tokenizer JSON file"
+        ) from error
+    try:
+        tokenizer = Tokenizer.from_buffer(source)
+    except Exception as error:
+        raise ValueError("Invalid local tokenizer JSON") from error
+    if getattr(tokenizer.model, "dropout", None):
+        raise ValueError(
+            "Stochastic tokenizer dropout cannot be used for reproducible encoding"
+        )
+    # Dataset limits are explicit. Never inherit silent truncation or pad examples
+    # in a way that would add prediction targets.
+    tokenizer.no_truncation()
+    tokenizer.no_padding()
+    return tokenizer, sha256(source).hexdigest()
+
+
+class LocalTokenizer:
+    """Load a local tokenizer.json or map each UTF-8 byte to its integer value."""
+
+    def __init__(
+        self, path, *, vocabulary_size, max_tokenizer_bytes=_DEFAULT_TOKENIZER_BYTES
+    ):
+        size = _positive_integer(vocabulary_size, "Decoder vocabulary size")
+        if size > _MAX_TOKEN_ID + 1:
+            raise ValueError("Decoder IDs must fit signed int64")
+        maximum = _positive_integer(max_tokenizer_bytes, "Tokenizer byte limit")
+        self._size = size
+        if path is None:
+            if size < 256:
+                raise ValueError("A byte decoder needs at least 256 vocabulary entries")
+            self._tokenizer = None
+            self._digest = None
+        else:
+            tokenizer, digest = _read_tokenizer(path, maximum)
+            ids = tokenizer.get_vocab(with_added_tokens=True).values()
+            if not ids or min(ids) < 0 or max(ids) >= size:
+                raise ValueError("Tokenizer IDs do not fit the decoder vocabulary")
+            self._tokenizer = tokenizer
+            self._digest = digest
+
+    @property
+    def kind(self):
+        return "utf8-bytes" if self._tokenizer is None else "tokenizer-json"
+
+    @property
+    def vocabulary_size(self):
+        return self._size
+
+    @property
+    def tokenizer_sha256(self):
+        return self._digest
