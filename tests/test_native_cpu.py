@@ -54,19 +54,21 @@ def _arrays(inputs, width, activation_bits, mode, weight_bits=4):
     return arguments, activation, weights
 
 
-@pytest.mark.parametrize(("inputs", "width"), [(1, 1), (33, 33), (97, 32), (131, 65)])
-@pytest.mark.parametrize("activation_bits", [4, 8])
-@pytest.mark.parametrize("weight_bits", [4, 8])
-@pytest.mark.parametrize("mode", ["symmetric", "affine", "min-offset"])
-def test_native_row_matches_independent_integer_and_float64_oracle(
-    inputs, width, activation_bits, weight_bits, mode
-):
-    args, activations, weights = _arrays(
-        inputs, width, activation_bits, mode, weight_bits
-    )
-    _, _, scales, weight_scales, zeros, minimums, result, _, outputs, groups, _, _ = (
-        args
-    )
+def _reference(args, activations, weights):
+    (
+        _,
+        _,
+        scales,
+        weight_scales,
+        zeros,
+        minimums,
+        _,
+        inputs,
+        outputs,
+        groups,
+        width,
+        _,
+    ) = args
     expected = []
     for output in range(outputs):
         accumulated = 0.0
@@ -87,15 +89,90 @@ def test_native_row_matches_independent_integer_and_float64_oracle(
                 term += float(minimums[0, group]) * sum(weights_in_group) * scale
             accumulated += term
         expected.append(accumulated)
+    return np.array(expected, dtype=np.float64)
 
+
+@pytest.mark.parametrize(("inputs", "width"), [(1, 1), (33, 33), (97, 32), (131, 65)])
+@pytest.mark.parametrize("activation_bits", [4, 8])
+@pytest.mark.parametrize("weight_bits", [4, 8])
+@pytest.mark.parametrize("mode", ["symmetric", "affine", "min-offset"])
+def test_native_row_matches_independent_integer_and_float64_oracle(
+    inputs, width, activation_bits, weight_bits, mode
+):
+    args, activations, weights = _arrays(
+        inputs, width, activation_bits, mode, weight_bits
+    )
+    expected = _reference(args, activations, weights)
     for array in args[:6]:
         if array is not None:
             array.flags.writeable = False
     execute = native.project_w4_row if weight_bits == 4 else native.project_w8_row
     assert execute(*args) is None
-    np.testing.assert_array_equal(
-        result[0].view(np.int64), np.array(expected).view(np.int64)
+    np.testing.assert_array_equal(args[6][0].view(np.int64), expected.view(np.int64))
+
+
+def _sparse_arrays(inputs, width, activation_bits, weight_bits, mode):
+    args, activations, weights = _arrays(
+        inputs, width, activation_bits, mode, weight_bits
     )
+    outputs, groups, _ = weights.shape
+    quartets = (width + 3) // 4
+    rng = np.random.default_rng(31493)
+    masks = rng.choice(
+        np.array([3, 5, 6, 9, 10, 12], dtype=np.uint8), (outputs, groups, quartets)
+    )
+    bound = 1 << (weight_bits - 1)
+    retained = rng.integers(
+        -bound, bound, (outputs, groups, quartets, 2), dtype=np.int8
+    )
+    expanded = np.zeros_like(weights)
+    for output, group, quartet in np.ndindex(masks.shape):
+        mask = int(masks[output, group, quartet])
+        lanes = [lane for lane in range(4) if mask & (1 << lane)]
+        for slot, lane in enumerate(lanes):
+            column = quartet * 4 + lane
+            if column < width:
+                expanded[output, group, column] = retained[output, group, quartet, slot]
+    expected = _reference(args, activations, expanded)
+    values = retained.reshape(outputs, groups, quartets * 2)
+    args[1] = _pack_nibbles(values) if weight_bits == 4 else values.view(np.uint8)
+    args.insert(2, _pack_nibbles(masks))
+    return args, expected
+
+
+@pytest.mark.parametrize(("inputs", "width"), [(1, 1), (33, 33), (131, 64), (133, 132)])
+@pytest.mark.parametrize("activation_bits", [4, 8])
+@pytest.mark.parametrize("weight_bits", [4, 8])
+@pytest.mark.parametrize("mode", ["symmetric", "affine", "min-offset"])
+def test_native_sparse_row_matches_independent_retained_lane_oracle(
+    inputs, width, activation_bits, weight_bits, mode
+):
+    args, expected = _sparse_arrays(inputs, width, activation_bits, weight_bits, mode)
+    execute = (
+        native.project_sparse_w4_row
+        if weight_bits == 4
+        else native.project_sparse_w8_row
+    )
+    assert execute(*args) is None
+    np.testing.assert_array_equal(args[7][0].view(np.int64), expected.view(np.int64))
+
+
+@pytest.mark.parametrize("mask", [0x00, 0x01, 0x0F, 0x33])
+def test_native_sparse_masks_validate_every_quartet_and_padding_before_writes(mask):
+    args, _ = _sparse_arrays(133, 132, 4, 4, "affine")
+    args[2][-1, -1, -1] = mask
+    original = args[7].copy()
+    with pytest.raises(ValueError, match="Sparse masks"):
+        native.project_sparse_w4_row(*args)
+    np.testing.assert_array_equal(args[7], original)
+
+
+def test_native_sparse_rejects_unaligned_quartets_across_groups():
+    args, _ = _sparse_arrays(69, 33, 8, 8, "symmetric")
+    original = args[7].copy()
+    with pytest.raises(ValueError, match="geometry"):
+        native.project_sparse_w8_row(*args)
+    np.testing.assert_array_equal(args[7], original)
 
 
 def test_native_row_widens_affine_shift_at_the_group_limit():
