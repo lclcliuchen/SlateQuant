@@ -389,10 +389,7 @@ def _cpu_group_products(projections, rows, included, prepared_groups):
             prepared_groups is not None
             or geometry.groups * geometry.stored_width <= _CPU_ACTIVATION_TILE_ELEMENTS
         )
-        and all(
-            type(layer) is PackedProjection and layer.masks is None
-            for layer in projections
-        )
+        and all(type(layer) is PackedProjection for layer in projections)
     ):
         if prepared_groups is not None:
             return native_rows(projections, prepared_groups, geometry.activation_bits)

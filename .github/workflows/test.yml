@@ -59,6 +59,7 @@ jobs:
               assert Path(_native_cpu.__file__).resolve().parent == package
               assert _cpu._numpy_buffers_available()
               assert set(_cpu._NATIVE_ROWS) == {4, 8}
+              assert set(_cpu._NATIVE_SPARSE_ROWS) == {4, 8}
           for name in ("_grouped_projection.cu", "_quantize_activations.cu"):
               assert (package / name).is_file(), name
           PY

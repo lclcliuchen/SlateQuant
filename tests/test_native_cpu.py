@@ -364,6 +364,7 @@ def test_native_dispatch_leaves_ineligible_projections_to_portable_kernels(monke
         pytest.fail("The native kernel received an ineligible projection")
 
     monkeypatch.setattr(_cpu, "_NATIVE_ROWS", {4: unexpected, 8: unexpected})
+    monkeypatch.setattr(_cpu, "_NATIVE_SPARSE_ROWS", {})
     monkeypatch.setattr(projection, "_CPU_ACTIVATION_TILE_ELEMENTS", 16)
     torch.testing.assert_close(dense(raw), expected_batch, atol=0, rtol=0)
     torch.testing.assert_close(dense(raw[0]), expected_one, atol=0, rtol=0)
@@ -375,6 +376,97 @@ def test_native_dispatch_leaves_ineligible_projections_to_portable_kernels(monke
         partial, dense.prepare_activations(raw[0])
     ).items():
         torch.testing.assert_close(actual, expected_bank[name], atol=0, rtol=0)
+
+
+@pytest.mark.parametrize(
+    ("weight_bits", "activation_bits", "mode", "dtype"),
+    [
+        ((4, 8, 4), 4, "affine", None),
+        ((8, 8, 8), 8, "min-offset", "bfloat16"),
+    ],
+)
+def test_native_sparse_and_dense_projections_share_an_activation_row(
+    monkeypatch, weight_bits, activation_bits, mode, dtype
+):
+    rng = torch.Generator().manual_seed(54763)
+    names = ("query", "key", "value")
+    widths = (35, 13, 7)
+    layouts = ("dense", "2:4", "2:4")
+    layers = {
+        name: PackedProjection.from_weight(
+            torch.randn(outputs, 133, generator=rng),
+            bias=torch.randn(outputs, generator=rng),
+            bits=bits,
+            sparsity=layout,
+            group_size=64,
+            activation_bits=activation_bits,
+            activation_mode=mode,
+            activation_dtype=dtype,
+            residual_columns=(3, 132),
+        )
+        for name, outputs, bits, layout in zip(
+            names, widths, weight_bits, layouts, strict=True
+        )
+    }
+    key = layers["key"]
+    saved = key.state_dict()
+    saved["masks"] = torch.stack((saved["masks"], saved["masks"]), dim=-1)[..., 0]
+    key.load_state_dict(saved, assign=True)
+    assert not key.masks.is_contiguous()
+    values = torch.randn(266, generator=rng)[::2]
+    values[0] = -255
+    values[3] = 70000
+    values[-1] = -70000
+    prepared = layers["query"].prepare_activations(values)
+    with monkeypatch.context() as portable:
+        portable.setattr(_cpu, "_NATIVE_ROWS", {})
+        portable.setattr(_cpu, "_NATIVE_SPARSE_ROWS", {})
+        expected = run_projections(layers, values)
+    calls = []
+
+    def track(layout, bits, operation):
+        def record(*args):
+            calls.append((layout, bits, args[1].shape[0], args[-1]))
+            if layout == "2:4":
+                assert args[2].dtype == np.uint8
+                assert args[2].flags.c_contiguous
+            return operation(*args)
+
+        return record
+
+    for name, operators, layout in (
+        ("_NATIVE_ROWS", _cpu._NATIVE_ROWS, "dense"),
+        ("_NATIVE_SPARSE_ROWS", _cpu._NATIVE_SPARSE_ROWS, "2:4"),
+    ):
+        assert set(operators) == {4, 8}
+        monkeypatch.setattr(
+            _cpu,
+            name,
+            {bits: track(layout, bits, op) for bits, op in operators.items()},
+        )
+    for argument in (values, prepared):
+        actual = run_projections(layers, argument)
+        for name in names:
+            assert torch.equal(
+                actual[name].contiguous().view(torch.int32),
+                expected[name].contiguous().view(torch.int32),
+            )
+    assert calls == [
+        (layout, bits, outputs, activation_storage)
+        for activation_storage in (8, activation_bits)
+        for layout, bits, outputs in zip(layouts, weight_bits, widths, strict=True)
+    ]
+    assert torch.equal(key(values).view(torch.int32), expected["key"].view(torch.int32))
+
+
+def test_native_sparse_projection_rejects_a_mutated_mask():
+    layer = PackedProjection.from_weight(
+        torch.eye(69), bits=4, group_size=64, sparsity="2:4"
+    )
+    prepared = layer.prepare_activations(torch.arange(69.0))
+    layer.masks[-1, -1, -1] = 0
+    with pytest.raises(ValueError, match="Sparse masks"):
+        layer(prepared)
 
 
 def test_native_dispatch_falls_back_when_torch_has_no_numpy_adapter(monkeypatch):

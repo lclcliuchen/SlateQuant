@@ -11,10 +11,16 @@ try:
     from . import _native_cpu
 except ImportError:
     _NATIVE_ROWS = {}
+    _NATIVE_SPARSE_ROWS = {}
 else:
     _NATIVE_ROWS = {4: _native_cpu.project_w4_row}
     if hasattr(_native_cpu, "project_w8_row"):
         _NATIVE_ROWS[8] = _native_cpu.project_w8_row
+    _NATIVE_SPARSE_ROWS = {}
+    if hasattr(_native_cpu, "project_sparse_w4_row"):
+        _NATIVE_SPARSE_ROWS[4] = _native_cpu.project_sparse_w4_row
+    if hasattr(_native_cpu, "project_sparse_w8_row"):
+        _NATIVE_SPARSE_ROWS[8] = _native_cpu.project_sparse_w8_row
 
 _INT8_MM = getattr(torch, "_int_mm", None)
 _MAX_INT8_DOT_WIDTH = ((1 << 31) - 1) // (128 * 128)
@@ -87,11 +93,16 @@ def _numpy_buffers_available():
     return True
 
 
+def _row_operator(layer):
+    operators = _NATIVE_ROWS if layer.masks is None else _NATIVE_SPARSE_ROWS
+    return operators.get(layer.shape.bits)
+
+
 def use_native_rows(projections):
     """Check the installed row kernels and the PyTorch buffer adapter."""
     return (
-        bool(_NATIVE_ROWS)
-        and all(layer.shape.bits in _NATIVE_ROWS for layer in projections)
+        bool(_NATIVE_ROWS or _NATIVE_SPARSE_ROWS)
+        and all(_row_operator(layer) is not None for layer in projections)
         and _numpy_buffers_available()
     )
 
@@ -109,9 +120,11 @@ def native_rows(projections, groups, activation_bits):
     for layer in projections:
         shape = layer.shape
         result = torch.empty((1, shape.outputs), dtype=torch.float64, device="cpu")
-        _NATIVE_ROWS[shape.bits](
-            activations,
-            _buffer(layer.codes),
+        payload = (activations, _buffer(layer.codes))
+        if layer.masks is not None:
+            payload += (_buffer(layer.masks),)
+        _row_operator(layer)(
+            *payload,
             activation_scales,
             _buffer(layer.scales),
             zero_points,

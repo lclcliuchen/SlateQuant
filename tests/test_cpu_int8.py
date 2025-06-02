@@ -302,6 +302,8 @@ def test_sparse_int8_uses_gather_when_budget_cannot_hold_native_width(monkeypatc
 
 
 def test_macos_torch28_keeps_bounded_sparse_tiles_and_widens_dot_products(monkeypatch):
+    monkeypatch.setattr(_cpu, "_NATIVE_ROWS", {})
+    monkeypatch.setattr(_cpu, "_NATIVE_SPARSE_ROWS", {})
     generator = torch.Generator().manual_seed(8093)
     values = torch.randn(39, 129, generator=generator)
     values[0, 0] = -255
