@@ -91,6 +91,7 @@ from .stock_smoothing import (
     stock_smoothing_groups,
 )
 from .stock_validation import StockLogitCheck, StockLogitReport
+from .text_codec import LocalTokenizer
 
 __version__ = "2.0.0"
 __all__ = [
@@ -103,6 +104,7 @@ __all__ = [
     "LayerCalibrationReport",
     "LayerInputProfile",
     "LinearBinding",
+    "LocalTokenizer",
     "ModelCalibrationResult",
     "PackedProjection",
     "PrecisionBudgetEstimate",

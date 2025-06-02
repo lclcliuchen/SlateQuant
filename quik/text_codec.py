@@ -6,6 +6,7 @@ from stat import S_ISREG
 
 from .causal import _MAX_TOKEN_ID
 from .model_calibration import _positive_integer
+from .stock_evaluation import _DEFAULT_DOCUMENT_TOKENS
 
 _DEFAULT_TOKENIZER_BYTES = 64 << 20
 
@@ -77,3 +78,29 @@ class LocalTokenizer:
     @property
     def tokenizer_sha256(self):
         return self._digest
+
+    def _encode(self, text, max_tokens):
+        if not isinstance(text, str):
+            raise TypeError("Expected Unicode text")
+        try:
+            raw = text.encode("utf-8")
+        except UnicodeEncodeError as error:
+            raise ValueError("Text must contain valid Unicode scalar values") from error
+        if self._tokenizer is None:
+            if len(raw) > max_tokens:
+                raise ValueError("Document exceeds the token limit")
+            return tuple(raw), None
+        encoding = self._tokenizer.encode(text, add_special_tokens=False)
+        if encoding.overflowing:
+            raise ValueError("Local tokenizer truncated the document")
+        if len(encoding) > max_tokens:
+            raise ValueError("Document exceeds the token limit")
+        ids = tuple(encoding.ids)
+        if any(not 0 <= token < self._size for token in ids):
+            raise ValueError("Encoded token outside the decoder vocabulary")
+        return ids, encoding
+
+    def encode(self, text, *, max_tokens=_DEFAULT_DOCUMENT_TOKENS):
+        """Encode one Unicode string without padding or automatic special tokens."""
+        maximum = _positive_integer(max_tokens, "Document token limit")
+        return self._encode(text, maximum)[0]

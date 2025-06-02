@@ -65,3 +65,32 @@ def test_nonzero_bpe_dropout_cannot_change_calibration_runs(tmp_path):
     )
     with pytest.raises(ValueError, match="dropout"):
         LocalTokenizer(source, vocabulary_size=2)
+
+
+def test_byte_inputs_preserve_spaces_endings_and_multibyte_text():
+    from quik import LocalTokenizer as PublicTokenizer
+
+    codec = PublicTokenizer(None, vocabulary_size=256)
+    text = "  世界 café\t\n\x00!"
+    raw = text.encode()
+    assert codec.encode("", max_tokens=1) == ()
+    assert bytes(codec.encode(text, max_tokens=len(raw))) == raw
+    with pytest.raises(ValueError, match="token limit"):
+        codec.encode(text, max_tokens=len(raw) - 1)
+    with pytest.raises(TypeError, match="Unicode"):
+        codec.encode(raw)
+    with pytest.raises(ValueError, match="Unicode"):
+        codec.encode("\udfff")
+
+
+def test_encoding_uses_the_whole_loaded_tokenizer_without_inherited_limits(local_json):
+    codec = LocalTokenizer(local_json, vocabulary_size=9)
+    local_json.unlink()
+    assert codec.encode("hi世界!") == (2, 6, 3)
+    assert codec.encode("hi<extra>hi") == (2, 8, 2)
+    assert codec.encode("o") == (7,)
+    assert codec.encode("") == ()
+    with pytest.raises(ValueError, match="token limit"):
+        codec.encode("hi!hi!", max_tokens=3)
+    with pytest.raises(ValueError):
+        codec.encode("hi", max_tokens=True)
