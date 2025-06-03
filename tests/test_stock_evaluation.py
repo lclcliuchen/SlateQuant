@@ -234,7 +234,7 @@ def test_reference_preflights_inference_configuration_before_corpus(
 @pytest.mark.parametrize(
     "record,limit,error",
     [
-        (b'{"tokens":[1,2],"tokens":[1,2]}', 10, "duplicate"),
+        (b'{"tokens":[1,2],"tokens":[1,2]}', 10, "JSON contains duplicate"),
         (b'{"tokens":[1,2],"score_mask":[true,1]}', 10, "Boolean"),
         (b"[true,2]", 10, "nonnegative int64"),
         (b"[1,2,9223372036854775808]", 10, "nonnegative int64"),

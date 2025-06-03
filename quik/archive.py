@@ -145,7 +145,7 @@ def _read_array(storage, entry, dtype, shape):
 def _unique_object(pairs):
     result = dict(pairs)
     if len(result) != len(pairs):
-        raise ValueError("Bundle manifest contains duplicate object keys")
+        raise ValueError("JSON contains duplicate object keys")
     return result
 
 
