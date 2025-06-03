@@ -4,8 +4,9 @@ from hashlib import sha256
 from pathlib import Path
 from stat import S_ISREG
 
-from .causal import _MAX_TOKEN_ID
+from .causal import _MAX_TOKEN_ID, CausalDocument
 from .model_calibration import _positive_integer
+from .projection import _integer
 from .stock_evaluation import _DEFAULT_DOCUMENT_TOKENS
 
 _DEFAULT_TOKENIZER_BYTES = 64 << 20
@@ -104,3 +105,41 @@ class LocalTokenizer:
         """Encode one Unicode string without padding or automatic special tokens."""
         maximum = _positive_integer(max_tokens, "Document token limit")
         return self._encode(text, maximum)[0]
+
+    def document(self, text, *, score_from=0, max_tokens=_DEFAULT_DOCUMENT_TOKENS):
+        """Score a suffix beginning at a Unicode character offset.
+
+        Encode the complete text once so the prompt cannot change how the
+        first target is segmented. A subword spanning the boundary requires
+        a different boundary or an explicit separator in the source text.
+        """
+        start = _integer(score_from, "Prediction boundary")
+        maximum = _positive_integer(max_tokens, "Document token limit")
+        if not isinstance(text, str):
+            raise TypeError("Expected Unicode text")
+        if not 0 <= start <= len(text):
+            raise ValueError("Prediction boundary must lie inside the text")
+        tokens, encoding = self._encode(text, maximum)
+        if start == 0:
+            return CausalDocument(tokens)
+        if start == len(text):
+            mask = (False,) * len(tokens)
+        elif encoding is None:
+            prefix = len(text[:start].encode("utf-8"))
+            mask = (False,) * prefix + (True,) * (len(tokens) - prefix)
+        else:
+            offsets = encoding.offsets
+            if len(offsets) != len(tokens) or any(
+                not 0 <= first < end <= len(text) for first, end in offsets
+            ):
+                raise ValueError(
+                    "Prediction masks require unambiguous tokenizer offsets"
+                )
+            if any(first < start < end for first, end in offsets):
+                raise ValueError("Prediction boundary crosses a token")
+            mask = tuple(first >= start for first, _ in offsets)
+            if any(previous and not flag for previous, flag in zip(mask, mask[1:])):
+                raise ValueError(
+                    "Tokenizer offsets do not define one prediction suffix"
+                )
+        return CausalDocument(tokens, mask)

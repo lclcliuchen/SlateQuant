@@ -94,3 +94,37 @@ def test_encoding_uses_the_whole_loaded_tokenizer_without_inherited_limits(local
         codec.encode("hi!hi!", max_tokens=3)
     with pytest.raises(ValueError):
         codec.encode("hi", max_tokens=True)
+
+
+def test_character_boundary_masks_whole_utf8_prefix_including_multibyte_text():
+    from quik import iter_causal_windows
+
+    codec = LocalTokenizer(None, vocabulary_size=256)
+    text = "中🙂ß!"
+    doc = codec.document(text, score_from=2)
+    assert bytes(doc.tokens) == text.encode()
+    assert doc.score_mask == (False,) * 7 + (True,) * 3
+    assert codec.document(text).score_mask is None
+    assert codec.document(text, score_from=len(text)).score_mask == (False,) * 10
+    windows = iter_causal_windows(doc, context_size=4, stride=2)
+    labels = [w.input_ids[w.score_mask].tolist() for w in windows]
+    assert bytes(token for chunk in labels for token in chunk) == "ß!".encode()
+
+
+def test_merged_subword_boundary_is_checked_on_the_full_text(local_json):
+    codec = LocalTokenizer(local_json, vocabulary_size=9)
+    text = "hi世界!"
+    doc = codec.document(text, score_from=2)
+    assert doc.tokens == codec.encode(text) == (2, 6, 3)
+    assert doc.score_mask == (False, True, True)
+    assert codec.document(text, score_from=4).score_mask == (False, False, True)
+    for offset in (1, 3):
+        with pytest.raises(ValueError, match="crosses"):
+            codec.document(text, score_from=offset)
+
+
+@pytest.mark.parametrize("offset", [-1, 3, 1.0, True])
+def test_invalid_prediction_boundaries_are_not_rounded(offset):
+    codec = LocalTokenizer(None, vocabulary_size=256)
+    with pytest.raises(ValueError, match="boundary"):
+        codec.document("xy", score_from=offset)
