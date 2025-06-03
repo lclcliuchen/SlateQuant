@@ -128,3 +128,35 @@ def test_invalid_prediction_boundaries_are_not_rounded(offset):
     codec = LocalTokenizer(None, vocabulary_size=256)
     with pytest.raises(ValueError, match="boundary"):
         codec.document("xy", score_from=offset)
+
+
+def test_explicit_boundary_tokens_include_eos_as_a_target_and_consume_capacity(
+    local_json,
+):
+    from quik import iter_causal_windows
+
+    codec = LocalTokenizer(local_json, vocabulary_size=16)
+    doc = codec.document(
+        "hi世界!", score_from=2, bos_token_id=9, eos_token_id=10, max_tokens=5
+    )
+    assert doc.tokens == (9, 2, 6, 3, 10)
+    assert doc.score_mask == (False, False, True, True, True)
+    assert codec.document("hi", score_from=2, eos_token_id=8).score_mask == (
+        False,
+        True,
+    )
+    (first,) = iter_causal_windows(codec.document("hi", bos_token_id=0), context_size=2)
+    assert first.score_mask.tolist() == [False, True]
+    with pytest.raises(ValueError, match="token limit"):
+        codec.document("hi世界!", bos_token_id=9, eos_token_id=10, max_tokens=4)
+    with pytest.raises(ValueError, match="token limit"):
+        codec.document("", bos_token_id=9, eos_token_id=10, max_tokens=1)
+
+
+@pytest.mark.parametrize("special", [-1, 256, True, 1.5])
+def test_special_tokens_must_fit_even_for_an_empty_document(special):
+    codec = LocalTokenizer(None, vocabulary_size=256)
+    with pytest.raises(ValueError, match="Special token"):
+        codec.document("", bos_token_id=special)
+    with pytest.raises(ValueError, match="Special token"):
+        codec.document("", eos_token_id=special)

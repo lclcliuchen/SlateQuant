@@ -106,12 +106,30 @@ class LocalTokenizer:
         maximum = _positive_integer(max_tokens, "Document token limit")
         return self._encode(text, maximum)[0]
 
-    def document(self, text, *, score_from=0, max_tokens=_DEFAULT_DOCUMENT_TOKENS):
+    def _special(self, value):
+        if value is None:
+            return ()
+        identifier = _integer(value, "Special token ID")
+        if not 0 <= identifier < self._size:
+            raise ValueError("Special token outside the decoder vocabulary")
+        return (identifier,)
+
+    def document(
+        self,
+        text,
+        *,
+        score_from=0,
+        bos_token_id=None,
+        eos_token_id=None,
+        max_tokens=_DEFAULT_DOCUMENT_TOKENS,
+    ):
         """Score a suffix beginning at a Unicode character offset.
 
         Encode the complete text once so the prompt cannot change how the
         first target is segmented. A subword spanning the boundary requires
         a different boundary or an explicit separator in the source text.
+        A requested BOS supplies context and an explicit EOS is always a target
+        when it has a preceding token.
         """
         start = _integer(score_from, "Prediction boundary")
         maximum = _positive_integer(max_tokens, "Document token limit")
@@ -119,9 +137,10 @@ class LocalTokenizer:
             raise TypeError("Expected Unicode text")
         if not 0 <= start <= len(text):
             raise ValueError("Prediction boundary must lie inside the text")
-        tokens, encoding = self._encode(text, maximum)
+        bos, eos = self._special(bos_token_id), self._special(eos_token_id)
+        tokens, encoding = self._encode(text, maximum - len(bos) - len(eos))
         if start == 0:
-            return CausalDocument(tokens)
+            return CausalDocument(bos + tokens + eos)
         if start == len(text):
             mask = (False,) * len(tokens)
         elif encoding is None:
@@ -142,4 +161,5 @@ class LocalTokenizer:
                 raise ValueError(
                     "Tokenizer offsets do not define one prediction suffix"
                 )
-        return CausalDocument(tokens, mask)
+        mask = (False,) * len(bos) + mask + (True,) * len(eos)
+        return CausalDocument(bos + tokens + eos, mask)
