@@ -88,3 +88,70 @@ def test_line_and_token_limits_are_independent(tmp_path, codec):
 def test_invalid_schema_is_rejected(bad):
     with pytest.raises(ValueError):
         TextFormat(**bad)
+
+
+def test_gzip_members_use_the_decoded_byte_limit_and_preserve_text(tmp_path, codec):
+    import gzip
+    from hashlib import sha256
+
+    from quik._corpus_io import _open_corpus
+
+    text = ("ß" * 257 + "\r\n水\n").encode()
+    path = tmp_path / "compressed"
+    path.write_bytes(gzip.compress(text[:33]) + gzip.compress(text[33:]))
+    assert path.stat().st_size < len(text)
+    with _open_corpus(path, len(text)) as reader:
+        assert reader.compression == "gzip"
+        assert reader.readline(10**30) + reader.readline(100) == text
+        assert not reader.readline(100)
+        assert reader.size == len(text) and reader.lines == 2
+        assert reader.sha256 == sha256(text).hexdigest()
+    options = TextFormat("lines")
+    docs = list(
+        iter_text_documents(path, codec, options=options, max_input_bytes=len(text))
+    )
+    assert [bytes(d.tokens) for d in docs] == [("ß" * 257).encode(), "水".encode()]
+    with pytest.raises(ValueError, match="uncompressed"):
+        list(
+            iter_text_documents(
+                path, codec, options=options, max_input_bytes=len(text) - 1
+            )
+        )
+    path.write_bytes(text)
+    with pytest.raises(ValueError, match="uncompressed"):
+        list(
+            iter_text_documents(
+                path, codec, options=options, max_input_bytes=len(text) - 1
+            )
+        )
+
+
+def test_truncated_gzip_never_passes_as_a_complete_record(tmp_path, codec):
+    import gzip
+
+    path = tmp_path / "data"
+    path.write_bytes(gzip.compress(b'{"text":"ok"}\n')[:-3])
+    with pytest.raises(ValueError, match="gzip"):
+        list(iter_text_documents(path, codec))
+
+
+def test_edit_during_iteration_fails_at_end_of_input(tmp_path, codec):
+    path = tmp_path / "input"
+    path.write_bytes(b"hello\n")
+    with closing(iter_text_documents(path, codec, options=TextFormat("lines"))) as docs:
+        assert bytes(next(docs).tokens) == b"hello"
+        with path.open("ab") as more:
+            more.write(b"world\n")
+        with pytest.raises(ValueError, match="changed"):
+            list(docs)
+
+
+def test_filesystem_input_never_takes_ownership_of_a_callers_descriptor(
+    tmp_path, codec
+):
+    path = tmp_path / "source"
+    path.write_bytes(b"present")
+    with path.open("rb") as reader:
+        with pytest.raises(TypeError):
+            list(iter_text_documents(reader.fileno(), codec))
+        assert reader.read() == b"present"

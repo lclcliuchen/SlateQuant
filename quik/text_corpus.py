@@ -3,6 +3,7 @@
 import json
 from dataclasses import dataclass
 
+from ._corpus_io import _DEFAULT_CORPUS_BYTES, _open_corpus
 from .archive import _unique_object
 from .model_calibration import _positive_integer
 from .stock_evaluation import _DEFAULT_DOCUMENT_TOKENS, _DEFAULT_LINE_BYTES
@@ -83,13 +84,16 @@ def _iter_documents(stream, codec, options):
         yield doc
 
 
-def iter_text_documents(path, tokenizer, *, options=TextFormat()):
+def iter_text_documents(
+    path, tokenizer, *, options=TextFormat(), max_input_bytes=_DEFAULT_CORPUS_BYTES
+):
     """Yield one independent token sequence per line of a local UTF-8 file.
 
     JSONL input permits unrelated metadata. A missing score offset selects
     the full text. In lines mode, LF and CRLF are separators and other
     whitespace is preserved. Empty text produces an empty token sequence
-    unless explicit document markers are requested.
+    unless explicit document markers are requested. Gzip streams are detected
+    from the file header. The cumulative input cap counts uncompressed bytes.
     """
-    with open(path, "rb") as stream:
+    with _open_corpus(path, max_input_bytes) as stream:
         yield from _iter_documents(stream, tokenizer, options)
