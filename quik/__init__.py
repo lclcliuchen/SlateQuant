@@ -92,6 +92,7 @@ from .stock_smoothing import (
 )
 from .stock_validation import StockLogitCheck, StockLogitReport
 from .text_codec import LocalTokenizer
+from .text_corpus import TextFormat, iter_text_documents
 
 __version__ = "2.0.0"
 __all__ = [
@@ -133,6 +134,7 @@ __all__ = [
     "StockScale",
     "StockSmoothingGroup",
     "StockSmoothingPlan",
+    "TextFormat",
     "benchmark_cached_continuation",
     "benchmark_projection",
     "bind_input_profiles",
@@ -154,6 +156,7 @@ __all__ = [
     "iter_cached_scores",
     "iter_causal_windows",
     "iter_stock_token_documents",
+    "iter_text_documents",
     "load_bundle",
     "load_input_profiles",
     "load_model_checkpoint",
