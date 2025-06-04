@@ -175,6 +175,71 @@ def test_native_sparse_rejects_unaligned_quartets_across_groups():
     np.testing.assert_array_equal(args[7], original)
 
 
+@pytest.mark.parametrize("rows", [2, 3, 16])
+@pytest.mark.parametrize(
+    ("sparse", "weight_bits", "activation_bits", "mode"),
+    [
+        (False, 4, 4, "affine"),
+        (False, 8, 8, "symmetric"),
+        (True, 4, 4, "min-offset"),
+        (True, 8, 8, "affine"),
+    ],
+)
+def test_native_batch_uses_each_rows_codes_and_metadata(
+    rows, sparse, weight_bits, activation_bits, mode
+):
+    if sparse:
+        args, _ = _sparse_arrays(133, 64, activation_bits, weight_bits, mode)
+        prefix = "project_sparse"
+    else:
+        args, _, _ = _arrays(133, 65, activation_bits, mode, weight_bits)
+        prefix = "project"
+    execute = getattr(native, f"{prefix}_w{weight_bits}_row")
+    scales_index = 2 + sparse
+    zeros_index = 4 + sparse
+    minimums_index = 5 + sparse
+    result_index = 6 + sparse
+    batch_args = args.copy()
+    batch_args[0] = np.concatenate(
+        [np.roll(args[0], index, axis=-1) for index in range(rows)]
+    )
+    batch_args[scales_index] = np.concatenate(
+        [args[scales_index] * np.float32(1 + index / 8) for index in range(rows)]
+    )
+    if args[zeros_index] is not None:
+        batch_args[zeros_index] = np.concatenate(
+            [args[zeros_index] + index for index in range(rows)]
+        )
+    if args[minimums_index] is not None:
+        batch_args[minimums_index] = np.concatenate(
+            [args[minimums_index] - np.float32(index / 16) for index in range(rows)]
+        )
+
+    expected = []
+    for index in range(rows):
+        single_args = args.copy()
+        for field in (0, scales_index, zeros_index, minimums_index):
+            if batch_args[field] is not None:
+                single_args[field] = batch_args[field][index : index + 1]
+        single_args[result_index] = np.empty_like(args[result_index])
+        execute(*single_args)
+        expected.append(single_args[result_index])
+    batch_args[result_index] = np.empty((rows, args[result_index].shape[1]), np.float64)
+    execute(*batch_args, rows)
+    np.testing.assert_array_equal(
+        batch_args[result_index].view(np.int64), np.concatenate(expected).view(np.int64)
+    )
+
+
+@pytest.mark.parametrize("rows", [0, 2, 17])
+def test_native_batch_checks_row_count_before_writing(rows):
+    args, _, _ = _arrays(47, 17, 8, "affine", 8)
+    original = args[6].copy()
+    with pytest.raises(ValueError):
+        native.project_w8_row(*args, rows)
+    np.testing.assert_array_equal(args[6], original)
+
+
 def test_native_row_widens_affine_shift_at_the_group_limit():
     width = 131072
     activations = np.full((1, 1, width), -128, dtype=np.int8)
