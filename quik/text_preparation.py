@@ -1,12 +1,16 @@
 """Write bounded, independent token documents for stock decoder workflows."""
 
 import json
+import os
 from dataclasses import dataclass
 from hashlib import sha256
 from itertools import islice
 
+from ._corpus_io import _DEFAULT_CORPUS_BYTES, _open_corpus
+from .archive import atomic_output
 from .model_calibration import _positive_integer
 from .stock_evaluation import _DEFAULT_LINE_BYTES
+from .text_corpus import TextFormat, _iter_documents
 
 _DEFAULT_OUTPUT_BYTES = 8 << 30
 
@@ -77,3 +81,58 @@ class _TokenWriter:
             size_bytes=self._size,
             sha256=self._digest.hexdigest(),
         )
+
+
+@dataclass(frozen=True)
+class TextPreparation:
+    """Reproducible input identity and token counts without source paths or text."""
+
+    input_lines: int
+    input_bytes: int
+    input_sha256: str
+    compression: str
+    tokenizer_kind: str
+    tokenizer_sha256: str | None
+    vocabulary_size: int
+    options: TextFormat
+    output: TokenFile
+
+
+def prepare_text_documents(
+    source,
+    destination,
+    tokenizer,
+    *,
+    options=TextFormat(),
+    max_input_bytes=_DEFAULT_CORPUS_BYTES,
+    max_record_bytes=_DEFAULT_LINE_BYTES,
+    max_output_bytes=_DEFAULT_OUTPUT_BYTES,
+):
+    """Publish an independent token JSONL file once all records validate.
+
+    The input digest covers uncompressed bytes including line endings and
+    skipped lines. The output digest covers the exact bytes on disk. A target
+    that already exists or appears during conversion is never replaced.
+    """
+    if os.path.lexists(destination):
+        raise FileExistsError(f"Token destination already exists: {destination}")
+    with atomic_output(destination, overwrite=False) as output:
+        writer = _TokenWriter(output, max_record_bytes, max_output_bytes)
+        with _open_corpus(source, max_input_bytes) as reader:
+            for document in _iter_documents(reader, tokenizer, options):
+                writer.write(document)
+        summary = writer.summary()
+        if not summary.tokens:
+            raise ValueError("Text corpus produced no tokens")
+        report = TextPreparation(
+            input_lines=reader.lines,
+            input_bytes=reader.size,
+            input_sha256=reader.sha256,
+            compression=reader.compression,
+            tokenizer_kind=tokenizer.kind,
+            tokenizer_sha256=tokenizer.tokenizer_sha256,
+            vocabulary_size=tokenizer.vocabulary_size,
+            options=options,
+            output=summary,
+        )
+    return report

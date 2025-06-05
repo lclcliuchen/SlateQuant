@@ -1,10 +1,19 @@
+import gzip
+import json
+from dataclasses import asdict
 from hashlib import sha256
 from io import BytesIO
 
 import pytest
 
-from quik import CausalDocument, iter_causal_windows, iter_stock_token_documents
-from quik.text_preparation import TokenFile, _TokenWriter
+from quik import (
+    CausalDocument,
+    LocalTokenizer,
+    TextFormat,
+    iter_causal_windows,
+    iter_stock_token_documents,
+)
+from quik.text_preparation import TokenFile, _TokenWriter, prepare_text_documents
 
 
 def test_canonical_records_round_trip_through_the_stock_scorer(tmp_path):
@@ -74,3 +83,68 @@ def test_partial_writes_do_not_enter_the_manifest():
     with pytest.raises(OSError, match="Incomplete"):
         writer.write(CausalDocument((123,)))
     assert writer.summary() == initial
+
+
+@pytest.fixture
+def codec():
+    return LocalTokenizer(None, vocabulary_size=258)
+
+
+def test_preparation_keeps_blank_lines_and_prompt_targets_distinct(tmp_path, codec):
+    data = '{"text":"A中!","score_from":1}\n \n{"text":""}\r\n{"text":"ok"}'.encode()
+    options = TextFormat(bos_token_id=256, eos_token_id=257)
+    summaries = []
+    for name, raw in (("none", data), ("gzip", gzip.compress(data))):
+        path, target = tmp_path / name, tmp_path / f"{name}.jsonl"
+        path.write_bytes(raw)
+        report = prepare_text_documents(
+            path, target, codec, options=options, max_input_bytes=len(data)
+        )
+        assert report.input_lines == 4 and report.input_bytes == len(data)
+        assert report.compression == name
+        assert report.input_sha256 == sha256(data).hexdigest()
+        assert report.tokenizer_kind == "utf8-bytes" and report.tokenizer_sha256 is None
+        assert report.vocabulary_size == 258 and report.options == options
+        raw_summary = json.dumps(asdict(report), ensure_ascii=False)
+        assert "A中!" not in raw_summary and str(tmp_path) not in raw_summary
+        assert report.output.sha256 == sha256(target.read_bytes()).hexdigest()
+        assert report.output.documents == 3
+        assert report.output.tokens == 13
+        assert report.output.scored_tokens == 9
+        assert report.output.longest_document == 7
+        docs = list(iter_stock_token_documents(target, vocabulary_size=258))
+        assert docs[0].tokens == [256, *"A中!".encode(), 257]
+        assert docs[0].score_mask == [False, False, True, True, True, True, True]
+        assert docs[1] == CausalDocument([256, 257])
+        assert docs[2] == CausalDocument([256, 111, 107, 257])
+        summaries.append(report.output)
+    assert summaries[0] == summaries[1]
+
+
+@pytest.mark.parametrize("data", [b"", b"\n", b'{"text":""}\n'])
+def test_empty_corpus_has_no_artifact(tmp_path, codec, data):
+    path = tmp_path / "source"
+    path.write_bytes(data)
+    with pytest.raises(ValueError, match="no tokens"):
+        prepare_text_documents(path, tmp_path / "tokens", codec)
+    assert list(tmp_path.iterdir()) == [path]
+
+
+@pytest.mark.parametrize(
+    "limits, message",
+    [
+        ({"max_input_bytes": 4}, "uncompressed"),
+        ({"max_record_bytes": 6}, "record 2"),
+        ({"max_output_bytes": 12}, "total byte"),
+        ({"max_record_bytes": 0}, "positive"),
+        ({"max_output_bytes": False}, "integer"),
+    ],
+)
+def test_stream_limits_leave_no_partial_output(tmp_path, codec, limits, message):
+    path = tmp_path / "source"
+    path.write_bytes(b"A\nAB\n")
+    with pytest.raises(ValueError, match=message):
+        prepare_text_documents(
+            path, tmp_path / "tokens", codec, options=TextFormat("lines"), **limits
+        )
+    assert list(tmp_path.iterdir()) == [path]
