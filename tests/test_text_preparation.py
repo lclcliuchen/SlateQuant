@@ -148,3 +148,56 @@ def test_stream_limits_leave_no_partial_output(tmp_path, codec, limits, message)
             path, tmp_path / "tokens", codec, options=TextFormat("lines"), **limits
         )
     assert list(tmp_path.iterdir()) == [path]
+
+
+@pytest.mark.parametrize("existing", ["source", "regular", "broken-link"])
+def test_preparation_refuses_aliases_and_existing_names(tmp_path, codec, existing):
+    source = tmp_path / "source"
+    source.write_bytes(b'{"text":"keep"}\n')
+    target = tmp_path / existing
+    if existing == "regular":
+        target.write_bytes(b"previous")
+    elif existing == "broken-link":
+        target.symlink_to("absent")
+    with pytest.raises(FileExistsError):
+        prepare_text_documents(source, target, codec)
+    assert source.read_bytes() == b'{"text":"keep"}\n'
+    if existing == "regular":
+        assert target.read_bytes() == b"previous"
+    if existing == "broken-link":
+        assert target.is_symlink() and not target.exists()
+
+
+def test_publication_loses_cleanly_to_a_concurrent_writer(tmp_path, codec, monkeypatch):
+    source, target = tmp_path / "input", tmp_path / "tokens"
+    source.write_bytes(b'{"text":"ready"}\n')
+    convert = codec.document
+
+    def racing_document(*args, **kwargs):
+        target.write_bytes(b"winning file\n")
+        return convert(*args, **kwargs)
+
+    monkeypatch.setattr(codec, "document", racing_document)
+    with pytest.raises(FileExistsError):
+        prepare_text_documents(source, target, codec)
+    assert target.read_bytes() == b"winning file\n"
+    assert set(tmp_path.iterdir()) == {source, target}
+
+
+def test_a_late_source_edit_discards_otherwise_valid_tokens(
+    tmp_path, codec, monkeypatch
+):
+    source, target = tmp_path / "input", tmp_path / "tokens"
+    source.write_bytes(b'{"text":"first"}\n')
+    convert = codec.document
+
+    def appending_document(text, **kwargs):
+        if text == "first":
+            with source.open("ab") as stream:
+                stream.write(b'{"text":"second"}\n')
+        return convert(text, **kwargs)
+
+    monkeypatch.setattr(codec, "document", appending_document)
+    with pytest.raises(ValueError, match="changed"):
+        prepare_text_documents(source, target, codec)
+    assert list(tmp_path.iterdir()) == [source]
