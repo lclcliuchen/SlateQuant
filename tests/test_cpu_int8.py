@@ -49,6 +49,7 @@ def test_signed_int8_dot_stays_exact_at_the_accumulator_bound():
 def test_dense_native_products_match_int32_for_shared_prepared_and_raw_inputs(
     monkeypatch, mode, bits, activation_bits, precision
 ):
+    monkeypatch.setattr(_cpu, "_NATIVE_ROW_LIMIT", 1)
     monkeypatch.setattr(_cpu, "_WIDEN_INT8_CPU_DOTS", False)
     monkeypatch.setattr(projection, "_CPU_JOINT_WEIGHT_ELEMENTS", 0)
     rng = torch.Generator().manual_seed(1923)

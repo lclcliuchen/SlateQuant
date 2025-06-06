@@ -383,11 +383,11 @@ def _cpu_group_products(projections, rows, included, prepared_groups):
         rows.shape[0] if prepared_groups is None else prepared_groups[0].shape[0]
     )
     if (
-        row_count == 1
-        and use_native_rows(projections)
+        use_native_rows(projections, row_count)
         and (
             prepared_groups is not None
-            or geometry.groups * geometry.stored_width <= _CPU_ACTIVATION_TILE_ELEMENTS
+            or row_count * geometry.groups * geometry.stored_width
+            <= _CPU_ACTIVATION_TILE_ELEMENTS
         )
         and all(type(layer) is PackedProjection for layer in projections)
     ):

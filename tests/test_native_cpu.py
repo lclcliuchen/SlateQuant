@@ -240,6 +240,20 @@ def test_native_batch_checks_row_count_before_writing(rows):
     np.testing.assert_array_equal(args[6], original)
 
 
+@pytest.mark.parametrize(
+    ("field", "name"), [(5, "Zero points"), (6, "Activation minimums")]
+)
+def test_native_sparse_batch_rejects_metadata_with_missing_rows(field, name):
+    args, _ = _sparse_arrays(133, 64, 4, 4, "min-offset")
+    for index in (0, 3, 5, 6, 7):
+        if index != field:
+            args[index] = np.repeat(args[index], 2, axis=0)
+    original = args[7].copy()
+    with pytest.raises(ValueError, match=name):
+        native.project_sparse_w4_row(*args, 2)
+    np.testing.assert_array_equal(args[7], original)
+
+
 def test_native_row_widens_affine_shift_at_the_group_limit():
     width = 131072
     activations = np.full((1, 1, width), -128, dtype=np.int8)
@@ -450,9 +464,11 @@ def test_native_dispatch_leaves_ineligible_projections_to_portable_kernels(monke
         ((8, 8, 8), 8, "min-offset", "bfloat16"),
     ],
 )
-def test_native_sparse_and_dense_projections_share_an_activation_row(
-    monkeypatch, weight_bits, activation_bits, mode, dtype
+@pytest.mark.parametrize("rows", [1, 2, 8])
+def test_native_sparse_and_dense_projections_share_activation_groups(
+    monkeypatch, weight_bits, activation_bits, mode, dtype, rows
 ):
+    monkeypatch.setattr(_cpu, "_NATIVE_ROW_LIMIT", 8)
     rng = torch.Generator().manual_seed(54763)
     names = ("query", "key", "value")
     widths = (35, 13, 7)
@@ -478,10 +494,10 @@ def test_native_sparse_and_dense_projections_share_an_activation_row(
     saved["masks"] = torch.stack((saved["masks"], saved["masks"]), dim=-1)[..., 0]
     key.load_state_dict(saved, assign=True)
     assert not key.masks.is_contiguous()
-    values = torch.randn(266, generator=rng)[::2]
-    values[0] = -255
-    values[3] = 70000
-    values[-1] = -70000
+    values = torch.randn(rows, 266, generator=rng)[:, ::2]
+    values[0, 0] = -255
+    values[:, 3] = 70000
+    values[:, -1] = -70000
     prepared = layers["query"].prepare_activations(values)
     with monkeypatch.context() as portable:
         portable.setattr(_cpu, "_NATIVE_ROWS", {})
@@ -491,7 +507,11 @@ def test_native_sparse_and_dense_projections_share_an_activation_row(
 
     def track(layout, bits, operation):
         def record(*args):
-            calls.append((layout, bits, args[1].shape[0], args[-1]))
+            if rows > 1:
+                assert args[-1] == rows
+            calls.append(
+                (layout, bits, args[1].shape[0], args[-2] if rows > 1 else args[-1])
+            )
             if layout == "2:4":
                 assert args[2].dtype == np.uint8
                 assert args[2].flags.c_contiguous
@@ -524,14 +544,49 @@ def test_native_sparse_and_dense_projections_share_an_activation_row(
     assert torch.equal(key(values).view(torch.int32), expected["key"].view(torch.int32))
 
 
-def test_native_sparse_projection_rejects_a_mutated_mask():
+@pytest.mark.parametrize("rows", [1, 4])
+def test_native_sparse_projection_rejects_a_mutated_mask(monkeypatch, rows):
+    monkeypatch.setattr(_cpu, "_NATIVE_ROW_LIMIT", 8)
     layer = PackedProjection.from_weight(
         torch.eye(69), bits=4, group_size=64, sparsity="2:4"
     )
-    prepared = layer.prepare_activations(torch.arange(69.0))
+    prepared = layer.prepare_activations(torch.arange(69.0).repeat(rows, 1))
     layer.masks[-1, -1, -1] = 0
     with pytest.raises(ValueError, match="Sparse masks"):
         layer(prepared)
+
+
+def test_native_batch_limits_respect_compiled_features_and_raw_buffer_size(monkeypatch):
+    assert _cpu._NATIVE_ROW_LIMIT == (
+        min(8, native.MAX_ROWS) if native.ARM_DOTPROD else 1
+    )
+    layer = PackedProjection.from_weight(torch.eye(17), bits=4, group_size=8)
+    values = torch.arange(17.0).repeat(5, 1)
+    prepared = layer.prepare_activations(values[:4])
+    with monkeypatch.context() as fallback:
+        fallback.setattr(_cpu, "_NATIVE_ROW_LIMIT", 1)
+        expected = layer(values)
+
+    calls = []
+    operation = _cpu._NATIVE_ROWS[4]
+
+    def record(*args):
+        calls.append(args[0].shape[0])
+        return operation(*args)
+
+    monkeypatch.setitem(_cpu._NATIVE_ROWS, 4, record)
+    monkeypatch.setattr(_cpu, "_NATIVE_ROW_LIMIT", 4)
+    monkeypatch.setattr(projection, "_CPU_ACTIVATION_TILE_ELEMENTS", 4 * 3 * 8)
+    torch.testing.assert_close(layer(values[:4]), expected[:4], atol=0, rtol=0)
+    assert calls == [4]
+    calls.clear()
+    torch.testing.assert_close(layer(values), expected, atol=0, rtol=0)
+    assert not calls
+    monkeypatch.setattr(projection, "_CPU_ACTIVATION_TILE_ELEMENTS", 4 * 3 * 8 - 1)
+    torch.testing.assert_close(layer(values[:4]), expected[:4], atol=0, rtol=0)
+    assert not calls
+    torch.testing.assert_close(layer(prepared), expected[:4], atol=0, rtol=0)
+    assert calls == [4]
 
 
 def test_native_dispatch_falls_back_when_torch_has_no_numpy_adapter(monkeypatch):

@@ -76,7 +76,7 @@ def test_prepared_qkv_quantizes_each_group_once(monkeypatch):
 
     monkeypatch.setattr(projection_runtime, "_activation_parameters", count)
     expected = [layer(values) for layer in qkv]
-    assert groups == [1] * 9
+    assert sum(groups) == 9
     groups.clear()
     prepared = qkv[0].prepare_activations(values)
     for actual, reference in zip(

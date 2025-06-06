@@ -12,6 +12,7 @@ try:
 except ImportError:
     _NATIVE_ROWS = {}
     _NATIVE_SPARSE_ROWS = {}
+    _NATIVE_ROW_LIMIT = 1
 else:
     _NATIVE_ROWS = {4: _native_cpu.project_w4_row}
     if hasattr(_native_cpu, "project_w8_row"):
@@ -21,6 +22,11 @@ else:
         _NATIVE_SPARSE_ROWS[4] = _native_cpu.project_sparse_w4_row
     if hasattr(_native_cpu, "project_sparse_w8_row"):
         _NATIVE_SPARSE_ROWS[8] = _native_cpu.project_sparse_w8_row
+    _NATIVE_ROW_LIMIT = (
+        min(8, getattr(_native_cpu, "MAX_ROWS", 1))
+        if getattr(_native_cpu, "ARM_DOTPROD", False)
+        else 1
+    )
 
 _INT8_MM = getattr(torch, "_int_mm", None)
 _MAX_INT8_DOT_WIDTH = ((1 << 31) - 1) // (128 * 128)
@@ -98,10 +104,11 @@ def _row_operator(layer):
     return operators.get(layer.shape.bits)
 
 
-def use_native_rows(projections):
+def use_native_rows(projections, row_count):
     """Check the installed row kernels and the PyTorch buffer adapter."""
     return (
-        bool(_NATIVE_ROWS or _NATIVE_SPARSE_ROWS)
+        1 <= row_count <= _NATIVE_ROW_LIMIT
+        and bool(_NATIVE_ROWS or _NATIVE_SPARSE_ROWS)
         and all(_row_operator(layer) is not None for layer in projections)
         and _numpy_buffers_available()
     )
@@ -114,12 +121,16 @@ def _buffer(tensor):
 
 
 def native_rows(projections, groups, activation_bits):
-    """Return FP64 group sums from the CPU single-row kernels."""
+    """Return FP64 group sums from the CPU row kernels."""
     activations, activation_scales, zero_points, minimums = map(_buffer, groups)
+    row_count = activations.shape[0]
+    batch_size = () if row_count == 1 else (row_count,)
     outputs = []
     for layer in projections:
         shape = layer.shape
-        result = torch.empty((1, shape.outputs), dtype=torch.float64, device="cpu")
+        result = torch.empty(
+            (row_count, shape.outputs), dtype=torch.float64, device="cpu"
+        )
         payload = (activations, _buffer(layer.codes))
         if layer.masks is not None:
             payload += (_buffer(layer.masks),)
@@ -135,6 +146,7 @@ def native_rows(projections, groups, activation_bits):
             shape.groups,
             shape.stored_width,
             activation_bits,
+            *batch_size,
         )
         outputs.append(result)
     return outputs

@@ -66,6 +66,7 @@ def test_group_execution_matches_each_packed_projection(inputs, mode, bits, prec
 def test_cpu_run_projections_shares_raw_quantization_and_prepared_a4_decode(
     monkeypatch,
 ):
+    monkeypatch.setattr(_cpu, "_NATIVE_ROW_LIMIT", 1)
     layers = _projections(21, 8, "affine", 4)
     values = torch.arange(63.0).reshape(3, 21) - 19.5
     prepared = layers["query"].prepare_activations(values)
@@ -119,6 +120,7 @@ def test_cpu_run_projections_shares_raw_quantization_and_prepared_a4_decode(
 def test_joint_dense_uses_one_integer_product_per_group(
     monkeypatch, mode, weight_bits, activation_bits, dtype
 ):
+    monkeypatch.setattr(_cpu, "_NATIVE_ROW_LIMIT", 1)
     rng = torch.Generator().manual_seed(17333)
     options = {
         "group_size": 33,
@@ -192,6 +194,7 @@ def test_joint_dense_uses_one_integer_product_per_group(
 def test_joint_dense_respects_weight_and_dot_bounds(
     monkeypatch, rows, group_size, weight_budget, dot_budget, sparsity, expected_joint
 ):
+    monkeypatch.setattr(_cpu, "_NATIVE_ROW_LIMIT", 1)
     rng = torch.Generator().manual_seed(18385)
     values = torch.randn(rows, 17, generator=rng)
     query = PackedProjection.from_weight(
