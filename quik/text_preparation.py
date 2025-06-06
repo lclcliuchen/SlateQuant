@@ -7,9 +7,11 @@ from hashlib import sha256
 from itertools import islice
 
 from ._corpus_io import _DEFAULT_CORPUS_BYTES, _open_corpus
+from ._shards import _valid_hash
 from .archive import atomic_output
 from .model_calibration import _positive_integer
 from .stock_evaluation import _DEFAULT_LINE_BYTES
+from .text_codec import LocalTokenizer
 from .text_corpus import TextFormat, _iter_documents
 
 _DEFAULT_OUTPUT_BYTES = 8 << 30
@@ -104,6 +106,9 @@ def prepare_text_documents(
     tokenizer,
     *,
     options=TextFormat(),
+    expected_input_sha256=None,
+    expected_tokenizer_sha256=None,
+    expected_output_sha256=None,
     max_input_bytes=_DEFAULT_CORPUS_BYTES,
     max_record_bytes=_DEFAULT_LINE_BYTES,
     max_output_bytes=_DEFAULT_OUTPUT_BYTES,
@@ -113,7 +118,22 @@ def prepare_text_documents(
     The input digest covers uncompressed bytes including line endings and
     skipped lines. The output digest covers the exact bytes on disk. A target
     that already exists or appears during conversion is never replaced.
+    Supply lowercase SHA-256 hex digests to require exact corpus, tokenizer
+    or output bytes before publication.
     """
+    if not isinstance(tokenizer, LocalTokenizer):
+        raise TypeError("Expected a LocalTokenizer")
+    for name, value in (
+        ("Input", expected_input_sha256),
+        ("Tokenizer", expected_tokenizer_sha256),
+        ("Output", expected_output_sha256),
+    ):
+        if value is not None and not _valid_hash(value):
+            raise ValueError(f"{name} SHA-256 must be 64 lowercase hex digits")
+    if expected_tokenizer_sha256 is not None and (
+        expected_tokenizer_sha256 != tokenizer.tokenizer_sha256
+    ):
+        raise ValueError("Tokenizer SHA-256 does not match")
     if os.path.lexists(destination):
         raise FileExistsError(f"Token destination already exists: {destination}")
     with atomic_output(destination, overwrite=False) as output:
@@ -124,6 +144,13 @@ def prepare_text_documents(
         summary = writer.summary()
         if not summary.tokens:
             raise ValueError("Text corpus produced no tokens")
+        if expected_input_sha256 is not None and expected_input_sha256 != reader.sha256:
+            raise ValueError("Input SHA-256 does not match")
+        if (
+            expected_output_sha256 is not None
+            and expected_output_sha256 != summary.sha256
+        ):
+            raise ValueError("Output SHA-256 does not match")
         report = TextPreparation(
             input_lines=reader.lines,
             input_bytes=reader.size,

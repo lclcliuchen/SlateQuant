@@ -201,3 +201,62 @@ def test_a_late_source_edit_discards_otherwise_valid_tokens(
     with pytest.raises(ValueError, match="changed"):
         prepare_text_documents(source, target, codec)
     assert list(tmp_path.iterdir()) == [source]
+
+
+@pytest.mark.parametrize("which", ["input", "tokenizer", "output"])
+@pytest.mark.parametrize("invalid", [True, "A" * 64, "0" * 63, "é" * 64])
+def test_digest_syntax_checked_before_opening_corpus(tmp_path, codec, which, invalid):
+    digest = {f"expected_{which}_sha256": invalid}
+    with pytest.raises(ValueError, match=f"{which.title()} SHA-256 must"):
+        prepare_text_documents(
+            tmp_path / "missing", tmp_path / "tokens", codec, **digest
+        )
+    assert not list(tmp_path.iterdir())
+
+
+def test_tokenizer_pin_requires_a_loaded_codec(tmp_path):
+    with pytest.raises(TypeError, match="LocalTokenizer"):
+        prepare_text_documents(
+            tmp_path / "missing",
+            tmp_path / "output",
+            None,
+            expected_tokenizer_sha256="0" * 64,
+        )
+
+
+def test_tokenizer_pin_is_incompatible_with_raw_bytes(tmp_path, codec):
+    with pytest.raises(ValueError, match="Tokenizer SHA-256 does not match"):
+        prepare_text_documents(
+            tmp_path / "missing",
+            tmp_path / "output",
+            codec,
+            expected_tokenizer_sha256="0" * 64,
+        )
+
+
+def test_repeatable_tokenization_checks_three_distinct_pins(tmp_path):
+    t = pytest.importorskip("tokenizers")
+    local_json = tmp_path / "tokenizer.json"
+    t.Tokenizer(t.models.BPE({"h": 0, "i": 1, "hi": 2}, [("h", "i")])).save(
+        str(local_json)
+    )
+    codec = LocalTokenizer(local_json, vocabulary_size=4)
+    path = tmp_path / "input"
+    content = b'{"text":"hihi","score_from":2}\r\n'
+    path.write_bytes(gzip.compress(content))
+    target = tmp_path / "tokens"
+    expected = b'{"tokens":[2,2],"score_mask":[false,true]}\n'
+    pins = {
+        "expected_input_sha256": sha256(content).hexdigest(),
+        "expected_tokenizer_sha256": sha256(local_json.read_bytes()).hexdigest(),
+        "expected_output_sha256": sha256(expected).hexdigest(),
+    }
+    for field in pins:
+        label = field.split("_")[1].title()
+        with pytest.raises(ValueError, match=f"{label} SHA-256 does not match"):
+            prepare_text_documents(path, target, codec, **{**pins, field: "0" * 64})
+        assert set(tmp_path.iterdir()) == {local_json, path}
+    report = prepare_text_documents(path, target, codec, **pins)
+    assert target.read_bytes() == expected
+    assert report.tokenizer_sha256 == pins["expected_tokenizer_sha256"]
+    assert report.output.scored_tokens == 1
