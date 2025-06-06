@@ -160,3 +160,38 @@ def test_special_tokens_must_fit_even_for_an_empty_document(special):
         codec.document("", bos_token_id=special)
     with pytest.raises(ValueError, match="Special token"):
         codec.document("", eos_token_id=special)
+
+
+def test_large_limits_do_not_preallocate_the_maximum(local_json):
+    link = local_json.with_name("vocabulary")
+    link.symlink_to(local_json.name)
+    codec = LocalTokenizer(link, vocabulary_size=9, max_tokenizer_bytes=10**30)
+    assert codec.encode("hi!") == (2, 3)
+    assert codec.tokenizer_sha256 == sha256(local_json.read_bytes()).hexdigest()
+
+
+def test_detects_same_size_edits_while_loading_a_vocabulary(local_json, monkeypatch):
+    import os
+
+    from quik import text_codec
+
+    initial = local_json.stat()
+    original = text_codec._revision
+    snapshots = []
+
+    def revision(stream):
+        result = original(stream)
+        snapshots.append(result)
+        if len(snapshots) == 1:
+            data = local_json.read_bytes().replace(b"hi", b"ij")
+            local_json.write_bytes(data)
+            os.utime(
+                local_json,
+                ns=(initial.st_atime_ns, initial.st_mtime_ns + 2_000_000_000),
+            )
+        return result
+
+    monkeypatch.setattr(text_codec, "_revision", revision)
+    with pytest.raises(ValueError, match="changed during reading"):
+        LocalTokenizer(local_json, vocabulary_size=9)
+    assert len(snapshots) == 2 and snapshots[0][2] == snapshots[1][2]

@@ -4,6 +4,7 @@ from hashlib import sha256
 from pathlib import Path
 from stat import S_ISREG
 
+from ._corpus_io import _open_local, _revision
 from .causal import _MAX_TOKEN_ID, CausalDocument
 from .model_calibration import _positive_integer
 from .projection import _integer
@@ -17,10 +18,14 @@ def _read_tokenizer(path, maximum):
     path = Path(path)
     if not S_ISREG(path.stat().st_mode):
         raise ValueError("Expected a local tokenizer JSON file")
-    with path.open("rb") as handle:
-        source = handle.read(maximum + 1)
-    if len(source) > maximum:
-        raise ValueError("Local tokenizer exceeds its byte limit")
+    with open(path, "rb", opener=_open_local) as handle:
+        before = _revision(handle)
+        size = before[2]
+        if size > maximum:
+            raise ValueError("Local tokenizer exceeds its byte limit")
+        source = handle.read(size)
+        if len(source) != size or handle.read(1) or _revision(handle) != before:
+            raise ValueError("Local tokenizer changed during reading")
     if not source:
         raise ValueError("Empty tokenizer JSON")
     try:
