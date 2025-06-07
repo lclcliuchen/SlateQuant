@@ -10,10 +10,13 @@ from quik import (
     CausalDocument,
     LocalTokenizer,
     TextFormat,
+    TextPreparation,
+    TokenFile,
     iter_causal_windows,
     iter_stock_token_documents,
+    prepare_text_documents,
 )
-from quik.text_preparation import TokenFile, _TokenWriter, prepare_text_documents
+from quik.text_preparation import _TokenWriter
 
 
 def test_canonical_records_round_trip_through_the_stock_scorer(tmp_path):
@@ -100,6 +103,7 @@ def test_preparation_keeps_blank_lines_and_prompt_targets_distinct(tmp_path, cod
         report = prepare_text_documents(
             path, target, codec, options=options, max_input_bytes=len(data)
         )
+        assert isinstance(report, TextPreparation)
         assert report.input_lines == 4 and report.input_bytes == len(data)
         assert report.compression == name
         assert report.input_sha256 == sha256(data).hexdigest()

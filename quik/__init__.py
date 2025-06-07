@@ -93,6 +93,7 @@ from .stock_smoothing import (
 from .stock_validation import StockLogitCheck, StockLogitReport
 from .text_codec import LocalTokenizer
 from .text_corpus import TextFormat, iter_text_documents
+from .text_preparation import TextPreparation, TokenFile, prepare_text_documents
 
 __version__ = "2.0.0"
 __all__ = [
@@ -135,6 +136,8 @@ __all__ = [
     "StockSmoothingGroup",
     "StockSmoothingPlan",
     "TextFormat",
+    "TextPreparation",
+    "TokenFile",
     "benchmark_cached_continuation",
     "benchmark_projection",
     "bind_input_profiles",
@@ -167,6 +170,7 @@ __all__ = [
     "plan_precision_budget",
     "plan_projection_bindings",
     "plan_stock_budget",
+    "prepare_text_documents",
     "profile_model_inputs",
     "profile_stock_inputs",
     "rank_profile_columns",
