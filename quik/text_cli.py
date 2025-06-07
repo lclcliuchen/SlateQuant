@@ -1,0 +1,97 @@
+"""Build stock decoder inputs from local UTF-8 documents."""
+
+import json
+from dataclasses import asdict
+from pathlib import Path
+
+from ._corpus_io import _DEFAULT_CORPUS_BYTES
+from .stock_evaluation import _DEFAULT_DOCUMENT_TOKENS, _DEFAULT_LINE_BYTES
+from .text_codec import _DEFAULT_TOKENIZER_BYTES, LocalTokenizer
+from .text_corpus import TextFormat
+from .text_preparation import _DEFAULT_OUTPUT_BYTES, prepare_text_documents
+
+
+def _prepare(args):
+    codec = LocalTokenizer(
+        args.tokenizer,
+        vocabulary_size=args.vocabulary_size,
+        max_tokenizer_bytes=args.max_tokenizer_bytes,
+    )
+    options = TextFormat(
+        format=args.format,
+        text_field=args.text_field,
+        score_from_field=args.score_from_field,
+        bos_token_id=args.bos_token_id,
+        eos_token_id=args.eos_token_id,
+        max_line_bytes=args.max_line_bytes,
+        max_document_tokens=args.max_document_tokens,
+    )
+    report = prepare_text_documents(
+        args.source,
+        args.destination,
+        codec,
+        options=options,
+        max_input_bytes=args.max_input_bytes,
+        max_record_bytes=args.max_record_bytes,
+        max_output_bytes=args.max_output_bytes,
+    )
+    print(json.dumps(asdict(report), indent=2, allow_nan=False))
+
+
+def add_text_command(commands):
+    parser = commands.add_parser(
+        "prepare-text",
+        help="Turn local text or gzip into independent token documents.",
+    )
+    parser.add_argument("source", type=Path, help="UTF-8 documents, one per line.")
+    parser.add_argument("destination", type=Path, help="New JSONL token file.")
+    parser.add_argument(
+        "--vocabulary-size",
+        type=int,
+        required=True,
+        help="Number of rows in the decoder embedding.",
+    )
+    encoding = parser.add_mutually_exclusive_group(required=True)
+    encoding.add_argument("--tokenizer", type=Path, help="Local tokenizer.json.")
+    encoding.add_argument(
+        "--utf8-bytes",
+        action="store_true",
+        help="Use raw byte values as IDs. Requires a byte-trained decoder.",
+    )
+    fields = parser.add_argument_group("document boundaries")
+    fields.add_argument("--format", choices=("lines", "jsonl"), default="jsonl")
+    fields.add_argument("--text-field", default="text", help="JSONL text key.")
+    fields.add_argument(
+        "--score-from-field",
+        default="score_from",
+        help="JSONL key for a zero-based Unicode character index.",
+    )
+    fields.add_argument("--bos-token-id", type=int, help="Prepend a context token.")
+    fields.add_argument("--eos-token-id", type=int, help="Append a target token.")
+    limits = parser.add_argument_group("resource limits")
+    limits.add_argument(
+        "--max-input-bytes",
+        type=int,
+        default=_DEFAULT_CORPUS_BYTES,
+        help="Uncompressed input size (default 1 GiB).",
+    )
+    limits.add_argument(
+        "--max-tokenizer-bytes", type=int, default=_DEFAULT_TOKENIZER_BYTES
+    )
+    limits.add_argument(
+        "--max-line-bytes",
+        type=int,
+        default=_DEFAULT_LINE_BYTES,
+        help="Input line size including the separator.",
+    )
+    limits.add_argument(
+        "--max-document-tokens", type=int, default=_DEFAULT_DOCUMENT_TOKENS
+    )
+    limits.add_argument(
+        "--max-record-bytes",
+        type=int,
+        default=_DEFAULT_LINE_BYTES,
+        help="Token JSONL line size including the separator.",
+    )
+    limits.add_argument("--max-output-bytes", type=int, default=_DEFAULT_OUTPUT_BYTES)
+    parser.set_defaults(handler=_prepare)

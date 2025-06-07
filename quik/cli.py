@@ -30,6 +30,7 @@ from .stock_evaluation import (
     add_stock_evaluation_command,
 )
 from .stock_smoothing_cli import add_smoothing_commands
+from .text_cli import add_text_command
 from .transformers_cli import _TEMPLATE_LIMIT, add_decode_command
 
 # Larger outputs use the existing serial streaming path to bound host workspace.
@@ -602,6 +603,7 @@ def main(argv=None):
     add_stock_evaluation_command(commands)
     add_profile_commands(commands)
     add_smoothing_commands(commands)
+    add_text_command(commands)
     args = parser.parse_args(argv)
     try:
         return args.handler(args) or 0
