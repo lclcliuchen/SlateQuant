@@ -94,3 +94,53 @@ def test_invalid_invocations_leave_no_target(
     stdout, stderr = capsys.readouterr()
     assert stopped.value.code == 2 and not stdout and message in stderr
     assert list(tmp_path.iterdir()) == [source]
+
+
+def test_local_config_loads_the_declared_vocabulary_only(tmp_path, command, capsys):
+    path = tmp_path / "config.json"
+    path.write_text(
+        '{"vocab_size":257,"model_type":"custom","auto_map":{"AutoModel":"unused"}}',
+        encoding="utf-8",
+    )
+    (tmp_path / "raw").write_bytes(b"xy")
+    assert (
+        main(
+            [
+                *command[:3],
+                "--config",
+                str(path),
+                "--utf8-bytes",
+                "--format",
+                "lines",
+                "--bos-token-id",
+                "256",
+            ]
+        )
+        == 0
+    )
+    assert json.loads(capsys.readouterr().out)["vocabulary_size"] == 257
+    assert (tmp_path / "tokens").read_bytes() == b"[256,120,121]\n"
+
+
+@pytest.mark.parametrize(
+    "data,reason",
+    [
+        (b"{}", "vocab_size"),
+        (b"[]", "vocab_size"),
+        (b'{"vocab_size":1024,"vocab_size":256}', "Invalid decoder config"),
+        (b'{"vocab_size":true}', "integer"),
+        (b'{"vocab_size":256.0}', "integer"),
+        (b'{"vocab_size":255}', "256"),
+        (b"{" + b" " * (1 << 20), "JSON byte limit"),
+    ],
+)
+def test_config_does_not_fill_in_implicit_defaults(
+    tmp_path, capsys, command, data, reason
+):
+    path = tmp_path / "config.json"
+    path.write_bytes(data)
+    with pytest.raises(SystemExit):
+        main([*command[:3], "--config", str(path), "--utf8-bytes"])
+    stdout, stderr = capsys.readouterr()
+    assert not stdout and reason in stderr
+    assert list(tmp_path.iterdir()) == [path]

@@ -9,12 +9,22 @@ from .stock_evaluation import _DEFAULT_DOCUMENT_TOKENS, _DEFAULT_LINE_BYTES
 from .text_codec import _DEFAULT_TOKENIZER_BYTES, LocalTokenizer
 from .text_corpus import TextFormat
 from .text_preparation import _DEFAULT_OUTPUT_BYTES, prepare_text_documents
+from .transformers_cli import _CONFIG_LIMIT, _json_file
+
+
+def _vocabulary_size(args):
+    if args.config is None:
+        return args.vocabulary_size
+    data = _json_file(args.config, _CONFIG_LIMIT, "decoder config")
+    if not isinstance(data, dict) or "vocab_size" not in data:
+        raise ValueError("Expected a decoder config with an explicit vocab_size")
+    return data["vocab_size"]
 
 
 def _prepare(args):
     codec = LocalTokenizer(
         args.tokenizer,
-        vocabulary_size=args.vocabulary_size,
+        vocabulary_size=_vocabulary_size(args),
         max_tokenizer_bytes=args.max_tokenizer_bytes,
     )
     options = TextFormat(
@@ -45,11 +55,16 @@ def add_text_command(commands):
     )
     parser.add_argument("source", type=Path, help="UTF-8 documents, one per line.")
     parser.add_argument("destination", type=Path, help="New JSONL token file.")
-    parser.add_argument(
+    vocabulary = parser.add_mutually_exclusive_group(required=True)
+    vocabulary.add_argument(
         "--vocabulary-size",
         type=int,
-        required=True,
         help="Number of rows in the decoder embedding.",
+    )
+    vocabulary.add_argument(
+        "--config",
+        type=Path,
+        help="Read vocab_size from local config.json without constructing a model.",
     )
     encoding = parser.add_mutually_exclusive_group(required=True)
     encoding.add_argument("--tokenizer", type=Path, help="Local tokenizer.json.")
