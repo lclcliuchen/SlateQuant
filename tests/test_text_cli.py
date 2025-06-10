@@ -144,3 +144,42 @@ def test_config_does_not_fill_in_implicit_defaults(
     stdout, stderr = capsys.readouterr()
     assert not stdout and reason in stderr
     assert list(tmp_path.iterdir()) == [path]
+
+
+@pytest.mark.parametrize("digest", ["input", "tokenizer", "output"])
+def test_require_known_bytes_before_destination_appears(
+    tmp_path, capsys, command, digest
+):
+    (tmp_path / "raw").write_bytes(b'{"text":"ab"}\n')
+    with pytest.raises(SystemExit) as stopped:
+        main([*command, "--utf8-bytes", f"--expect-{digest}-sha256", "f" * 64])
+    stdout, stderr = capsys.readouterr()
+    assert stopped.value.code == 2 and not stdout
+    assert f"{digest.title()} SHA-256 does not match" in stderr
+    assert not (tmp_path / "tokens").exists()
+
+
+def test_pins_allow_plain_replay_of_a_gzip_run(tmp_path, capsys, command):
+    corpus = b'{"text":"abc","score_from":1}\n'
+    source = tmp_path / "raw"
+    source.write_bytes(gzip.compress(corpus))
+    assert main([*command, "--utf8-bytes"]) == 0
+    first = json.loads(capsys.readouterr().out)
+    source.write_bytes(corpus)
+    command[2] = str(tmp_path / "repeat")
+    assert (
+        main(
+            [
+                *command,
+                "--utf8-bytes",
+                "--expect-input-sha256",
+                first["input_sha256"],
+                "--expect-output-sha256",
+                first["output"]["sha256"],
+            ]
+        )
+        == 0
+    )
+    second = json.loads(capsys.readouterr().out)
+    assert first["output"] == second["output"]
+    assert (tmp_path / "repeat").read_bytes() == (tmp_path / "tokens").read_bytes()

@@ -41,6 +41,9 @@ def _prepare(args):
         args.destination,
         codec,
         options=options,
+        expected_input_sha256=args.expect_input_sha256,
+        expected_tokenizer_sha256=args.expect_tokenizer_sha256,
+        expected_output_sha256=args.expect_output_sha256,
         max_input_bytes=args.max_input_bytes,
         max_record_bytes=args.max_record_bytes,
         max_output_bytes=args.max_output_bytes,
@@ -83,6 +86,22 @@ def add_text_command(commands):
     )
     fields.add_argument("--bos-token-id", type=int, help="Prepend a context token.")
     fields.add_argument("--eos-token-id", type=int, help="Append a target token.")
+    pins = parser.add_argument_group("required file identities")
+    pins.add_argument(
+        "--expect-input-sha256",
+        metavar="HEX",
+        help="Check all decompressed bytes, including line separators.",
+    )
+    pins.add_argument(
+        "--expect-tokenizer-sha256",
+        metavar="HEX",
+        help="Check the tokenizer file used for encoding.",
+    )
+    pins.add_argument(
+        "--expect-output-sha256",
+        metavar="HEX",
+        help="Publish only if the complete JSONL matches this digest.",
+    )
     limits = parser.add_argument_group("resource limits")
     limits.add_argument(
         "--max-input-bytes",
