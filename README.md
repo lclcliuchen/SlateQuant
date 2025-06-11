@@ -12,6 +12,7 @@ loss and stream greedy decoding.
 | --- | --- |
 | Fit one linear layer and select an activation format | [Projection packing](docs/projections.md) |
 | Run an offline GPT-2, Llama, Mistral, OPT or Falcon workflow | [Stock decoder guide](docs/stock-models.md) |
+| Convert text and score just the answer | [Text preparation](docs/text-data.md) |
 | Bind projections, restore a model or stream cached tokens | [Model integration](docs/models.md) |
 | Choose precision under a storage limit or measure residual error | [Calibration and evaluation](docs/calibration.md) |
 | Collect, merge and reuse per-column activation statistics | [Input profiles](docs/input-profiles.md) |

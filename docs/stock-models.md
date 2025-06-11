@@ -88,7 +88,8 @@ region boundaries and shared weights against the model definition before
 returning an evaluation-mode CPU model. Narrow floating data may be widened
 to the template dtype. Keep the exact configuration file for decoding.
 
-Provide a UTF-8 JSON Lines file. Each nonempty line is a document. Specify a
+Convert [local text and prompts](text-data.md) or provide a UTF-8 JSON Lines
+file of token IDs directly. Each nonempty line is a document. Specify a
 list of token IDs or an object containing `tokens` and an optional Boolean
 `score_mask` with one entry per token. These two records are independent.
 
