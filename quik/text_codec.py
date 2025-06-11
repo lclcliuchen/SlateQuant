@@ -32,7 +32,7 @@ def _read_tokenizer(path, maximum):
         from tokenizers import Tokenizer
     except ImportError as error:
         raise ValueError(
-            "Install the stock extra to load a tokenizer JSON file"
+            "Install the text or stock extra to load a tokenizer JSON file"
         ) from error
     try:
         tokenizer = Tokenizer.from_buffer(source)

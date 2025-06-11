@@ -230,3 +230,15 @@ def test_decoding_checks_limits_without_exhausting_unbounded_iterators():
     with pytest.raises(ValueError, match="token limit"):
         codec.decode(stream, max_tokens=2)
     assert next(stream) == 35
+
+
+def test_byte_encoding_remains_available_without_the_text_extra(monkeypatch, tmp_path):
+    import sys
+
+    monkeypatch.setitem(sys.modules, "tokenizers", None)
+    codec = LocalTokenizer(None, vocabulary_size=256)
+    assert codec.decode(codec.encode("abc")) == "abc"
+    path = tmp_path / "tokenizer.json"
+    path.write_bytes(b"{}")
+    with pytest.raises(ValueError, match="text or stock extra"):
+        LocalTokenizer(path, vocabulary_size=256)

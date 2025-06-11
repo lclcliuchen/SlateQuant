@@ -31,6 +31,7 @@ python -m pip install .
 quik --help
 ```
 
+For local tokenizer JSON files alone, install `python -m pip install '.[text]'`.
 For local model import, token scoring and decoding, install
 `python -m pip install '.[stock]'`. CUDA kernels use the matching CuPy extra
 and an NVIDIA toolkit. The [CUDA guide](docs/cuda.md) lists the device
