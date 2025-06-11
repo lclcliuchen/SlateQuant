@@ -195,3 +195,38 @@ def test_detects_same_size_edits_while_loading_a_vocabulary(local_json, monkeypa
     with pytest.raises(ValueError, match="changed during reading"):
         LocalTokenizer(local_json, vocabulary_size=9)
     assert len(snapshots) == 2 and snapshots[0][2] == snapshots[1][2]
+
+
+def test_byte_decode_requires_complete_unicode_and_excludes_padding_rows():
+    codec = LocalTokenizer(None, vocabulary_size=512)
+    for text in ["", "hello\r\n", "中文 café 𐐀", "\x00\x01"]:
+        assert codec.decode(iter(codec.encode(text))) == text
+    with pytest.raises(UnicodeDecodeError):
+        codec.decode([0xF0, 0x9F])
+    with pytest.raises(ValueError, match="Raw byte"):
+        codec.decode([256])
+
+
+def test_json_decoder_retains_added_specials_and_rejects_unknown_rows(local_json):
+    codec = LocalTokenizer(local_json, vocabulary_size=1 << 45)
+    assert codec.decode([2]) == "hi"
+    assert codec.decode([6]) == "世界"
+    assert codec.decode([8]) == "<extra>"
+    for token in (9, 1 << 40):
+        with pytest.raises(ValueError, match="no entry"):
+            codec.decode([token])
+
+
+@pytest.mark.parametrize("bad", [-1, True, 1.0, 256])
+def test_decode_only_accepts_integer_vocabulary_ids(bad):
+    codec = LocalTokenizer(None, vocabulary_size=256)
+    with pytest.raises(ValueError):
+        codec.decode([bad])
+
+
+def test_decoding_checks_limits_without_exhausting_unbounded_iterators():
+    codec = LocalTokenizer(None, vocabulary_size=256)
+    stream = iter(range(32, 112))
+    with pytest.raises(ValueError, match="token limit"):
+        codec.decode(stream, max_tokens=2)
+    assert next(stream) == 35

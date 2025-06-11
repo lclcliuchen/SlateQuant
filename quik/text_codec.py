@@ -111,6 +111,34 @@ class LocalTokenizer:
         maximum = _positive_integer(max_tokens, "Document token limit")
         return self._encode(text, maximum)[0]
 
+    def decode(self, tokens, *, max_tokens=_DEFAULT_DOCUMENT_TOKENS):
+        """Decode one sequence, preserving registered special tokens.
+
+        Raw bytes must form a complete UTF-8 string. A local tokenizer uses
+        its configured decoder, whose whitespace and normalization policies
+        may prevent an exact round trip. Reserved embedding rows without a
+        token definition are rejected before decoding.
+        """
+        maximum = _positive_integer(max_tokens, "Document token limit")
+        ids = []
+        for token in tokens:
+            if len(ids) == maximum:
+                raise ValueError("Document exceeds the token limit")
+            identifier = _integer(token, "Decoded token ID")
+            if not 0 <= identifier < self._size:
+                raise ValueError("Token outside the decoder vocabulary")
+            if self._tokenizer is None:
+                if identifier > 255:
+                    raise ValueError("Raw byte decoding requires IDs from 0 to 255")
+            elif (
+                identifier >= 1 << 32 or self._tokenizer.id_to_token(identifier) is None
+            ):
+                raise ValueError("Token ID has no entry in the local tokenizer")
+            ids.append(identifier)
+        if self._tokenizer is None:
+            return bytes(ids).decode("utf-8")
+        return self._tokenizer.decode(ids, skip_special_tokens=False)
+
     def _special(self, value):
         if value is None:
             return ()
