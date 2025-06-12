@@ -137,7 +137,7 @@ def main():
         cpu = dict(guides["stock-models.md"])
         decoder = run_steps(cpu["sh"], folder)
         run_example(cpu["python"], decoder)
-        for name in ("input-profiles.md", "stock-smoothing.md"):
+        for name in ("text-data.md", "input-profiles.md", "stock-smoothing.md"):
             workflow = dict(guides[name])
             run_example(workflow["python"], run_steps(workflow["sh"], decoder))
         records = (
