@@ -255,6 +255,7 @@ def score_stock_checkpoint(
             report["packed"] = report.pop("dense")
             report["storage"]["packed_model"] = report["storage"].pop("dense_model")
     report["model_type"] = packed.config.model_type
+    report["attention_implementation"] = packed.config._attn_implementation
     return report
 
 

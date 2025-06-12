@@ -163,6 +163,8 @@ def test_saved_checkpoint_matches_independent_prefix_oracle(
     paired = score_stock_checkpoint(*paths, reference=reference_dir, **kwargs)
     assert calls == [(reference_dir, 1_000_000, 1_000_000)]
     assert standalone["model_type"] == paired["model_type"] == family
+    assert standalone["attention_implementation"] == packed.config._attn_implementation
+    assert paired["attention_implementation"] == dense.config._attn_implementation
     assert "dense" not in standalone and "comparison" not in standalone
     assert "dense_model" not in standalone["storage"]
     assert standalone["storage"]["packed_model"] == paired["storage"]["packed_model"]
@@ -366,3 +368,15 @@ def test_loaded_pair_isolates_windows_and_restores_both_model_modes(fails):
     assert [
         [module.training for module in model.modules()] for model in (dense, packed)
     ] == states
+
+
+@pytest.mark.parametrize("attention", ["eager", "sdpa"])
+def test_score_reports_selected_attention_after_checkpoint_loading(tmp_path, attention):
+    _, _, (weights, config, documents) = _files(tmp_path)
+    settings = json.loads(config.read_bytes())
+    settings["attn_implementation"] = attention
+    config.write_text(json.dumps(settings), encoding="utf-8")
+    result = score_stock_checkpoint(
+        weights, config, documents, workload="decoder-config", context_size=5
+    )
+    assert result["attention_implementation"] == attention
