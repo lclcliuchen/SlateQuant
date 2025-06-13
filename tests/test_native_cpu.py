@@ -14,6 +14,105 @@ def _pack_nibbles(values):
     return (nibbles[..., ::2] + 16 * nibbles[..., 1::2]).astype(np.uint8)
 
 
+def _quantization_outputs(values, width, bits, affine):
+    rows, inputs = values.shape
+    groups = (inputs + width - 1) // width
+    code_shape = (rows, groups, (width * bits + 7) // 8)
+    codes = np.full(code_shape, 31, dtype=np.uint8 if bits == 4 else np.int8)
+    scales = np.full((rows, groups), 17.5, dtype=np.float32)
+    shifts = np.full((rows, groups), 22, dtype=np.int32) if affine else None
+    return codes, scales, shifts
+
+
+@pytest.mark.parametrize(("inputs", "width"), [(1, 1), (67, 33), (133, 65), (153, 64)])
+@pytest.mark.parametrize("bits", [4, 8])
+@pytest.mark.parametrize("affine", [False, True])
+def test_native_quantizer_matches_independent_codes_scales_and_rounding(
+    inputs, width, bits, affine
+):
+    rows = 5
+    rng = np.random.default_rng(471)
+    values = rng.standard_normal((rows, inputs), dtype=np.float32)
+    groups = (inputs + width - 1) // width
+    shift = 1 << (bits - 1)
+    maximum = np.finfo(np.float32).max
+    smallest = np.finfo(np.float32).tiny
+    values[0, 0], values[0, -1] = -maximum, maximum
+    if width > 1:
+        values[0, 1] = maximum
+    values[1].fill(0)
+    values[2].fill(0)
+    values[3].fill(0)
+    values[3, 0] = np.nextafter(np.float32(0), np.float32(1))
+    if inputs >= 6:
+        values[2, :6] = [
+            1 - shift,
+            -1.5,
+            -0.5,
+            0.5,
+            1.5,
+            shift if affine else shift - 1,
+        ]
+    original = values.copy()
+    grouped = np.pad(values, ((0, 0), (0, groups * width - inputs))).reshape(
+        rows, groups, width
+    )
+    if affine:
+        lower = np.minimum(grouped.min(axis=-1).astype(np.float64), 0)
+        upper = np.maximum(grouped.max(axis=-1).astype(np.float64), 0)
+        limit = 2 * shift - 1
+        span = upper - lower
+        scales = np.where(span == 0, 1.0, np.maximum(span / limit, smallest)).astype(
+            np.float32
+        )
+        zero = np.where(span == 0, shift, np.rint(-lower / scales).clip(0, limit))
+        rounded = np.rint(grouped.astype(np.float64) / scales[..., None])
+        expected = (rounded + zero[..., None]).clip(0, limit) - shift
+        signed_zero = (zero - shift).astype(np.int32)
+    else:
+        limit = shift - 1
+        peak = np.abs(grouped).max(axis=-1)
+        scales = np.where(
+            peak == 0, np.float32(1), np.maximum(peak / np.float32(limit), smallest)
+        )
+        expected = np.rint(grouped / scales[..., None]).clip(-limit, limit)
+
+    codes, actual_scales, offsets = _quantization_outputs(values, width, bits, affine)
+    native.quantize_activations(
+        values, codes, actual_scales, offsets, rows, inputs, groups, width, bits, affine
+    )
+    signed = expected.astype(np.int8)
+    np.testing.assert_array_equal(codes, _pack_nibbles(signed) if bits == 4 else signed)
+    np.testing.assert_array_equal(actual_scales.view(np.int32), scales.view(np.int32))
+    if affine:
+        np.testing.assert_array_equal(offsets, signed_zero)
+    np.testing.assert_array_equal(values, original)
+
+
+@pytest.mark.parametrize("bad_value", [np.inf, -np.inf, np.nan])
+def test_native_quantizer_rejects_nonfinite_input_before_any_output(bad_value):
+    values = np.ones((2, 69), dtype=np.float32)
+    values[-1, -1] = bad_value
+    codes, scales, zeros = _quantization_outputs(values, 32, 4, True)
+    originals = [array.copy() for array in (codes, scales, zeros)]
+    with pytest.raises(ValueError, match="finite"):
+        native.quantize_activations(values, codes, scales, zeros, 2, 69, 3, 32, 4, True)
+    for actual, expected in zip((codes, scales, zeros), originals, strict=True):
+        np.testing.assert_array_equal(actual, expected)
+
+
+def test_native_quantizer_rejects_overlapping_writable_buffers():
+    values = np.ones((2, 9), dtype=np.float32)
+    codes, scales, _ = _quantization_outputs(values, 8, 4, True)
+    expected = (codes.copy(), scales.copy())
+    with pytest.raises(ValueError, match="overlap"):
+        native.quantize_activations(
+            values, codes, scales, scales.view(np.int32), 2, 9, 2, 8, 4, True
+        )
+    np.testing.assert_array_equal(codes, expected[0])
+    np.testing.assert_array_equal(scales, expected[1])
+
+
 def _arrays(inputs, width, activation_bits, mode, weight_bits=4):
     rng = np.random.default_rng(15734)
     outputs = 3

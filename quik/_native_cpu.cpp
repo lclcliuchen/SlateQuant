@@ -5,6 +5,7 @@
 #include <initializer_list>
 #include <limits>
 
+#include "_cpu_quantize.h"
 #include "_cpu_sparse_row.h"
 
 namespace {
@@ -211,7 +212,77 @@ PyObject *project_row(PyObject *, PyObject *arguments) {
   Py_RETURN_NONE;
 }
 
+PyObject *quantize_activations(PyObject *, PyObject *arguments) {
+  PyObject *values, *codes, *scales, *zero_points;
+  Py_ssize_t rows, inputs, groups, width;
+  int bits, affine;
+  if (!PyArg_ParseTuple(arguments, "OOOOnnnnii:quantize_activations", &values,
+                        &codes, &scales, &zero_points, &rows, &inputs, &groups,
+                        &width, &bits, &affine)) {
+    return nullptr;
+  }
+  if (rows < 1 || inputs < 1 || width < 1 || width > inputs || width > 131072 ||
+      groups != 1 + (inputs - 1) / width || (bits != 4 && bits != 8) ||
+      (affine != 0 && affine != 1)) {
+    PyErr_SetString(PyExc_ValueError, "Activation group geometry is invalid");
+    return nullptr;
+  }
+  if (bool(affine) != (zero_points != Py_None)) {
+    PyErr_SetString(PyExc_ValueError,
+                    "Affine activation codes require zero points");
+    return nullptr;
+  }
+
+  const bool packed = bits == 4;
+  const auto code_width = packed ? (width + 1) / 2 : width;
+  Buffer source, result_codes, result_scales, result_shifts;
+  if (!source.acquire<float>(values, "Activation values", 'f',
+                             {rows, inputs}) ||
+      !result_codes.acquire<std::uint8_t>(codes, "Activation codes",
+                                          packed ? 'B' : 'b',
+                                          {rows, groups, code_width}, true) ||
+      !result_scales.acquire<float>(scales, "Activation scales", 'f',
+                                    {rows, groups}, true) ||
+      (affine && !result_shifts.acquire<std::int32_t>(
+                     zero_points, "Zero points", 'i', {rows, groups}, true))) {
+    return nullptr;
+  }
+  if (source.overlaps(result_codes) || source.overlaps(result_scales) ||
+      source.overlaps(result_shifts) || result_codes.overlaps(result_scales) ||
+      result_codes.overlaps(result_shifts) ||
+      result_scales.overlaps(result_shifts)) {
+    PyErr_SetString(PyExc_ValueError, "Activation buffers overlap");
+    return nullptr;
+  }
+  if (!quik::cpu::finite_activations(source.data<const float>(),
+                                     std::size_t(rows) * std::size_t(inputs))) {
+    PyErr_SetString(PyExc_ValueError, "Activations must be finite in float32");
+    return nullptr;
+  }
+
+  const quik::cpu::ActivationQuantization grouping{
+      source.data<const float>(),  result_codes.data<std::uint8_t>(),
+      result_scales.data<float>(), result_shifts.data<std::int32_t>(),
+      std::size_t(rows),           std::size_t(inputs),
+      std::size_t(groups),         int(width),
+  };
+  if (affine) {
+    if (packed) {
+      quik::cpu::quantize_rows<true, true>(grouping);
+    } else {
+      quik::cpu::quantize_rows<true, false>(grouping);
+    }
+  } else if (packed) {
+    quik::cpu::quantize_rows<false, true>(grouping);
+  } else {
+    quik::cpu::quantize_rows<false, false>(grouping);
+  }
+  Py_RETURN_NONE;
+}
+
 PyMethodDef methods[] = {
+    {"quantize_activations", quantize_activations, METH_VARARGS,
+     "Pack finite CPU activation rows with symmetric or affine scaling."},
     {"project_w4_row", project_row<true>, METH_VARARGS,
      "Compute CPU activation rows with dense signed four-bit weights."},
     {"project_w8_row", project_row<false>, METH_VARARGS,
