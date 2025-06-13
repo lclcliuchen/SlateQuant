@@ -156,6 +156,7 @@ def benchmark_cached_continuation(
         "environment": _environment(torch.device("cpu")),
         "workload": workload,
         "model_type": model.config.model_type,
+        "attention_implementation": getattr(model.config, "_attn_implementation", None),
         "token_sha256": sha256(identity).hexdigest(),
         "prompt_tokens": len(prompt),
         "scored_tokens": len(targets),

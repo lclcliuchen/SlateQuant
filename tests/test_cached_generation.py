@@ -306,6 +306,7 @@ def test_fixed_continuation_benchmark_uses_identical_prefixes_and_fresh_caches(
     assert order == ["candidate", "reference"] * 3 + ["reference", "candidate"]
     assert report["scored_tokens"] == 4
     assert report["prompt_tokens"] == 4
+    assert report["attention_implementation"] == dense.config._attn_implementation
     assert len(report["token_sha256"]) == 64
     assert json.loads(json.dumps(report, allow_nan=False)) == report
     output_losses = {}
