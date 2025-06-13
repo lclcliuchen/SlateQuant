@@ -238,6 +238,7 @@ def pack_stock_checkpoint(
         )
     return {
         "model_type": model.config.model_type,
+        "attention_implementation": model.config._attn_implementation,
         "storage": {
             "format": "single" if max_shard_bytes is None else "sharded",
             "dense_tensor_bytes": dense_bytes,

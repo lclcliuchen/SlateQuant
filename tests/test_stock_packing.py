@@ -156,6 +156,7 @@ def test_stock_files_to_calibrated_checkpoint_and_paired_score(
     )
     report = json.loads(capsys.readouterr().out)
     assert report["model_type"] == family
+    assert report["attention_implementation"] == source.config._attn_implementation
     assert report["calibration"] == dict(
         windows=3, tokens=9, documents=2, seed=17, context_size=4
     )
@@ -184,6 +185,7 @@ def test_stock_files_to_calibrated_checkpoint_and_paired_score(
     )
     metrics = json.loads(capsys.readouterr().out)
     assert metrics["scored_tokens"] == 4
+    assert metrics["attention_implementation"] == report["attention_implementation"]
     tokens = torch.tensor([[5, 8, 13, 21, 34]])
     with torch.no_grad():
         for label, model in [("dense", source), ("packed", restored)]:
