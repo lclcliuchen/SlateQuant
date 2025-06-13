@@ -114,6 +114,7 @@ class StockBudgetResult:
     workload: str
     max_held_out_mse: float | None
     profile_info: dict | None = None
+    attention_implementation: str | None = None
 
     def report(self):
         """Return serializable measurements for the allocation and its inputs."""
@@ -125,6 +126,7 @@ class StockBudgetResult:
                 else {}
             ),
             "model_type": self.model_type,
+            "attention_implementation": self.attention_implementation,
             "workload": self.workload,
             "context_size": self.context_size,
             "stride": self.stride,
@@ -303,6 +305,7 @@ def plan_stock_budget(
     return StockBudgetResult(
         plan=result,
         model_type=model.config.model_type,
+        attention_implementation=model.config._attn_implementation,
         context_size=context_size,
         stride=stride,
         max_windows=max_windows,

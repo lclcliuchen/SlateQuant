@@ -356,6 +356,10 @@ def test_search_cli_matches_api_and_report_is_detached(decoder, search_inputs, c
     result = plan_stock_budget(decoder, **search_inputs)
     assert report == json.loads(json.dumps(result.report(), allow_nan=False))
     assert report["workload"] == "budget search"
+    assert (
+        report["attention_implementation"]
+        == load_stock_model(decoder).config._attn_implementation
+    )
     assert report["status"] == "selected" and report["search_complete"]
     assert set(decoder.parent.rglob("*")) == files
     result.report()["streams"]["fit"].clear()
