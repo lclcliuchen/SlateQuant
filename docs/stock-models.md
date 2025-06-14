@@ -62,6 +62,9 @@ print("Mean change in target loss", score["comparison"]["mean_nll_delta"])
 print("Logical bytes", fit["storage"])
 timing = read("timing.json")
 assert timing["scored_tokens"] == 8
+backend = fit["attention_implementation"]
+assert backend == score["attention_implementation"] == timing["attention_implementation"]
+print("Attention", backend)
 for side in ["reference", "candidate"]:
     times = timing[side]["timings"]
     print(side, times["following_scores"]["scores_per_second"])
@@ -73,6 +76,14 @@ any numerical comparison. Editing the source text changes the training data.
 A lower perplexity is better. `mean_nll_delta` is the packed mean loss minus
 the dense mean loss. The byte counts sum registered tensor payloads and
 exclude container metadata, temporary tensors and runtime overhead.
+
+Compare `attention_implementation` in packing, search, scoring and cached
+benchmark reports. A model trained with eager attention can select SDPA
+when reloaded from a configuration that omits `attn_implementation`.
+This can change low-order logits even when every weight is identical.
+For a matched comparison, use the same local configuration throughout
+and check this field after loading. Paired scoring rejects a reference
+that uses a different attention implementation.
 
 Here `heldout.jsonl` contains a single JSON array. The benchmark treats
 its first 16 tokens as context and scores the next eight targets, always
