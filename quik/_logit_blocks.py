@@ -1,8 +1,43 @@
 """Compute exact full-vocabulary next-token metrics in bounded matrix blocks."""
 
+from dataclasses import dataclass
+
 import torch
 
 from .model_calibration import _positive_integer
+
+# Each short-lived linear output coexists with one FP64 reduction matrix.
+_LOGIT_PAIR_BYTES = 4 + 8
+_TARGET_TILE_ROWS = 32
+
+
+def _block_capacity(max_logit_bytes):
+    maximum = _positive_integer(max_logit_bytes, "Logit matrix byte limit")
+    if maximum < _LOGIT_PAIR_BYTES:
+        raise ValueError(f"Logit blocks need at least {_LOGIT_PAIR_BYTES} bytes")
+    return maximum // _LOGIT_PAIR_BYTES
+
+
+@dataclass(frozen=True)
+class _BlockLayout:
+    rows: int
+    columns: int
+
+    @property
+    def matrix_bytes(self):
+        return self.rows * self.columns * _LOGIT_PAIR_BYTES
+
+
+def _block_layout(targets, vocabulary_size, max_logit_bytes):
+    """Keep a few target vectors together for each vocabulary read."""
+    count = _positive_integer(targets, "Target count")
+    size = _positive_integer(vocabulary_size, "Vocabulary size")
+    elements = _block_capacity(max_logit_bytes)
+    # Avoid splitting a row unless required or it leaves at least 1,024
+    # contiguous vocabulary entries per matrix multiplication.
+    minimum_width = min(1024, size)
+    rows = min(count, _TARGET_TILE_ROWS, max(1, elements // minimum_width))
+    return _BlockLayout(rows, min(size, elements // rows))
 
 
 class _VocabularyReduction:

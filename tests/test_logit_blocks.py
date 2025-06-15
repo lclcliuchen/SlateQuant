@@ -6,7 +6,7 @@ import pytest
 import torch
 from torch.nn import functional as F
 
-from quik._logit_blocks import _VocabularyReduction
+from quik._logit_blocks import _block_layout, _VocabularyReduction
 
 
 @pytest.mark.parametrize("block", [1, 2, 5, 35, 36, 37])
@@ -68,3 +68,28 @@ def test_check_coverage_shape_and_precision_before_reduction():
 def test_reject_invalid_target_batches(labels):
     with pytest.raises(ValueError, match="target IDs"):
         _VocabularyReduction(torch.tensor(labels), 4)
+
+
+@pytest.mark.parametrize("size", [1, 31, 1023, 1024, 1025, 50257, 131072])
+@pytest.mark.parametrize("targets", [1, 9, 32, 4096])
+def test_layout_prices_both_matrix_precisions_and_ignores_fractional_elements(
+    size, targets
+):
+    for limit in [12, 13, 1025, 12287, 12288, 24575, 24576, 1 << 20, 1 << 36]:
+        block = _block_layout(targets, size, limit)
+        assert 1 <= block.rows <= min(32, targets)
+        assert 1 <= block.columns <= size
+        assert block.matrix_bytes == block.rows * block.columns * 12 <= limit
+        assert block.columns == size or (block.columns + 1) * block.rows * 12 > limit
+        if block.rows > 1:
+            assert block.columns >= min(size, 1024)
+        assert block == _block_layout(targets, size, limit - limit % 12)
+
+
+@pytest.mark.parametrize(
+    "rows,size,limit",
+    [(0, 32, 100), (1, 0, 16), (1, 3, 11), (4, 7, True), (1, 4, 12.0)],
+)
+def test_layout_rejects_unsatisfiable_or_non_integral_budgets(rows, size, limit):
+    with pytest.raises(ValueError):
+        _block_layout(rows, size, limit)
