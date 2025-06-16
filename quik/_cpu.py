@@ -7,6 +7,7 @@ from functools import cache
 
 import torch
 
+_NATIVE_QUANTIZE = None
 try:
     from . import _native_cpu
 except ImportError:
@@ -27,6 +28,8 @@ else:
         if getattr(_native_cpu, "ARM_DOTPROD", False)
         else 1
     )
+    if getattr(_native_cpu, "ARM_DOTPROD", False):
+        _NATIVE_QUANTIZE = getattr(_native_cpu, "quantize_activations", None)
 
 _INT8_MM = getattr(torch, "_int_mm", None)
 _MAX_INT8_DOT_WIDTH = ((1 << 31) - 1) // (128 * 128)
@@ -118,6 +121,45 @@ def _buffer(tensor):
     if tensor is not None:
         return tensor.detach().resolve_neg().contiguous().numpy()
     return None
+
+
+def native_activation_groups(rows, geometry):
+    """Return CPU packed symmetric or affine groups when the kernel is available."""
+    if (
+        _NATIVE_QUANTIZE is None
+        or rows.device.type != "cpu"
+        or rows.dtype != torch.float32
+        or not rows.shape[0]
+        or geometry.activation_mode not in ("symmetric", "affine")
+        or not _numpy_buffers_available()
+    ):
+        return None
+    bits = geometry.activation_bits
+    width = geometry.stored_width
+    groups = geometry.groups
+    row_count = rows.shape[0]
+    affine = geometry.activation_mode == "affine"
+    code_width = (width * bits + 7) // 8
+    codes = rows.new_empty(
+        (row_count, groups, code_width), dtype=torch.uint8 if bits == 4 else torch.int8
+    )
+    scales = rows.new_empty((row_count, groups), dtype=torch.float32)
+    zero_points = (
+        rows.new_empty((row_count, groups), dtype=torch.int32) if affine else None
+    )
+    _NATIVE_QUANTIZE(
+        _buffer(rows),
+        codes.numpy(),
+        scales.numpy(),
+        _buffer(zero_points),
+        row_count,
+        geometry.inputs,
+        groups,
+        width,
+        bits,
+        affine,
+    )
+    return codes, scales, zero_points, None
 
 
 def native_rows(projections, groups, activation_bits):

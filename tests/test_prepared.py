@@ -4,7 +4,7 @@ import pytest
 import torch
 
 import quik.projection as projection_runtime
-from quik import PackedProjection, PreparedActivations
+from quik import PackedProjection, PreparedActivations, _cpu
 
 
 @pytest.mark.parametrize("inputs", [5, 13])
@@ -55,6 +55,7 @@ def test_prepared_activations_share_across_dense_and_sparse_targets(
 
 
 def test_prepared_qkv_quantizes_each_group_once(monkeypatch):
+    monkeypatch.setattr(_cpu, "_NATIVE_QUANTIZE", None)
     generator = torch.Generator().manual_seed(572)
     qkv = [
         PackedProjection.from_weight(

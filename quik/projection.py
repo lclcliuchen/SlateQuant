@@ -11,6 +11,7 @@ from torch.nn import functional as F
 from ._activations import MIN_OFFSET_DTYPES, min_offset_codes
 from ._cpu import (
     integer_mm,
+    native_activation_groups,
     native_rows,
     use_int8_mm,
     use_native_rows,
@@ -262,6 +263,9 @@ def _packed_activation_groups(rows, geometry, included, *, cuda_quantize=False):
             included=included,
             activation_dtype=geometry.activation_dtype,
         )
+    native_groups = native_activation_groups(rows, geometry)
+    if native_groups is not None:
+        return native_groups
     codes, scales, zeros, offsets = _grouped_activation_codes(rows, geometry, included)
     if geometry.activation_bits == 4:
         codes = pack_codes(codes, 4)
@@ -393,6 +397,9 @@ def _cpu_group_products(projections, rows, included, prepared_groups):
     ):
         if prepared_groups is not None:
             return native_rows(projections, prepared_groups, geometry.activation_bits)
+        native_groups = native_activation_groups(rows, geometry)
+        if native_groups is not None:
+            return native_rows(projections, native_groups, geometry.activation_bits)
         groups = _grouped_activation_codes(rows, geometry, included)
         return native_rows(projections, groups, 8)
 

@@ -461,6 +461,7 @@ def test_native_row_rejects_result_aliasing_an_input():
 def test_native_dispatch_matches_portable_raw_and_prepared_projection(
     monkeypatch, weight_bits, activation_bits, mode, dtype, group_size
 ):
+    monkeypatch.setattr(_cpu, "_NATIVE_QUANTIZE", None)
     rng = torch.Generator().manual_seed(55398)
     options = {
         "activation_bits": activation_bits,
@@ -568,6 +569,7 @@ def test_native_sparse_and_dense_projections_share_activation_groups(
     monkeypatch, weight_bits, activation_bits, mode, dtype, rows
 ):
     monkeypatch.setattr(_cpu, "_NATIVE_ROW_LIMIT", 8)
+    monkeypatch.setattr(_cpu, "_NATIVE_QUANTIZE", None)
     rng = torch.Generator().manual_seed(54763)
     names = ("query", "key", "value")
     widths = (35, 13, 7)
@@ -686,6 +688,73 @@ def test_native_batch_limits_respect_compiled_features_and_raw_buffer_size(monke
     assert not calls
     torch.testing.assert_close(layer(prepared), expected[:4], atol=0, rtol=0)
     assert calls == [4]
+
+
+@pytest.mark.parametrize(
+    ("mode", "bits", "dtype"),
+    [
+        ("symmetric", 4, None),
+        ("symmetric", 8, None),
+        ("affine", 4, None),
+        ("affine", 8, None),
+        ("min-offset", 4, "bfloat16"),
+    ],
+)
+def test_native_quantizer_is_shared_by_prepare_and_raw_banks(
+    monkeypatch, mode, bits, dtype
+):
+    rng = torch.Generator().manual_seed(1861)
+    options = {
+        "bits": 4,
+        "group_size": 32,
+        "activation_bits": bits,
+        "activation_mode": mode,
+        "activation_dtype": dtype,
+        "residual_columns": (3, 70),
+    }
+    layers = {
+        name: PackedProjection.from_weight(
+            torch.randn(outputs, 71, generator=rng),
+            bias=torch.randn(outputs, generator=rng),
+            sparsity=layout,
+            **options,
+        )
+        for name, outputs, layout in (("query", 17, "dense"), ("key", 9, "2:4"))
+    }
+    values = torch.randn(3, 142, dtype=torch.float64, generator=rng)[:, ::2]
+    values[:, 3] = 70000
+    values[:, 70] = -70000
+    monkeypatch.setattr(_cpu, "_NATIVE_ROW_LIMIT", 8)
+    with monkeypatch.context() as portable:
+        portable.setattr(_cpu, "_NATIVE_QUANTIZE", None)
+        reference = layers["query"].prepare_activations(values)
+        expected = run_projections(layers, values)
+
+    calls = []
+
+    def track(*args):
+        calls.append((args[0].shape, args[-2], args[-1]))
+        assert args[0].dtype == np.float32 and args[0].flags.c_contiguous
+        return native.quantize_activations(*args)
+
+    monkeypatch.setattr(_cpu, "_NATIVE_QUANTIZE", track)
+    snapshot = layers["query"].prepare_activations(values)
+    for observed, prior in zip(snapshot._groups, reference._groups, strict=True):
+        if prior is None:
+            assert observed is None
+        elif prior.dtype == torch.float32:
+            assert torch.equal(observed.view(torch.int32), prior.view(torch.int32))
+        else:
+            assert torch.equal(observed, prior)
+    for argument in (values, snapshot):
+        actual = run_projections(layers, argument)
+        for name, output in actual.items():
+            assert torch.equal(
+                output.view(torch.int32), expected[name].view(torch.int32)
+            )
+    assert calls == (
+        [] if mode == "min-offset" else [((3, 71), bits, mode == "affine")] * 2
+    )
 
 
 def test_native_dispatch_falls_back_when_torch_has_no_numpy_adapter(monkeypatch):
