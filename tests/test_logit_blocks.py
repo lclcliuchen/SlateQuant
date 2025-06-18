@@ -6,7 +6,7 @@ import pytest
 import torch
 from torch.nn import functional as F
 
-from quik._logit_blocks import _block_layout, _VocabularyReduction
+from quik._logit_blocks import _block_layout, _HeadScorer, _VocabularyReduction
 
 
 @pytest.mark.parametrize("block", [1, 2, 5, 35, 36, 37])
@@ -93,3 +93,65 @@ def test_layout_prices_both_matrix_precisions_and_ignores_fractional_elements(
 def test_layout_rejects_unsatisfiable_or_non_integral_budgets(rows, size, limit):
     with pytest.raises(ValueError):
         _block_layout(rows, size, limit)
+
+
+@pytest.mark.parametrize("limit", [12, 119, 13 * 12, 5 * 13 * 12, 1 << 20])
+@pytest.mark.parametrize("bias", [False, True])
+def test_score_obeys_both_axes_and_visits_only_selected_rows(monkeypatch, limit, bias):
+    torch.manual_seed(721)
+    head = torch.nn.Linear(7, 13, bias=bias)
+    hidden = torch.randn(7, 128).T
+    positions = torch.arange(3, 119, 3)
+    labels = positions.remainder(head.out_features)
+    expected = head(hidden).index_select(0, positions).double()
+    used = []
+    product = F.linear
+
+    def checked(rows, weights, bias):
+        result = product(rows, weights, bias)
+        used.append(result.numel() * 12)
+        assert used[-1] <= limit and result.dtype == torch.float32
+        return result
+
+    monkeypatch.setattr(F, "linear", checked)
+    # Completely masked rows must not reach the projection or finite check.
+    hidden[0].fill_(torch.nan)
+    scorer = _HeadScorer(limit)
+    with torch.autocast("cpu", dtype=torch.bfloat16):
+        losses, predictions, width = scorer.score(head, hidden, positions, labels)
+    assert width == head.out_features
+    assert sum(used) == 12 * len(labels) * width
+    assert torch.equal(predictions, expected.argmax(-1))
+    assert not losses.requires_grad
+    torch.testing.assert_close(
+        losses,
+        F.cross_entropy(expected, labels, reduction="none"),
+        rtol=2e-6,
+        atol=2e-6,
+    )
+    assert scorer.report() == {
+        "max_logit_bytes": limit,
+        "peak_logit_bytes": max(used),
+        "head_blocks": len(used),
+        "projected_rows": len(labels),
+    }
+
+
+def test_validate_head_and_position_geometry():
+    head = torch.nn.Linear(3, 5)
+    hidden = torch.ones(6, 3)
+    positions = torch.tensor([0, 2])
+    labels = torch.tensor([3, 1])
+    scorer = _HeadScorer(120)
+    for layer, states, selected in [
+        (torch.nn.Identity(), hidden, positions),
+        (head, hidden.double(), positions),
+        (head, hidden[:, :2], positions),
+        (head, hidden, positions[:1]),
+        (head, hidden, positions.float()),
+        (head, hidden, torch.tensor([-1, 0])),
+        (head, hidden, torch.tensor([0, 6])),
+    ]:
+        with pytest.raises(ValueError):
+            scorer.score(layer, states, selected, labels)
+    assert scorer.calls == 0

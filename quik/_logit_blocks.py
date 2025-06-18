@@ -104,3 +104,67 @@ class _VocabularyReduction:
         # Subtract before adding log(mass). The opposite order loses the
         # probability of ties when the common maximum is very large.
         return (self._max - self._target) + self._mass.log(), self._winner
+
+
+class _HeadScorer:
+    """Project only selected context rows and account for the two logit buffers."""
+
+    def __init__(self, max_logit_bytes):
+        _block_capacity(max_logit_bytes)
+        self.limit = int(max_logit_bytes)
+        self.peak_bytes = 0
+        self.calls = 0
+        self.projected_rows = 0
+
+    def report(self):
+        return {
+            "max_logit_bytes": self.limit,
+            "peak_logit_bytes": self.peak_bytes,
+            "head_blocks": self.calls,
+            "projected_rows": self.projected_rows,
+        }
+
+    @torch.no_grad()
+    def score(self, head, hidden, positions, labels):
+        if type(head) is not torch.nn.Linear:
+            raise ValueError("Block scoring requires a dense linear decoder head")
+        if any(
+            value.device.type != "cpu" or value.dtype != torch.float32
+            for value in (hidden, head.weight, head.bias)
+            if value is not None
+        ):
+            raise ValueError("Block scoring requires FP32 CPU states and head")
+        if hidden.ndim != 2 or hidden.shape[1] != head.in_features:
+            raise ValueError("Hidden states do not match the decoder head")
+        if (
+            positions.device.type != "cpu"
+            or positions.dtype != torch.long
+            or positions.ndim != 1
+            or not positions.numel()
+            or labels.shape != positions.shape
+            or positions.min() < 0
+            or positions.max() >= hidden.shape[0]
+        ):
+            raise ValueError("Expected one valid hidden position per target")
+        size = head.out_features
+        block = _block_layout(len(labels), size, self.limit)
+        predictions = torch.empty_like(positions)
+        losses = torch.empty_like(positions, dtype=torch.float64)
+        with torch.autocast("cpu", enabled=False):
+            for row in range(0, len(labels), block.rows):
+                selection = slice(row, row + block.rows)
+                reduction = _VocabularyReduction(labels[selection], size)
+                inputs = hidden.index_select(0, positions[selection])
+                for first in range(0, size, block.columns):
+                    columns = slice(first, first + block.columns)
+                    bias = None if head.bias is None else head.bias[columns]
+                    # Release both matrices before starting the next multiplication.
+                    reduction.add(
+                        first,
+                        torch.nn.functional.linear(inputs, head.weight[columns], bias),
+                    )
+                    self.calls += 1
+                losses[selection], predictions[selection] = reduction.finish()
+        self.peak_bytes = max(self.peak_bytes, block.matrix_bytes)
+        self.projected_rows += len(labels)
+        return losses, predictions, size
