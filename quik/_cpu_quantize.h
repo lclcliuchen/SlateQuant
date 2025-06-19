@@ -121,11 +121,11 @@ inline int16x4_t quantize_four(float32x4_t values, float scale, int zero,
 }
 #endif
 
-template <bool Affine, bool Packed>
+template <bool Affine, bool Packed, int Bits>
 inline void quantize_group(const float *values, int live, int width,
                            std::uint8_t *codes, float &scale,
                            std::int32_t *zero_point) {
-  constexpr int shift = Packed ? 8 : 128;
+  constexpr int shift = 1 << (Bits - 1);
   constexpr int limit = Affine ? 2 * shift - 1 : shift - 1;
   constexpr float smallest = std::numeric_limits<float>::min();
   const auto range = activation_range<Affine>(values, live);
@@ -181,15 +181,17 @@ inline void quantize_group(const float *values, int live, int width,
   }
 }
 
-template <bool Affine, bool Packed>
+template <bool Affine, bool Packed, int Bits = Packed ? 4 : 8>
 inline void quantize_rows(const ActivationQuantization &input) {
+  static_assert(Bits == 4 || Bits == 8);
+  static_assert(!Packed || Bits == 4);
   const auto width = std::size_t(input.width);
   const auto code_width = Packed ? (width + 1) / 2 : width;
   for (std::size_t row = 0; row < input.rows; ++row) {
     for (std::size_t group = 0; group < input.groups; ++group) {
       const auto index = row * input.groups + group;
       const auto live = int(std::min(width, input.inputs - group * width));
-      quantize_group<Affine, Packed>(
+      quantize_group<Affine, Packed, Bits>(
           input.values + row * input.inputs + group * width, live, input.width,
           input.codes + index * code_width, input.scales[index],
           Affine ? input.zero_points + index : nullptr);

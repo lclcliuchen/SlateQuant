@@ -113,6 +113,43 @@ def test_native_quantizer_rejects_overlapping_writable_buffers():
     np.testing.assert_array_equal(scales, expected[1])
 
 
+@pytest.mark.parametrize("affine", [False, True])
+def test_native_quantizer_can_store_a4_codes_in_signed_bytes(affine):
+    rng = np.random.default_rng(5493)
+    values = rng.standard_normal((5, 71), dtype=np.float32)
+    width = 33
+    groups = 3
+    packed, scales, zeros = _quantization_outputs(values, width, 4, affine)
+    native.quantize_activations(
+        values, packed, scales, zeros, 5, 71, groups, width, 4, affine
+    )
+    lanes = np.empty((5, groups, width), dtype=np.int8)
+    lane_scales = np.empty_like(scales)
+    lane_zeros = np.empty_like(zeros) if affine else None
+    native.quantize_activations(
+        values, lanes, lane_scales, lane_zeros, 5, 71, groups, width, 4, affine, 8
+    )
+    expected = np.stack((packed % 16, packed // 16), axis=-1).reshape(5, groups, -1)
+    expected = expected[..., :width].astype(np.int8)
+    expected[expected >= 8] -= 16
+    np.testing.assert_array_equal(lanes, expected)
+    np.testing.assert_array_equal(lane_scales.view(np.int32), scales.view(np.int32))
+    if affine:
+        np.testing.assert_array_equal(lane_zeros, zeros)
+
+
+def test_native_quantizer_rejects_lossy_activation_storage():
+    values = np.ones((2, 9), dtype=np.float32)
+    codes, scales, zeros = _quantization_outputs(values, 8, 8, True)
+    expected = [array.copy() for array in (codes, scales, zeros)]
+    with pytest.raises(ValueError, match="geometry"):
+        native.quantize_activations(
+            values, codes, scales, zeros, 2, 9, 2, 8, 8, True, 4
+        )
+    for actual, original in zip((codes, scales, zeros), expected, strict=True):
+        np.testing.assert_array_equal(actual, original)
+
+
 def _arrays(inputs, width, activation_bits, mode, weight_bits=4):
     rng = np.random.default_rng(15734)
     outputs = 3
