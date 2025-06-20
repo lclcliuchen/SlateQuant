@@ -397,10 +397,9 @@ def _cpu_group_products(projections, rows, included, prepared_groups):
     ):
         if prepared_groups is not None:
             return native_rows(projections, prepared_groups, geometry.activation_bits)
-        native_groups = native_activation_groups(rows, geometry)
-        if native_groups is not None:
-            return native_rows(projections, native_groups, geometry.activation_bits)
-        groups = _grouped_activation_codes(rows, geometry, included)
+        groups = native_activation_groups(rows, geometry, packed=False)
+        if groups is None:
+            groups = _grouped_activation_codes(rows, geometry, included)
         return native_rows(projections, groups, 8)
 
     if (

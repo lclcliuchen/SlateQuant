@@ -8,6 +8,7 @@ from functools import cache
 import torch
 
 _NATIVE_QUANTIZE = None
+_NATIVE_A4_BYTES = False
 try:
     from . import _native_cpu
 except ImportError:
@@ -30,6 +31,7 @@ else:
     )
     if getattr(_native_cpu, "ARM_DOTPROD", False):
         _NATIVE_QUANTIZE = getattr(_native_cpu, "quantize_activations", None)
+        _NATIVE_A4_BYTES = bool(getattr(_native_cpu, "A4_BYTE_ACTIVATIONS", False))
 
 _INT8_MM = getattr(torch, "_int_mm", None)
 _MAX_INT8_DOT_WIDTH = ((1 << 31) - 1) // (128 * 128)
@@ -123,8 +125,8 @@ def _buffer(tensor):
     return None
 
 
-def native_activation_groups(rows, geometry):
-    """Return CPU packed symmetric or affine groups when the kernel is available."""
+def native_activation_groups(rows, geometry, *, packed=True):
+    """Quantize CPU groups into packed snapshots or signed execution lanes."""
     if (
         _NATIVE_QUANTIZE is None
         or rows.device.type != "cpu"
@@ -135,18 +137,23 @@ def native_activation_groups(rows, geometry):
     ):
         return None
     bits = geometry.activation_bits
+    storage_bits = bits if packed else 8
+    if storage_bits != bits and not _NATIVE_A4_BYTES:
+        return None
     width = geometry.stored_width
     groups = geometry.groups
     row_count = rows.shape[0]
     affine = geometry.activation_mode == "affine"
-    code_width = (width * bits + 7) // 8
+    code_width = (width * storage_bits + 7) // 8
     codes = rows.new_empty(
-        (row_count, groups, code_width), dtype=torch.uint8 if bits == 4 else torch.int8
+        (row_count, groups, code_width),
+        dtype=torch.uint8 if storage_bits == 4 else torch.int8,
     )
     scales = rows.new_empty((row_count, groups), dtype=torch.float32)
     zero_points = (
         rows.new_empty((row_count, groups), dtype=torch.int32) if affine else None
     )
+    storage = () if storage_bits == bits else (storage_bits,)
     _NATIVE_QUANTIZE(
         _buffer(rows),
         codes.numpy(),
@@ -158,6 +165,7 @@ def native_activation_groups(rows, geometry):
         width,
         bits,
         affine,
+        *storage,
     )
     return codes, scales, zero_points, None
 

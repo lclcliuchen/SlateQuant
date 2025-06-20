@@ -728,17 +728,18 @@ def test_native_batch_limits_respect_compiled_features_and_raw_buffer_size(monke
 
 
 @pytest.mark.parametrize(
-    ("mode", "bits", "dtype"),
+    ("mode", "bits", "dtype", "a4_byte_support"),
     [
-        ("symmetric", 4, None),
-        ("symmetric", 8, None),
-        ("affine", 4, None),
-        ("affine", 8, None),
-        ("min-offset", 4, "bfloat16"),
+        ("symmetric", 4, None, True),
+        ("symmetric", 8, None, True),
+        ("affine", 4, None, True),
+        ("affine", 8, None, True),
+        ("affine", 4, None, False),
+        ("min-offset", 4, "bfloat16", True),
     ],
 )
 def test_native_quantizer_is_shared_by_prepare_and_raw_banks(
-    monkeypatch, mode, bits, dtype
+    monkeypatch, mode, bits, dtype, a4_byte_support
 ):
     rng = torch.Generator().manual_seed(1861)
     options = {
@@ -770,11 +771,18 @@ def test_native_quantizer_is_shared_by_prepare_and_raw_banks(
     calls = []
 
     def track(*args):
-        calls.append((args[0].shape, args[-2], args[-1]))
+        logical_bits, affine = args[8:10]
+        if not a4_byte_support:
+            assert len(args) == 10
+        storage_bits = args[10] if len(args) == 11 else logical_bits
+        calls.append((args[0].shape, logical_bits, affine, storage_bits))
         assert args[0].dtype == np.float32 and args[0].flags.c_contiguous
+        assert args[1].dtype == (np.uint8 if storage_bits == 4 else np.int8)
+        assert args[1].shape == (3, 3, 16 if storage_bits == 4 else 32)
         return native.quantize_activations(*args)
 
     monkeypatch.setattr(_cpu, "_NATIVE_QUANTIZE", track)
+    monkeypatch.setattr(_cpu, "_NATIVE_A4_BYTES", a4_byte_support)
     snapshot = layers["query"].prepare_activations(values)
     for observed, prior in zip(snapshot._groups, reference._groups, strict=True):
         if prior is None:
@@ -789,9 +797,12 @@ def test_native_quantizer_is_shared_by_prepare_and_raw_banks(
             assert torch.equal(
                 output.view(torch.int32), expected[name].view(torch.int32)
             )
-    assert calls == (
-        [] if mode == "min-offset" else [((3, 71), bits, mode == "affine")] * 2
-    )
+    expected_calls = []
+    if mode != "min-offset":
+        expected_calls.append(((3, 71), bits, mode == "affine", bits))
+        if bits == 8 or a4_byte_support:
+            expected_calls.append(((3, 71), bits, mode == "affine", 8))
+    assert calls == expected_calls
 
 
 def test_native_dispatch_falls_back_when_torch_has_no_numpy_adapter(monkeypatch):
