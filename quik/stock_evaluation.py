@@ -6,13 +6,14 @@ from pathlib import Path
 
 import torch
 
+from ._logit_blocks import _HeadScorer
 from .archive import _unique_object
 from .causal import (
     _MAX_TOKEN_ID,
     CausalDocument,
+    _evaluate_windows,
+    _window_scorer,
     _window_sizes,
-    compare_causal_lm,
-    evaluate_causal_lm,
 )
 from .checkpoint import (
     _DEFAULT_TENSOR_LIMIT,
@@ -204,13 +205,20 @@ def score_stock_checkpoint(
     stride=None,
     max_windows=None,
     reference=None,
+    max_logit_bytes=None,
     max_tensor_bytes=_DEFAULT_TENSOR_LIMIT,
     max_shard_bytes=None,
     max_template_bytes=_TEMPLATE_LIMIT,
     max_line_bytes=_DEFAULT_LINE_BYTES,
     max_document_tokens=_DEFAULT_DOCUMENT_TOKENS,
 ):
-    """Score an on-disk QUIK checkpoint and optionally pair it with a local dense model."""
+    """Score an on-disk checkpoint, optionally paired with a local dense model.
+
+    Set max_logit_bytes to bound the two concurrent scoring matrices (FP32
+    head output and FP64 reduction block). This excludes model parameters,
+    hidden states, attention, per-target vectors and library workspace.
+    """
+    scorer = None if max_logit_bytes is None else _HeadScorer(max_logit_bytes)
     context_size, stride = _window_sizes(context_size, stride)
     if not isinstance(workload, str) or not workload.strip():
         raise ValueError("Workload must be a nonempty name")
@@ -238,7 +246,7 @@ def score_stock_checkpoint(
         "context_size": context_size,
         "stride": stride,
         "max_windows": max_windows,
-        "forward": stock_causal_forward,
+        "score_window": scorer or _window_scorer(stock_causal_forward, None),
     }
     with closing(
         iter_stock_token_documents(
@@ -248,14 +256,20 @@ def score_stock_checkpoint(
             vocabulary_size=geometry.vocabulary,
         )
     ) as corpus:
-        if dense is not None:
-            report = compare_causal_lm(dense, packed, corpus, **options)
-        else:
-            report = evaluate_causal_lm(packed, corpus, **options)
+        report = _evaluate_windows(
+            dense if dense is not None else packed,
+            None,
+            corpus,
+            packed_model=packed if dense is not None else None,
+            **options,
+        )
+        if dense is None:
             report["packed"] = report.pop("dense")
             report["storage"]["packed_model"] = report["storage"].pop("dense_model")
     report["model_type"] = packed.config.model_type
     report["attention_implementation"] = packed.config._attn_implementation
+    if scorer is not None:
+        report["logit_blocks"] = scorer.report()
     return report
 
 

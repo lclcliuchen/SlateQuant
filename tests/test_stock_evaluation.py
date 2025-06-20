@@ -380,3 +380,60 @@ def test_score_reports_selected_attention_after_checkpoint_loading(tmp_path, att
         weights, config, documents, workload="decoder-config", context_size=5
     )
     assert result["attention_implementation"] == attention
+
+
+@pytest.mark.parametrize("family,storage", [("gpt2", "file"), ("mistral", "shards")])
+@pytest.mark.parametrize("paired", [False, True])
+def test_bounded_score_visits_only_target_states_and_matches_full_model(
+    tmp_path, monkeypatch, family, storage, paired
+):
+    dense, _, paths = _files(tmp_path, family, storage)
+    reference = tmp_path / "reference" if paired else None
+    if paired:
+        _stock_loader(monkeypatch, dense, reference)
+    settings = dict(
+        workload="sparse-answers",
+        context_size=_CONTEXT,
+        stride=_STRIDE,
+        max_shard_bytes=509,
+        reference=reference,
+    )
+    expected = score_stock_checkpoint(*paths, **settings)
+    assert "logit_blocks" not in expected
+    for limit in (72, 960, 1 << 20):
+        report = score_stock_checkpoint(*paths, **settings, max_logit_bytes=limit)
+        blocks = report.pop("logit_blocks")
+        assert blocks["max_logit_bytes"] == limit
+        assert blocks["peak_logit_bytes"] <= limit
+        assert blocks["projected_rows"] == report["scored_tokens"] * (
+            2 if paired else 1
+        )
+        assert blocks["head_blocks"] >= report["scored_windows"] * (2 if paired else 1)
+        for key in ("dense", "packed", "comparison"):
+            if key in expected:
+                current = report.pop(key)
+                for metric, value in expected[key].items():
+                    if isinstance(value, float):
+                        assert current[metric] == pytest.approx(
+                            value, abs=1e-6, rel=1e-6
+                        )
+                    else:
+                        assert current[metric] == value
+        assert report == {
+            k: v
+            for k, v in expected.items()
+            if k not in ("dense", "packed", "comparison")
+        }
+
+
+@pytest.mark.parametrize("invalid", [11, 0, -1, 16.0, True])
+def test_invalid_logit_budget_fails_before_opening_any_files(invalid):
+    with pytest.raises(ValueError, match="Logit"):
+        score_stock_checkpoint(
+            "model",
+            "config",
+            "text",
+            workload="bounded",
+            context_size=16,
+            max_logit_bytes=invalid,
+        )

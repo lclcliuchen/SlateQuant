@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 import torch
 
-from .model_calibration import _positive_integer
+from .model_calibration import _positive_integer, _run_batch
 
 # Each short-lived linear output coexists with one FP64 reduction matrix.
 _LOGIT_PAIR_BYTES = 4 + 8
@@ -106,6 +106,20 @@ class _VocabularyReduction:
         return (self._max - self._target) + self._mass.log(), self._winner
 
 
+def _stock_hidden(model, window):
+    inputs = window.input_ids.unsqueeze(0)
+    with torch.autocast("cpu", enabled=False):
+        hidden = model.base_model(
+            input_ids=inputs,
+            attention_mask=torch.ones_like(inputs),
+            use_cache=False,
+            return_dict=True,
+        ).last_hidden_state
+    if hidden.ndim != 3 or hidden.shape[:2] != inputs.shape:
+        raise ValueError("Expected a hidden state for every input token")
+    return hidden[0]
+
+
 class _HeadScorer:
     """Project only selected context rows and account for the two logit buffers."""
 
@@ -123,6 +137,12 @@ class _HeadScorer:
             "head_blocks": self.calls,
             "projected_rows": self.projected_rows,
         }
+
+    def __call__(self, model, window, positions, labels, name, index):
+        hidden = _run_batch(
+            model, window, _stock_hidden, f"{name} decoder backbone", index
+        )
+        return self.score(model.get_output_embeddings(), hidden, positions, labels)
 
     @torch.no_grad()
     def score(self, head, hidden, positions, labels):
