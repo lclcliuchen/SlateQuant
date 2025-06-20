@@ -204,12 +204,20 @@ def _score_window(logits, window, positions, labels, name):
     return losses, predictions, vocab
 
 
-def _run_window(model, window, positions, labels, forward, output, name, index):
-    batch = _copy_evaluation_batch(window, index)
-    logits = _run_batch(
-        model, batch, forward, f"{name} causal evaluation", index, output
-    )
-    return _score_window(logits, window, positions, labels, name)
+def _window_scorer(forward, output):
+    forward = _default_forward if forward is None else forward
+    output = _default_output if output is None else output
+    if not callable(forward) or not callable(output):
+        raise TypeError("Causal forward and output adapters must be callable")
+
+    def score(model, window, positions, labels, name, index):
+        batch = _copy_evaluation_batch(window, index)
+        logits = _run_batch(
+            model, batch, forward, f"{name} causal evaluation", index, output
+        )
+        return _score_window(logits, window, positions, labels, name)
+
+    return score
 
 
 def _registered_payload(model):
@@ -288,7 +296,8 @@ class _CausalComparison:
         return result
 
 
-def _evaluate(
+@torch.no_grad()
+def _evaluate_windows(
     model,
     projections,
     documents,
@@ -297,8 +306,7 @@ def _evaluate(
     context_size,
     stride,
     max_windows,
-    forward,
-    output,
+    score_window,
     packed_model=None,
 ):
     if not isinstance(workload, str) or not workload.strip():
@@ -306,10 +314,6 @@ def _evaluate(
     context_size, stride = _window_sizes(context_size, stride)
     if max_windows is not None:
         max_windows = _positive_integer(max_windows, "Window limit")
-    forward = _default_forward if forward is None else forward
-    output = _default_output if output is None else output
-    if not callable(forward) or not callable(output):
-        raise TypeError("Causal forward and output adapters must be callable")
     documents_seen = 0
 
     def windows():
@@ -345,17 +349,15 @@ def _evaluate(
             scored_tokens += len(labels)
             model_input_tokens += length
             reused_context += window.prefix_tokens
-            dense_scores = _run_window(
-                model, window, positions, labels, forward, output, "Dense", window_count
+            dense_scores = score_window(
+                model, window, positions, labels, "Dense", window_count
             )
             packed_scores = (
-                _run_window(
+                score_window(
                     packed,
                     window,
                     positions,
                     labels,
-                    forward,
-                    output,
                     "Packed",
                     window_count,
                 )
@@ -386,7 +388,6 @@ def _evaluate(
     }
 
 
-@torch.no_grad()
 def evaluate_causal_lm(
     model,
     documents,
@@ -404,7 +405,7 @@ def evaluate_causal_lm(
     input IDs with a batch dimension. Outputs can be a tensor, a mapping
     with `logits`, or an object with a `logits` attribute.
     """
-    return _evaluate(
+    return _evaluate_windows(
         model,
         None,
         documents,
@@ -412,12 +413,10 @@ def evaluate_causal_lm(
         context_size=context_size,
         stride=stride,
         max_windows=max_windows,
-        forward=forward,
-        output=output,
+        score_window=_window_scorer(forward, output),
     )
 
 
-@torch.no_grad()
 def evaluate_calibrated_causal_lm(
     model,
     projections,
@@ -433,7 +432,7 @@ def evaluate_calibrated_causal_lm(
     """Compare dense and packed next-token outcomes on one stream of windows."""
     if not isinstance(projections, Mapping) or not projections:
         raise ValueError("Packed causal evaluation requires named projections")
-    return _evaluate(
+    return _evaluate_windows(
         model,
         projections,
         documents,
@@ -441,12 +440,10 @@ def evaluate_calibrated_causal_lm(
         context_size=context_size,
         stride=stride,
         max_windows=max_windows,
-        forward=forward,
-        output=output,
+        score_window=_window_scorer(forward, output),
     )
 
 
-@torch.no_grad()
 def compare_causal_lm(
     dense,
     packed,
@@ -466,7 +463,7 @@ def compare_causal_lm(
     """
     if not isinstance(packed, torch.nn.Module):
         raise TypeError("Expected a packed torch.nn.Module")
-    return _evaluate(
+    return _evaluate_windows(
         dense,
         None,
         documents,
@@ -474,7 +471,6 @@ def compare_causal_lm(
         context_size=context_size,
         stride=stride,
         max_windows=max_windows,
-        forward=forward,
-        output=output,
+        score_window=_window_scorer(forward, output),
         packed_model=packed,
     )
