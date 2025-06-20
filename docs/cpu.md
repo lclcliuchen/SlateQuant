@@ -67,7 +67,9 @@ the same shape, precision, and rounding contract.
 On supported ARM builds, symmetric and affine preparation can also
 quantize and pack activations in one native call. The activation kernel
 writes codes, float32 scales and affine zero points into their final
-buffers. The projection can consume those buffers directly. Minimum-offset
+buffers. Prepared snapshots store two A4 codes per byte. Direct inputs use
+one signed byte per quantized activation for the integer product, so the
+row kernel can load activation lanes without unpacking nibbles. Minimum-offset
 preparation uses the existing Torch implementation.
 
 The Torch CPU path supports dense W4/W8 and 2:4 projections. Batched
