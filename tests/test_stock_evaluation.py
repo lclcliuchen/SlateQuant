@@ -309,7 +309,10 @@ def test_window_limit_never_requests_second_jsonl_record(tmp_path, monkeypatch):
     assert report["input_tokens"] == 5 and report["scored_tokens"] == 4
 
 
-def test_cli_handler_reports_stock_checkpoint_without_reference(tmp_path, capsys):
+@pytest.mark.parametrize("limit", [None, 103, 65536])
+def test_cli_handler_reports_stock_checkpoint_without_reference(
+    tmp_path, capsys, limit
+):
     _, _, paths = _files(tmp_path)
     parser = argparse.ArgumentParser()
     add_stock_evaluation_command(parser.add_subparsers(required=True))
@@ -325,11 +328,18 @@ def test_cli_handler_reports_stock_checkpoint_without_reference(tmp_path, capsys
             "2",
             "--max-windows",
             "1",
+            *([] if limit is None else ["--max-logit-bytes", str(limit)]),
         ]
     )
     args.handler(args)
     report = json.loads(capsys.readouterr().out)
     assert report["windows"] == 1 and report["packed"]["scored_tokens"] == 3
+    if limit is None:
+        assert "logit_blocks" not in report
+    else:
+        assert report["logit_blocks"]["max_logit_bytes"] == limit
+        assert report["logit_blocks"]["projected_rows"] == 3
+        assert report["logit_blocks"]["peak_logit_bytes"] <= limit
 
 
 @pytest.mark.parametrize("fails", [False, True])

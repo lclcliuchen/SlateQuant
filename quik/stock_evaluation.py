@@ -283,6 +283,7 @@ def _score_stock(args):
         stride=args.stride,
         max_windows=args.max_windows,
         reference=args.reference,
+        max_logit_bytes=args.max_logit_bytes,
         max_tensor_bytes=args.max_tensor_bytes,
         max_shard_bytes=args.max_shard_bytes,
         max_template_bytes=args.max_template_bytes,
@@ -309,6 +310,14 @@ def add_stock_evaluation_command(commands):
     parser.add_argument("--context-size", type=int, required=True)
     parser.add_argument("--stride", type=int)
     parser.add_argument("--max-windows", type=int)
+    parser.add_argument(
+        "--max-logit-bytes",
+        type=int,
+        help=(
+            "Project only selected targets. Limit the paired FP32 and FP64 logit "
+            "matrices in bytes (minimum 12). Excludes the model and attention."
+        ),
+    )
     parser.add_argument(
         "--reference", type=Path, help="Local original stock Safetensors directory."
     )
