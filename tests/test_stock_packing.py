@@ -187,6 +187,31 @@ def test_stock_files_to_calibrated_checkpoint_and_paired_score(
     assert metrics["scored_tokens"] == 4
     assert metrics["attention_implementation"] == report["attention_implementation"]
     tokens = torch.tensor([[5, 8, 13, 21, 34]])
+    main(
+        [
+            "score-stock",
+            *args,
+            "--reference",
+            str(directory),
+            "--workload",
+            "held-out",
+            "--context-size",
+            "5",
+            "--max-logit-bytes",
+            "120",
+        ]
+    )
+    tiled = json.loads(capsys.readouterr().out)
+    assert tiled["logit_blocks"] == {
+        "max_logit_bytes": 120,
+        "peak_logit_bytes": 120,
+        "projected_rows": 8,
+        "head_blocks": 32,
+    }
+    assert (
+        tiled["comparison"]["top1_agreement_count"]
+        == metrics["comparison"]["top1_agreement_count"]
+    )
     with torch.no_grad():
         for label, model in [("dense", source), ("packed", restored)]:
             logits = model(tokens, use_cache=False).logits[0, :-1].double()
@@ -198,6 +223,12 @@ def test_stock_files_to_calibrated_checkpoint_and_paired_score(
             )
             assert metrics[label]["perplexity"] == pytest.approx(
                 math.exp(expected.item() / 4)
+            )
+            assert tiled[label]["negative_log_likelihood"] == pytest.approx(
+                expected.item(), abs=1e-6
+            )
+            assert tiled[label]["top1_correct"] == int(
+                (logits.argmax(dim=1) == tokens[0, 1:]).sum()
             )
     bad_template = deepcopy(source)
     setattr(bad_template.config, key, changed)
