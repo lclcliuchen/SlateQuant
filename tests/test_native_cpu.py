@@ -727,6 +727,7 @@ def test_native_batch_limits_respect_compiled_features_and_raw_buffer_size(monke
     assert calls == [4]
 
 
+@pytest.mark.parametrize("key_layout", ["dense", "2:4"])
 @pytest.mark.parametrize(
     ("mode", "bits", "dtype", "a4_byte_support"),
     [
@@ -739,7 +740,7 @@ def test_native_batch_limits_respect_compiled_features_and_raw_buffer_size(monke
     ],
 )
 def test_native_quantizer_is_shared_by_prepare_and_raw_banks(
-    monkeypatch, mode, bits, dtype, a4_byte_support
+    monkeypatch, mode, bits, dtype, a4_byte_support, key_layout
 ):
     rng = torch.Generator().manual_seed(1861)
     options = {
@@ -757,7 +758,7 @@ def test_native_quantizer_is_shared_by_prepare_and_raw_banks(
             sparsity=layout,
             **options,
         )
-        for name, outputs, layout in (("query", 17, "dense"), ("key", 9, "2:4"))
+        for name, outputs, layout in (("query", 17, "dense"), ("key", 9, key_layout))
     }
     values = torch.randn(3, 142, dtype=torch.float64, generator=rng)[:, ::2]
     values[:, 3] = 70000
@@ -800,8 +801,9 @@ def test_native_quantizer_is_shared_by_prepare_and_raw_banks(
     expected_calls = []
     if mode != "min-offset":
         expected_calls.append(((3, 71), bits, mode == "affine", bits))
-        if bits == 8 or a4_byte_support:
-            expected_calls.append(((3, 71), bits, mode == "affine", 8))
+        storage = bits if key_layout == "dense" else 8
+        if bits == storage or a4_byte_support:
+            expected_calls.append(((3, 71), bits, mode == "affine", storage))
     assert calls == expected_calls
 
 
