@@ -60,6 +60,42 @@ count = sum(len(answer.encode("utf-8")) for answer in answers)
 assert report["output"]["scored_tokens"] == score["scored_tokens"] == count == 22
 ```
 
+## Limit vocabulary projection memory
+
+Use `--max-logit-bytes` to project selected targets in blocks. The decoder
+still reads the full context. Each selected target competes against every
+vocabulary ID, even when one logit row exceeds the byte budget.
+
+```sh
+quik score-stock packed dense/config.json answers.tokens \
+  --reference dense --workload answers --context-size 8 --stride 4 \
+  --max-logit-bytes 1536 > answer-blocks.json
+```
+
+```python
+import json
+import math
+from pathlib import Path
+
+full = json.loads(Path("answer-score.json").read_bytes())
+bounded = json.loads(Path("answer-blocks.json").read_bytes())
+blocks = bounded["logit_blocks"]
+assert blocks["peak_logit_bytes"] <= blocks["max_logit_bytes"] == 1536
+assert blocks["projected_rows"] == 2 * full["scored_tokens"] == 44
+for model in ("dense", "packed"):
+    key = "negative_log_likelihood"
+    assert math.isclose(bounded[model][key], full[model][key], abs_tol=1e-4)
+```
+
+Budget 12 bytes per live target and vocabulary entry, with a minimum
+of 12 bytes. This counts the FP32 output and FP64 reduction matrices.
+It excludes model weights, attention, decoder states, per-target vectors
+and library workspace. For example, 4 MiB fits a tile of 32 targets and
+10,922 vocabulary columns. Smaller tiles reduce the peak but run more
+matrix multiplications. Check `head_blocks` for the actual count across
+both models. Changes to matrix shape can slightly change FP32 rounding,
+including the winning ID for nearly tied logits.
+
 ## Match a local subword tokenizer
 
 Use `--tokenizer dense/tokenizer.json` in place of `--utf8-bytes` for
