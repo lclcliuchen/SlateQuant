@@ -15,6 +15,7 @@ if os.environ.get("QUIK_PURE_PYTHON") != "1":
             "quik._native_cpu",
             sources=["quik/_native_cpu.cpp"],
             depends=[
+                "quik/_cpu_min_offset.h",
                 "quik/_cpu_packed_row.h",
                 "quik/_cpu_sparse_row.h",
                 "quik/_cpu_quantize.h",

@@ -1,0 +1,229 @@
+#ifndef QUIK_CPU_MIN_OFFSET_H
+#define QUIK_CPU_MIN_OFFSET_H
+
+#include <cstring>
+#include <initializer_list>
+
+#include "_cpu_quantize.h"
+
+namespace quik::cpu {
+inline std::uint32_t float32_bits(float value) {
+  std::uint32_t bits;
+  std::memcpy(&bits, &value, sizeof(bits));
+  return bits;
+}
+
+inline float float32_from_bits(std::uint32_t bits) {
+  float value;
+  std::memcpy(&value, &bits, sizeof(value));
+  return value;
+}
+
+// Match the explicit narrow casts in the Torch CPU quantizer.
+template <bool BFloat>
+inline float narrow(float value) {
+  auto bits = float32_bits(value);
+  if constexpr (BFloat) {
+    return float32_from_bits((bits + 0x7fffU + ((bits >> 16) & 1U)) &
+                             0xffff0000U);
+  } else {
+    const auto magnitude = bits & 0x7fffffffU;
+    const auto sign = bits ^ magnitude;
+    if (magnitude >= 0x38800000U) {
+      const auto rounded =
+          (magnitude + 0xfffU + ((magnitude >> 13) & 1U)) & ~0x1fffU;
+      return float32_from_bits(
+          sign | (rounded >= 0x47800000U ? 0x7f800000U : rounded));
+    }
+    // Binary16 subnormals are integer multiples of 2^-24.
+    return std::copysign(
+        float(round_bounded(std::fabs(value) * 0x1p24F, 1024)) * 0x1p-24F,
+        value);
+  }
+}
+
+#if defined(__aarch64__) && defined(__ARM_NEON)
+template <bool BFloat>
+inline float32x4_t narrow_four(float32x4_t values) {
+  if constexpr (BFloat) {
+    const auto bits = vreinterpretq_u32_f32(values);
+    const auto parity = vandq_u32(vshrq_n_u32(bits, 16), vdupq_n_u32(1));
+    const auto rounded =
+        vaddq_u32(vaddq_u32(bits, parity), vdupq_n_u32(0x7fff));
+    return vreinterpretq_f32_u32(vandq_u32(rounded, vdupq_n_u32(0xffff0000)));
+  }
+  return vcvt_f32_f16(vcvt_f16_f32(values));
+}
+
+inline uint32x4_t active_four(uint16x4_t lanes) {
+  return vcgtq_u32(vmovl_u16(lanes), vdupq_n_u32(0));
+}
+
+template <bool BFloat>
+inline void update_range(float32x4_t &lower, float32x4_t &upper,
+                         float32x4_t values, uint32x4_t active) {
+  constexpr auto inf = std::numeric_limits<float>::infinity();
+  const auto narrowed =
+      narrow_four<BFloat>(vbslq_f32(active, values, vdupq_n_f32(0.0F)));
+  lower = vminq_f32(lower, vbslq_f32(active, narrowed, vdupq_n_f32(inf)));
+  upper = vmaxq_f32(upper, vbslq_f32(active, narrowed, vdupq_n_f32(-inf)));
+}
+
+template <bool BFloat, int Bits>
+inline int16x4_t min_offset_four(float32x4_t values, uint32x4_t active,
+                                 float32x4_t minimum, float32x4_t scale) {
+  constexpr int shift = 1 << (Bits - 1);
+  constexpr int limit = 2 * shift - 1;
+  const auto zero = vdupq_n_f32(0.0F);
+  const auto source = narrow_four<BFloat>(vbslq_f32(active, values, zero));
+  const auto differences =
+      narrow_four<BFloat>(vbslq_f32(active, vsubq_f32(source, minimum), zero));
+  const auto quotients = narrow_four<BFloat>(vdivq_f32(differences, scale));
+  const auto clipped = vminq_f32(quotients, vdupq_n_f32(float(limit)));
+  return vmovn_s32(vsubq_s32(vcvtnq_s32_f32(clipped), vdupq_n_s32(shift)));
+}
+#endif
+
+template <bool BFloat>
+inline RowRange narrowed_range(const float *values,
+                               const std::uint8_t *included, int live) {
+  constexpr auto inf = std::numeric_limits<float>::infinity();
+  RowRange range{inf, -inf};
+  int lane = 0;
+#if defined(__aarch64__) && defined(__ARM_NEON)
+  auto lower = vdupq_n_f32(inf);
+  auto upper = vdupq_n_f32(-inf);
+  for (; lane + 8 <= live; lane += 8) {
+    const auto mask = vmovl_u8(vld1_u8(included + lane));
+    update_range<BFloat>(lower, upper, vld1q_f32(values + lane),
+                         active_four(vget_low_u16(mask)));
+    update_range<BFloat>(lower, upper, vld1q_f32(values + lane + 4),
+                         active_four(vget_high_u16(mask)));
+  }
+  range = {vminvq_f32(lower), vmaxvq_f32(upper)};
+#endif
+  for (; lane < live; ++lane) {
+    if (included[lane]) {
+      const auto value = narrow<BFloat>(values[lane]);
+      range.lower = std::min(range.lower, value);
+      range.upper = std::max(range.upper, value);
+    }
+  }
+  return range.lower == inf && range.upper == -inf ? RowRange{} : range;
+}
+
+template <bool BFloat>
+inline bool ambiguous_zero(const float *values, const std::uint8_t *included,
+                           int live, float minimum) {
+  if (minimum != 0.0F) {
+    return false;
+  }
+  const bool negative = std::signbit(minimum);
+  for (int lane = 0; lane < live; ++lane) {
+    if (included[lane] && negative != std::signbit(values[lane]) &&
+        narrow<BFloat>(values[lane]) == 0.0F) {
+      return true;
+    }
+  }
+  return false;
+}
+
+template <bool BFloat, int Bits>
+inline void write_min_offset_group(const float *values,
+                                   const std::uint8_t *included, int live,
+                                   int width, bool packed, float minimum,
+                                   float scale, std::uint8_t *codes) {
+  constexpr int shift = 1 << (Bits - 1);
+  constexpr int limit = 2 * shift - 1;
+  auto lane = 0;
+#if defined(__aarch64__) && defined(__ARM_NEON)
+  const auto lower = vdupq_n_f32(minimum);
+  const auto step = vdupq_n_f32(scale);
+  for (; lane + 8 <= live; lane += 8) {
+    const auto mask = vmovl_u8(vld1_u8(included + lane));
+    const auto first = min_offset_four<BFloat, Bits>(
+        vld1q_f32(values + lane), active_four(vget_low_u16(mask)), lower, step);
+    const auto second = min_offset_four<BFloat, Bits>(
+        vld1q_f32(values + lane + 4), active_four(vget_high_u16(mask)), lower,
+        step);
+    const auto bytes = vmovn_s16(vcombine_s16(first, second));
+    if (packed) {
+      const auto nibble = vand_u8(vreinterpret_u8_s8(bytes), vdup_n_u8(15));
+      const auto pairs = vorr_u8(vuzp1_u8(nibble, nibble),
+                                 vshl_n_u8(vuzp2_u8(nibble, nibble), 4));
+      std::uint8_t result[8];
+      vst1_u8(result, pairs);
+      std::memcpy(codes + lane / 2, result, 4);
+    } else {
+      vst1_s8(reinterpret_cast<std::int8_t *>(codes + lane), bytes);
+    }
+  }
+#endif
+  for (; lane < width; ++lane) {
+    int code = -shift;
+    if (lane < live && included[lane]) {
+      const auto value = narrow<BFloat>(values[lane]);
+      const auto difference = narrow<BFloat>(value - minimum);
+      const auto quotient = narrow<BFloat>(difference / scale);
+      code += round_bounded(quotient, limit);
+    }
+    if (!packed) {
+      codes[lane] = std::uint8_t(code);
+    } else if (lane % 2) {
+      codes[lane / 2] |= std::uint8_t((code & 15) << 4);
+    } else {
+      codes[lane / 2] = std::uint8_t(code & 15);
+    }
+  }
+}
+
+enum class MinOffsetStatus { Success, Invalid, SignedZeroTie };
+
+template <bool BFloat, int Bits>
+MinOffsetStatus quantize_min_offset_rows(const ActivationQuantization &input,
+                                         const std::uint8_t *included,
+                                         float *minimums, bool packed) {
+  constexpr int shift = 1 << (Bits - 1);
+  constexpr int limit = 2 * shift - 1;
+  const auto width = std::size_t(input.width);
+  const auto code_width = packed ? (width + 1) / 2 : width;
+  bool ambiguous = false;
+  // Check every group before writing any outputs.
+  for (const bool output : {false, true}) {
+    for (std::size_t row = 0; row < input.rows; ++row) {
+      for (std::size_t group = 0; group < input.groups; ++group) {
+        const auto offset = group * width;
+        const auto live = int(std::min(width, input.inputs - offset));
+        const auto *values = input.values + row * input.inputs + offset;
+        const auto *mask = included + offset;
+        const auto range = narrowed_range<BFloat>(values, mask, live);
+        const auto span = range.upper - range.lower;
+        const auto scale = narrow<BFloat>(std::max(span / limit, 1e-6F));
+        if (!output) {
+          if (!std::isfinite(range.lower) || !std::isfinite(range.upper) ||
+              !std::isfinite(scale) ||
+              !std::isfinite(narrow<BFloat>(narrow<BFloat>(span) / scale))) {
+            return MinOffsetStatus::Invalid;
+          }
+          ambiguous |= ambiguous_zero<BFloat>(values, mask, live, range.lower);
+        } else {
+          const auto index = row * input.groups + group;
+          minimums[index] = range.lower;
+          input.scales[index] = scale;
+          input.zero_points[index] = -shift;
+          write_min_offset_group<BFloat, Bits>(
+              values, mask, live, input.width, packed, range.lower, scale,
+              input.codes + index * code_width);
+        }
+      }
+    }
+    if (ambiguous) {
+      return MinOffsetStatus::SignedZeroTie;
+    }
+  }
+  return MinOffsetStatus::Success;
+}
+
+}  // namespace quik::cpu
+
+#endif
