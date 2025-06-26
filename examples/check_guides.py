@@ -102,6 +102,18 @@ def run_steps(script, folder):
     return folder
 
 
+def run_workflow(blocks, folder):
+    """Run each shell and Python block in page order, preserving directory changes."""
+    for language, script in blocks:
+        if language == "sh":
+            folder = run_steps(script, folder)
+        elif language == "python":
+            run_example(script, folder)
+        elif language != "jsonl":
+            raise ValueError(f"Unexpected CPU workflow language: {language}")
+    return folder
+
+
 def main():
     os.environ.update(
         HF_HUB_OFFLINE="1",
@@ -132,14 +144,10 @@ def main():
             if language == "python" and "estimate_precision_budget(" in code
         )
         run_example(budget_example, folder)
-        allocation = dict(guides["precision-search.md"])
-        run_example(allocation["python"], run_steps(allocation["sh"], folder))
-        cpu = dict(guides["stock-models.md"])
-        decoder = run_steps(cpu["sh"], folder)
-        run_example(cpu["python"], decoder)
+        run_workflow(guides["precision-search.md"], folder)
+        decoder = run_workflow(guides["stock-models.md"], folder)
         for name in ("text-data.md", "input-profiles.md", "stock-smoothing.md"):
-            workflow = dict(guides[name])
-            run_example(workflow["python"], run_steps(workflow["sh"], decoder))
+            run_workflow(guides[name], decoder)
         records = (
             (decoder / "generation.jsonl").read_text(encoding="utf-8").splitlines()
         )
