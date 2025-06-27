@@ -5,6 +5,7 @@
 #include <initializer_list>
 #include <limits>
 
+#include "_cpu_min_offset.h"
 #include "_cpu_quantize.h"
 #include "_cpu_sparse_row.h"
 
@@ -224,6 +225,30 @@ void quantize_rows(const quik::cpu::ActivationQuantization &grouping, int bits,
   }
 }
 
+bool activation_geometry(Py_ssize_t rows, Py_ssize_t inputs, Py_ssize_t groups,
+                         Py_ssize_t width, int bits, int storage_bits) {
+  if (rows < 1 || inputs < 1 || width < 1 || width > inputs || width > 131072 ||
+      groups != 1 + (inputs - 1) / width || (bits != 4 && bits != 8) ||
+      (storage_bits != bits && storage_bits != 8)) {
+    PyErr_SetString(PyExc_ValueError, "Activation group geometry is invalid");
+    return false;
+  }
+  return true;
+}
+
+bool disjoint_activation_buffers(
+    std::initializer_list<const Buffer *> buffers) {
+  for (auto left = buffers.begin(); left != buffers.end(); ++left) {
+    for (auto right = left + 1; right != buffers.end(); ++right) {
+      if ((*left)->overlaps(**right)) {
+        PyErr_SetString(PyExc_ValueError, "Activation buffers overlap");
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 PyObject *quantize_activations(PyObject *, PyObject *arguments) {
   PyObject *values, *codes, *scales, *zero_points;
   Py_ssize_t rows, inputs, groups, width;
@@ -237,10 +262,10 @@ PyObject *quantize_activations(PyObject *, PyObject *arguments) {
   if (storage_bits == -1) {
     storage_bits = bits;
   }
-  if (rows < 1 || inputs < 1 || width < 1 || width > inputs || width > 131072 ||
-      groups != 1 + (inputs - 1) / width || (bits != 4 && bits != 8) ||
-      (affine != 0 && affine != 1) ||
-      (storage_bits != bits && storage_bits != 8)) {
+  if (!activation_geometry(rows, inputs, groups, width, bits, storage_bits)) {
+    return nullptr;
+  }
+  if (affine != 0 && affine != 1) {
     PyErr_SetString(PyExc_ValueError, "Activation group geometry is invalid");
     return nullptr;
   }
@@ -264,11 +289,8 @@ PyObject *quantize_activations(PyObject *, PyObject *arguments) {
                      zero_points, "Zero points", 'i', {rows, groups}, true))) {
     return nullptr;
   }
-  if (source.overlaps(result_codes) || source.overlaps(result_scales) ||
-      source.overlaps(result_shifts) || result_codes.overlaps(result_scales) ||
-      result_codes.overlaps(result_shifts) ||
-      result_scales.overlaps(result_shifts)) {
-    PyErr_SetString(PyExc_ValueError, "Activation buffers overlap");
+  if (!disjoint_activation_buffers(
+          {&source, &result_codes, &result_scales, &result_shifts})) {
     return nullptr;
   }
   if (!quik::cpu::finite_activations(source.data<const float>(),
@@ -291,9 +313,95 @@ PyObject *quantize_activations(PyObject *, PyObject *arguments) {
   Py_RETURN_NONE;
 }
 
+template <bool BFloat>
+quik::cpu::MinOffsetStatus quantize_min_offset_rows(
+    const quik::cpu::ActivationQuantization &grouping,
+    const std::uint8_t *included, float *minimums, int bits, bool packed) {
+  if (bits == 4) {
+    return quik::cpu::quantize_min_offset_rows<BFloat, 4>(grouping, included,
+                                                          minimums, packed);
+  }
+  return quik::cpu::quantize_min_offset_rows<BFloat, 8>(grouping, included,
+                                                        minimums, false);
+}
+
+PyObject *quantize_min_offset(PyObject *, PyObject *arguments) {
+  PyObject *values, *included, *codes, *scales, *zero_points, *minimums;
+  Py_ssize_t rows, inputs, groups, width;
+  int bits, bfloat;
+  int storage_bits = -1;
+  if (!PyArg_ParseTuple(arguments, "OOOOOOnnnnii|i:quantize_min_offset",
+                        &values, &included, &codes, &scales, &zero_points,
+                        &minimums, &rows, &inputs, &groups, &width, &bits,
+                        &bfloat, &storage_bits)) {
+    return nullptr;
+  }
+  if (storage_bits == -1) {
+    storage_bits = bits;
+  }
+  if (!activation_geometry(rows, inputs, groups, width, bits, storage_bits)) {
+    return nullptr;
+  }
+  if (bfloat != 0 && bfloat != 1) {
+    PyErr_SetString(PyExc_ValueError, "Activation precision is invalid");
+    return nullptr;
+  }
+
+  const bool packed = storage_bits == 4;
+  const auto code_width = packed ? (width + 1) / 2 : width;
+  Buffer source, mask, result_codes, result_scales, result_shifts,
+      result_minimums;
+  if (!source.acquire<float>(values, "Activation values", 'f',
+                             {rows, inputs}) ||
+      !mask.acquire<std::uint8_t>(included, "Activation mask", '?', {inputs}) ||
+      !result_codes.acquire<std::uint8_t>(codes, "Activation codes",
+                                          packed ? 'B' : 'b',
+                                          {rows, groups, code_width}, true) ||
+      !result_scales.acquire<float>(scales, "Activation scales", 'f',
+                                    {rows, groups}, true) ||
+      !result_shifts.acquire<std::int32_t>(zero_points, "Zero points", 'i',
+                                           {rows, groups}, true) ||
+      !result_minimums.acquire<float>(minimums, "Activation minimums", 'f',
+                                      {rows, groups}, true)) {
+    return nullptr;
+  }
+  if (!disjoint_activation_buffers({&source, &mask, &result_codes,
+                                    &result_scales, &result_shifts,
+                                    &result_minimums})) {
+    return nullptr;
+  }
+  if (!quik::cpu::finite_activations(source.data<const float>(),
+                                     std::size_t(rows) * std::size_t(inputs))) {
+    PyErr_SetString(PyExc_ValueError, "Activations must be finite in float32");
+    return nullptr;
+  }
+
+  const quik::cpu::ActivationQuantization grouping{
+      source.data<const float>(),  result_codes.data<std::uint8_t>(),
+      result_scales.data<float>(), result_shifts.data<std::int32_t>(),
+      std::size_t(rows),           std::size_t(inputs),
+      std::size_t(groups),         int(width),
+  };
+  const auto *inclusion = mask.data<const std::uint8_t>();
+  auto *offsets = result_minimums.data<float>();
+  const auto status = bfloat ? quantize_min_offset_rows<true>(
+                                   grouping, inclusion, offsets, bits, packed)
+                             : quantize_min_offset_rows<false>(
+                                   grouping, inclusion, offsets, bits, packed);
+  if (status == quik::cpu::MinOffsetStatus::Invalid) {
+    PyErr_Format(PyExc_ValueError,
+                 "Min-offset activations must stay finite in %s",
+                 bfloat ? "bfloat16" : "float16");
+    return nullptr;
+  }
+  return PyBool_FromLong(status == quik::cpu::MinOffsetStatus::Success);
+}
+
 PyMethodDef methods[] = {
     {"quantize_activations", quantize_activations, METH_VARARGS,
      "Pack finite CPU activation rows with symmetric or affine scaling."},
+    {"quantize_min_offset", quantize_min_offset, METH_VARARGS,
+     "Quantize CPU activation rows with narrow steps and real minimums."},
     {"project_w4_row", project_row<true>, METH_VARARGS,
      "Compute CPU activation rows with dense signed four-bit weights."},
     {"project_w8_row", project_row<false>, METH_VARARGS,
