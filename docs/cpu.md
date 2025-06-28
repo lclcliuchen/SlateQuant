@@ -64,13 +64,16 @@ loads the activation lanes selected by each quartet. It consumes the
 compressed weights directly. Native and Torch output tensors follow
 the same shape, precision, and rounding contract.
 
-On supported ARM builds, symmetric and affine preparation can also
-quantize and pack activations in one native call. The activation kernel
-writes codes, float32 scales and affine zero points into their final
-buffers. Prepared snapshots and direct inputs to dense weight banks store
-two A4 codes per byte. For a bank with 2:4 weights, direct inputs store one
-signed byte per quantized activation so the kernel can gather its retained
-lanes directly. Minimum-offset preparation uses the Torch implementation.
+On supported ARM builds, symmetric, affine and minimum-offset preparation
+quantize and pack activations in one native call. The kernels write codes,
+float32 scales, and the applicable zero points and minimums into their final
+buffers. Minimum-offset preparation excludes residual features and padding
+from the range and applies the configured float16 or bfloat16 rounding at
+each stage. Torch handles groups with ambiguous signed zero extrema.
+Prepared snapshots and direct inputs to dense weight banks store two A4
+codes per byte. For a bank with 2:4 weights, direct inputs store one signed
+byte per quantized activation so the kernel can gather its retained lanes
+directly.
 
 The Torch CPU path supports dense W4/W8 and 2:4 projections. Batched
 execution chooses signed integer matrix products when the available
