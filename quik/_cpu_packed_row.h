@@ -34,15 +34,20 @@ inline int signed_lane(const std::uint8_t *data, int lane) {
 }
 
 #if defined(__aarch64__) && defined(__ARM_FEATURE_DOTPROD)
-template <bool Packed>
+template <bool Packed, bool SplitBytes = true>
 inline int8x16x2_t load_pairs(const std::uint8_t *data, int pair) {
   if constexpr (Packed) {
     const auto bytes = vld1q_u8(data + pair);
     const auto low = vreinterpretq_s8_u8(vshlq_n_u8(bytes, 4));
     const auto high = vreinterpretq_s8_u8(bytes);
     return {{vshrq_n_s8(low, 4), vshrq_n_s8(high, 4)}};
+  } else {
+    const auto *lanes = reinterpret_cast<const std::int8_t *>(data) + 2 * pair;
+    if constexpr (SplitBytes) {
+      return vld2q_s8(lanes);
+    }
+    return {{vld1q_s8(lanes), vld1q_s8(lanes + 16)}};
   }
-  return vld2q_s8(reinterpret_cast<const std::int8_t *>(data) + 2 * pair);
 }
 #endif
 
@@ -53,10 +58,13 @@ inline void row_products(const std::uint8_t *weights,
   const auto pairs = width / 2;
   int pair = 0;
 #if defined(__aarch64__) && defined(__ARM_FEATURE_DOTPROD)
+  // Matching byte layouts already align corresponding dot-product lanes.
+  constexpr bool split_bytes = PackedWeight || PackedActivation;
   int32x4_t products = vdupq_n_s32(0);
   for (; pair + 16 <= pairs; pair += 16) {
-    const auto weight = load_pairs<PackedWeight>(weights, pair);
-    const auto activation = load_pairs<PackedActivation>(activations, pair);
+    const auto weight = load_pairs<PackedWeight, split_bytes>(weights, pair);
+    const auto activation =
+        load_pairs<PackedActivation, split_bytes>(activations, pair);
     products = vdotq_s32(products, weight.val[0], activation.val[0]);
     products = vdotq_s32(products, weight.val[1], activation.val[1]);
     if constexpr (WeightSum) {
