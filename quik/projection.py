@@ -263,7 +263,7 @@ def _packed_activation_groups(rows, geometry, included, *, cuda_quantize=False):
             included=included,
             activation_dtype=geometry.activation_dtype,
         )
-    native_groups = native_activation_groups(rows, geometry)
+    native_groups = native_activation_groups(rows, geometry, included)
     if native_groups is not None:
         return native_groups
     codes, scales, zeros, offsets = _grouped_activation_codes(rows, geometry, included)
@@ -400,7 +400,7 @@ def _cpu_group_products(projections, rows, included, prepared_groups):
         packed = geometry.activation_bits == 4 and all(
             layer.masks is None for layer in projections
         )
-        groups = native_activation_groups(rows, geometry, packed=packed)
+        groups = native_activation_groups(rows, geometry, included, packed=packed)
         if groups is not None:
             return native_rows(
                 projections, groups, geometry.activation_bits if packed else 8

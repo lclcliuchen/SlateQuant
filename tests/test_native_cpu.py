@@ -615,6 +615,7 @@ def test_native_dispatch_matches_portable_raw_and_prepared_projection(
     monkeypatch, weight_bits, activation_bits, mode, dtype, group_size
 ):
     monkeypatch.setattr(_cpu, "_NATIVE_QUANTIZE", None)
+    monkeypatch.setattr(_cpu, "_NATIVE_MIN_OFFSET", None)
     rng = torch.Generator().manual_seed(55398)
     options = {
         "activation_bits": activation_bits,
@@ -723,6 +724,7 @@ def test_native_sparse_and_dense_projections_share_activation_groups(
 ):
     monkeypatch.setattr(_cpu, "_NATIVE_ROW_LIMIT", 8)
     monkeypatch.setattr(_cpu, "_NATIVE_QUANTIZE", None)
+    monkeypatch.setattr(_cpu, "_NATIVE_MIN_OFFSET", None)
     rng = torch.Generator().manual_seed(54763)
     names = ("query", "key", "value")
     widths = (35, 13, 7)
@@ -853,19 +855,25 @@ def test_native_batch_limits_respect_compiled_features_and_raw_buffer_size(monke
         ("affine", 8, None, True),
         ("affine", 4, None, False),
         ("min-offset", 4, "bfloat16", True),
+        ("min-offset", 4, "float16", True),
+        ("min-offset", 8, "bfloat16", True),
+        ("min-offset", 8, "float16", True),
     ],
 )
 def test_native_quantizer_is_shared_by_prepare_and_raw_banks(
     monkeypatch, mode, bits, dtype, a4_byte_support, key_layout
 ):
     rng = torch.Generator().manual_seed(1861)
+    residual = (3, 70)
+    if mode == "min-offset":
+        residual = (*residual, *range(32, 64))
     options = {
-        "bits": 4,
+        "bits": bits if mode == "min-offset" else 4,
         "group_size": 32,
         "activation_bits": bits,
         "activation_mode": mode,
         "activation_dtype": dtype,
-        "residual_columns": (3, 70),
+        "residual_columns": residual,
     }
     layers = {
         name: PackedProjection.from_weight(
@@ -877,28 +885,42 @@ def test_native_quantizer_is_shared_by_prepare_and_raw_banks(
         for name, outputs, layout in (("query", 17, "dense"), ("key", 9, key_layout))
     }
     values = torch.randn(3, 142, dtype=torch.float64, generator=rng)[:, ::2]
-    values[:, 3] = 70000
-    values[:, 70] = -70000
+    values[:, list(residual)] = 70000
     monkeypatch.setattr(_cpu, "_NATIVE_ROW_LIMIT", 8)
     with monkeypatch.context() as portable:
         portable.setattr(_cpu, "_NATIVE_QUANTIZE", None)
+        portable.setattr(_cpu, "_NATIVE_MIN_OFFSET", None)
         reference = layers["query"].prepare_activations(values)
         expected = run_projections(layers, values)
 
     calls = []
+
+    def record(source, codes, logical_bits, storage_bits):
+        calls.append((source.shape, logical_bits, storage_bits))
+        assert source.dtype == np.float32 and source.flags.c_contiguous
+        assert codes.dtype == (np.uint8 if storage_bits == 4 else np.int8)
+        assert codes.shape == (3, 3, 16 if storage_bits == 4 else 32)
 
     def track(*args):
         logical_bits, affine = args[8:10]
         if not a4_byte_support:
             assert len(args) == 10
         storage_bits = args[10] if len(args) == 11 else logical_bits
-        calls.append((args[0].shape, logical_bits, affine, storage_bits))
-        assert args[0].dtype == np.float32 and args[0].flags.c_contiguous
-        assert args[1].dtype == (np.uint8 if storage_bits == 4 else np.int8)
-        assert args[1].shape == (3, 3, 16 if storage_bits == 4 else 32)
+        assert affine == (mode == "affine")
+        record(args[0], args[1], logical_bits, storage_bits)
         return native.quantize_activations(*args)
 
+    def track_minimum(*args):
+        logical_bits, bfloat = args[10:12]
+        storage_bits = args[12] if len(args) == 13 else logical_bits
+        assert bfloat == (dtype == "bfloat16")
+        assert args[1].dtype == np.bool_
+        np.testing.assert_array_equal(np.flatnonzero(~args[1]), sorted(residual))
+        record(args[0], args[2], logical_bits, storage_bits)
+        return native.quantize_min_offset(*args)
+
     monkeypatch.setattr(_cpu, "_NATIVE_QUANTIZE", track)
+    monkeypatch.setattr(_cpu, "_NATIVE_MIN_OFFSET", track_minimum)
     monkeypatch.setattr(_cpu, "_NATIVE_A4_BYTES", a4_byte_support)
     snapshot = layers["query"].prepare_activations(values)
     for observed, prior in zip(snapshot._groups, reference._groups, strict=True):
@@ -914,13 +936,40 @@ def test_native_quantizer_is_shared_by_prepare_and_raw_banks(
             assert torch.equal(
                 output.view(torch.int32), expected[name].view(torch.int32)
             )
-    expected_calls = []
-    if mode != "min-offset":
-        expected_calls.append(((3, 71), bits, mode == "affine", bits))
-        storage = bits if key_layout == "dense" else 8
-        if bits == storage or a4_byte_support:
-            expected_calls.append(((3, 71), bits, mode == "affine", storage))
+    expected_calls = [((3, 71), bits, bits)]
+    storage = bits if key_layout == "dense" else 8
+    if bits == storage or a4_byte_support:
+        expected_calls.append(((3, 71), bits, storage))
     assert calls == expected_calls
+
+
+def test_native_min_offset_uses_torch_for_ambiguous_signed_zero(monkeypatch):
+    layer = PackedProjection.from_weight(
+        torch.eye(17), bits=4, group_size=16, activation_mode="min-offset"
+    )
+    values = torch.ones((1, 17))
+    values[0, 1], values[0, 2] = 0.0, -0.0
+    with monkeypatch.context() as fallback:
+        fallback.setattr(_cpu, "_NATIVE_MIN_OFFSET", None)
+        reference = layer.prepare_activations(values)
+        expected = layer(values)
+
+    attempts = []
+
+    def track(*args):
+        accepted = native.quantize_min_offset(*args)
+        attempts.append(accepted)
+        return accepted
+
+    monkeypatch.setattr(_cpu, "_NATIVE_MIN_OFFSET", track)
+    actual = layer.prepare_activations(values)
+    for observed, prior in zip(actual._groups, reference._groups, strict=True):
+        if prior.dtype == torch.float32:
+            assert torch.equal(observed.view(torch.int32), prior.view(torch.int32))
+        else:
+            assert torch.equal(observed, prior)
+    assert torch.equal(layer(values).view(torch.int32), expected.view(torch.int32))
+    assert attempts == [False, False]
 
 
 def test_native_dispatch_falls_back_when_torch_has_no_numpy_adapter(monkeypatch):

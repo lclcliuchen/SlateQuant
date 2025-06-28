@@ -8,6 +8,7 @@ from functools import cache
 import torch
 
 _NATIVE_QUANTIZE = None
+_NATIVE_MIN_OFFSET = None
 _NATIVE_A4_BYTES = False
 try:
     from . import _native_cpu
@@ -31,6 +32,7 @@ else:
     )
     if getattr(_native_cpu, "ARM_DOTPROD", False):
         _NATIVE_QUANTIZE = getattr(_native_cpu, "quantize_activations", None)
+        _NATIVE_MIN_OFFSET = getattr(_native_cpu, "quantize_min_offset", None)
         _NATIVE_A4_BYTES = bool(getattr(_native_cpu, "A4_BYTE_ACTIVATIONS", False))
 
 _INT8_MM = getattr(torch, "_int_mm", None)
@@ -125,14 +127,17 @@ def _buffer(tensor):
     return None
 
 
-def native_activation_groups(rows, geometry, *, packed=True):
+def native_activation_groups(rows, geometry, included=None, *, packed=True):
     """Quantize CPU groups into packed snapshots or signed execution lanes."""
+    mode = geometry.activation_mode
+    min_offset = mode == "min-offset"
+    kernel = _NATIVE_MIN_OFFSET if min_offset else _NATIVE_QUANTIZE
     if (
-        _NATIVE_QUANTIZE is None
+        kernel is None
         or rows.device.type != "cpu"
         or rows.dtype != torch.float32
         or not rows.shape[0]
-        or geometry.activation_mode not in ("symmetric", "affine")
+        or (min_offset and included is None)
         or not _numpy_buffers_available()
     ):
         return None
@@ -143,7 +148,6 @@ def native_activation_groups(rows, geometry, *, packed=True):
     width = geometry.stored_width
     groups = geometry.groups
     row_count = rows.shape[0]
-    affine = geometry.activation_mode == "affine"
     code_width = (width * storage_bits + 7) // 8
     codes = rows.new_empty(
         (row_count, groups, code_width),
@@ -151,23 +155,37 @@ def native_activation_groups(rows, geometry, *, packed=True):
     )
     scales = rows.new_empty((row_count, groups), dtype=torch.float32)
     zero_points = (
-        rows.new_empty((row_count, groups), dtype=torch.int32) if affine else None
+        rows.new_empty((row_count, groups), dtype=torch.int32)
+        if mode != "symmetric"
+        else None
     )
+    minimums = torch.empty_like(scales) if min_offset else None
+    dimensions = (row_count, geometry.inputs, groups, width, bits)
     storage = () if storage_bits == bits else (storage_bits,)
-    _NATIVE_QUANTIZE(
-        _buffer(rows),
-        codes.numpy(),
-        scales.numpy(),
-        _buffer(zero_points),
-        row_count,
-        geometry.inputs,
-        groups,
-        width,
-        bits,
-        affine,
-        *storage,
-    )
-    return codes, scales, zero_points, None
+    if min_offset:
+        if not kernel(
+            _buffer(rows),
+            _buffer(included),
+            codes.numpy(),
+            scales.numpy(),
+            zero_points.numpy(),
+            minimums.numpy(),
+            *dimensions,
+            geometry.activation_dtype == "bfloat16",
+            *storage,
+        ):
+            return None
+    else:
+        kernel(
+            _buffer(rows),
+            codes.numpy(),
+            scales.numpy(),
+            _buffer(zero_points),
+            *dimensions,
+            mode == "affine",
+            *storage,
+        )
+    return codes, scales, zero_points, minimums
 
 
 def native_rows(projections, groups, activation_bits):
