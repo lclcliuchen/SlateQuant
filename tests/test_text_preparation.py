@@ -264,3 +264,18 @@ def test_repeatable_tokenization_checks_three_distinct_pins(tmp_path):
     assert target.read_bytes() == expected
     assert report.tokenizer_sha256 == pins["expected_tokenizer_sha256"]
     assert report.output.scored_tokens == 1
+
+
+def test_shared_output_allowance_is_checked_before_writing_any_record():
+    streams = [BytesIO(), BytesIO()]
+    left, right = [_TokenWriter(stream, max_output_bytes=10) for stream in streams]
+    remaining = 10
+    remaining -= left.write(CausalDocument([10, 1]), remaining_bytes=remaining)
+    assert remaining == 3
+    with pytest.raises(ValueError, match="total byte"):
+        right.write(CausalDocument([2]), remaining_bytes=remaining)
+    assert streams[1].getvalue() == b""
+    assert right.summary().documents == 0
+    remaining -= right.write(CausalDocument([]), remaining_bytes=remaining)
+    assert remaining == 0
+    assert sum(writer.summary().size_bytes for writer in (left, right)) == 10

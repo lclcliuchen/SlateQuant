@@ -48,7 +48,8 @@ class _TokenWriter:
         self._size = self._documents = self._empty = 0
         self._tokens = self._scored = self._longest = 0
 
-    def write(self, document):
+    def write(self, document, *, remaining_bytes=None):
+        """Write one record, charging its full serialized length to the caller."""
         ids = document.tokens
         mask = document.score_mask
         count = len(ids)
@@ -58,7 +59,9 @@ class _TokenWriter:
             raise ValueError(
                 f"Token record {self._documents + 1} exceeds its byte limit"
             )
-        if len(line) > self._limit - self._size:
+        if len(line) > self._limit - self._size or (
+            remaining_bytes is not None and len(line) > remaining_bytes
+        ):
             raise ValueError("Token output exceeds the total byte limit")
         if self._stream.write(line) != len(line):
             raise OSError("Incomplete token record write")
@@ -72,6 +75,7 @@ class _TokenWriter:
             max(0, count - 1) if mask is None else sum(islice(mask, 1, None))
         )
         self._longest = max(self._longest, count)
+        return len(line)
 
     def summary(self):
         return TokenFile(
