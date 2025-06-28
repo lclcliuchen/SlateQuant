@@ -150,6 +150,122 @@ def test_native_quantizer_rejects_lossy_activation_storage():
         np.testing.assert_array_equal(actual, original)
 
 
+def _narrow_float32(values, bfloat):
+    source = np.asarray(values, dtype=np.float32)
+    if not bfloat:
+        return source.astype(np.float16).astype(np.float32)
+    words = source.view(np.uint32)
+    rounded = words + np.uint32(0x7FFF) + (words >> np.uint32(16) & np.uint32(1))
+    return (rounded & np.uint32(0xFFFF0000)).view(np.float32)
+
+
+@pytest.mark.parametrize(("inputs", "width"), [(1, 1), (71, 33), (136, 64)])
+@pytest.mark.parametrize(("bits", "storage"), [(4, 4), (4, 8), (8, 8)])
+@pytest.mark.parametrize("bfloat", [False, True])
+def test_native_min_offset_matches_independent_narrow_rounding(
+    inputs, width, bits, storage, bfloat
+):
+    rng = np.random.default_rng(514982)
+    rows = 5
+    groups = (inputs + width - 1) // width
+    shift = 1 << (bits - 1)
+    limit = np.float32(2 * shift - 1)
+    included = np.ones(inputs, dtype=np.bool_)
+    included[6::13] = False
+    included[width : 2 * width] = False
+    values = rng.standard_normal((rows, inputs), dtype=np.float32) * 3
+    values[1].fill(np.float32(0.12))
+    values[2].fill(np.float32(2**-24))
+    values[3].fill(np.float32(-0.0))
+    if inputs >= 6:
+        values[0, :6] = [1 - shift, -1.5, -0.5, 0.5, 1.5, shift]
+    values[:, ~included] = 70000
+
+    signed = np.full((rows, groups, width), -shift, dtype=np.int8)
+    expected_scales = np.empty((rows, groups), dtype=np.float32)
+    expected_offsets = np.empty_like(expected_scales)
+    for row in range(rows):
+        for group in range(groups):
+            start = group * width
+            stop = min(start + width, inputs)
+            selected = np.flatnonzero(included[start:stop])
+            narrowed = _narrow_float32(values[row, start + selected], bfloat)
+            lower = narrowed.min() if narrowed.size else np.float32(0)
+            upper = narrowed.max() if narrowed.size else np.float32(0)
+            scale = _narrow_float32(
+                max((upper - lower) / limit, np.float32(1e-6)), bfloat
+            )
+            diff = _narrow_float32(narrowed - lower, bfloat)
+            quotient = _narrow_float32(diff / scale, bfloat)
+            signed[row, group, selected] = np.rint(quotient).clip(0, limit) - shift
+            expected_scales[row, group] = scale
+            expected_offsets[row, group] = lower
+
+    codes, scales, zeros = _quantization_outputs(values, width, storage, True)
+    minimums = np.full_like(scales, 23)
+    assert native.quantize_min_offset(
+        values,
+        included,
+        codes,
+        scales,
+        zeros,
+        minimums,
+        rows,
+        inputs,
+        groups,
+        width,
+        bits,
+        bfloat,
+        storage,
+    )
+    np.testing.assert_array_equal(
+        codes, _pack_nibbles(signed) if storage == 4 else signed
+    )
+    np.testing.assert_array_equal(scales.view(np.int32), expected_scales.view(np.int32))
+    np.testing.assert_array_equal(
+        minimums.view(np.int32), expected_offsets.view(np.int32)
+    )
+    np.testing.assert_array_equal(zeros, np.full_like(zeros, -shift))
+
+
+@pytest.mark.parametrize(
+    ("low", "high", "bfloat"),
+    [(1, 65520, False), (-32768, 32768, False), (-3.38953139e38, 3.38953139e38, True)],
+)
+def test_native_min_offset_rejects_overflow_without_partial_output(low, high, bfloat):
+    values = np.ones((2, 33), dtype=np.float32)
+    values[-1, -2:] = low, high
+    included = np.ones(33, dtype=np.bool_)
+    codes, scales, zeros = _quantization_outputs(values, 17, 4, True)
+    minimums = np.full_like(scales, 23)
+    outputs = codes, scales, zeros, minimums
+    original = tuple(array.copy() for array in outputs)
+    with pytest.raises(ValueError, match="finite in"):
+        native.quantize_min_offset(values, included, *outputs, 2, 33, 2, 17, 4, bfloat)
+    for observed, expected in zip(outputs, original, strict=True):
+        np.testing.assert_array_equal(observed, expected)
+
+
+def test_native_min_offset_preserves_signed_zero_fallback_and_checks_aliases():
+    values = np.ones((2, 17), dtype=np.float32)
+    values[-1, -3:-1] = 2**-26, -(2**-26)
+    included = np.ones(17, dtype=np.bool_)
+    codes, scales, zeros = _quantization_outputs(values, 8, 4, True)
+    minimums = np.full_like(scales, 23)
+    outputs = codes, scales, zeros, minimums
+    original = tuple(array.copy() for array in outputs)
+    geometry = 2, 17, 3, 8, 4, False
+    with pytest.raises(ValueError, match="overlap"):
+        native.quantize_min_offset(
+            values, included, codes, scales, zeros, scales, *geometry
+        )
+    with pytest.raises(ValueError, match="mask"):
+        native.quantize_min_offset(values, included.view(np.uint8), *outputs, *geometry)
+    assert not native.quantize_min_offset(values, included, *outputs, *geometry)
+    for observed, expected in zip(outputs, original, strict=True):
+        np.testing.assert_array_equal(observed, expected)
+
+
 def _arrays(inputs, width, activation_bits, mode, weight_bits=4):
     rng = np.random.default_rng(15734)
     outputs = 3
