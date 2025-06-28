@@ -1,6 +1,7 @@
 """Score saved stock QUIK checkpoints on local token documents."""
 
 import json
+import sys
 from contextlib import closing
 from pathlib import Path
 
@@ -68,6 +69,42 @@ def _token_document(data, maximum, vocabulary):
     return CausalDocument(tokens, mask)
 
 
+def _record_limits(max_line_bytes, max_document_tokens, vocabulary_size):
+    width = _positive_integer(max_line_bytes, "Token document JSONL line byte limit")
+    maximum = _positive_integer(max_document_tokens, "Token document token limit")
+    vocabulary = (
+        None
+        if vocabulary_size is None
+        else _positive_integer(vocabulary_size, "Model vocabulary size")
+    )
+    return min(width, sys.maxsize - 1), maximum, vocabulary
+
+
+def _token_records(stream, width, maximum, vocabulary):
+    """Apply the same bounded JSONL protocol to file and corpus readers."""
+    line_number = 0
+    while line := stream.readline(width + 1):
+        line_number += 1
+        if len(line) > width:
+            raise ValueError(
+                f"Token document JSONL line {line_number} exceeds its byte limit"
+            )
+        if not line.strip():
+            continue
+        try:
+            data = json.loads(
+                line.decode("utf-8"),
+                object_pairs_hook=_unique_object,
+                parse_constant=_bad_constant,
+            )
+            document = _token_document(data, maximum, vocabulary)
+        except (ValueError, RecursionError) as error:
+            raise ValueError(
+                f"Invalid token document JSONL line {line_number}: {error}"
+            ) from error
+        yield document
+
+
 def iter_stock_token_documents(
     path,
     *,
@@ -79,35 +116,9 @@ def iter_stock_token_documents(
 
     The vocabulary limit applies to every token in each consumed record.
     """
-    width = _positive_integer(max_line_bytes, "Token document JSONL line byte limit")
-    maximum = _positive_integer(max_document_tokens, "Token document token limit")
-    vocabulary = (
-        None
-        if vocabulary_size is None
-        else _positive_integer(vocabulary_size, "Model vocabulary size")
-    )
+    limits = _record_limits(max_line_bytes, max_document_tokens, vocabulary_size)
     with open(path, "rb") as stream:
-        line_number = 0
-        while line := stream.readline(width + 1):
-            line_number += 1
-            if len(line) > width:
-                raise ValueError(
-                    f"Token document JSONL line {line_number} exceeds its byte limit"
-                )
-            if not line.strip():
-                continue
-            try:
-                data = json.loads(
-                    line.decode("utf-8"),
-                    object_pairs_hook=_unique_object,
-                    parse_constant=_bad_constant,
-                )
-                document = _token_document(data, maximum, vocabulary)
-            except (ValueError, RecursionError) as error:
-                raise ValueError(
-                    f"Invalid token document JSONL line {line_number}: {error}"
-                ) from error
-            yield document
+        yield from _token_records(stream, *limits)
 
 
 def stock_causal_forward(model, window):

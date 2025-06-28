@@ -447,3 +447,20 @@ def test_invalid_logit_budget_fails_before_opening_any_files(invalid):
             context_size=16,
             max_logit_bytes=invalid,
         )
+
+
+def test_token_reader_handles_limits_beyond_native_file_sizes(tmp_path):
+    path = tmp_path / "large-limit.jsonl"
+    path.write_bytes(b"\n[1,2,3]\n")
+    records = iter_stock_token_documents(path, max_line_bytes=1 << 128)
+    assert list(records) == [CausalDocument([1, 2, 3])]
+
+
+def test_incremental_token_reader_uses_physical_lines_and_keeps_stream_open():
+    stream = io.BytesIO(b'\r\n[1,2]\n\n{"tokens":[9],"tokens":[]}\n')
+    records = stock_evaluation._token_records(stream, 64, 10, 8)
+    assert next(records).tokens == [1, 2]
+    assert stream.tell() == len(b"\r\n[1,2]\n")
+    with pytest.raises(ValueError, match="JSONL line 4"):
+        next(records)
+    assert not stream.closed
