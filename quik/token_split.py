@@ -7,7 +7,10 @@ from struct import pack
 import numpy as np
 
 from .causal import CausalDocument, _document_entries
+from .model_calibration import _positive_integer
 from .projection import _integer
+from .stock_evaluation import _DEFAULT_LINE_BYTES
+from .text_preparation import _DEFAULT_OUTPUT_BYTES, TokenFile, _TokenWriter
 
 _DOMAIN = b"quik.tokens.v1\0"
 
@@ -66,3 +69,46 @@ class TokenSplit:
         if ticket < self.fit:
             return "fit"
         return "ranking" if ticket < self.fit + self.ranking else "held_out"
+
+
+@dataclass(frozen=True)
+class TokenPartitions:
+    """Counts and byte digests for the independent JSONL outputs."""
+
+    fit: TokenFile
+    held_out: TokenFile
+    ranking: TokenFile | None = None
+
+    def _check_usable(self):
+        if not self.fit.tokens:
+            raise ValueError("Fit partition has no calibration tokens")
+        if self.ranking is not None and not self.ranking.scored_tokens:
+            raise ValueError("Ranking partition has no next-token targets")
+        if not self.held_out.scored_tokens:
+            raise ValueError("Held-out partition has no next-token targets")
+
+
+def _route_records(
+    records,
+    outputs,
+    split,
+    *,
+    max_record_bytes=_DEFAULT_LINE_BYTES,
+    max_output_bytes=_DEFAULT_OUTPUT_BYTES,
+):
+    """Partition a verified stream in one pass under a combined byte limit."""
+    if set(outputs) != set(split.roles):
+        raise ValueError("Expected one stream per enabled partition")
+    remaining = _positive_integer(max_output_bytes, "Token output byte limit")
+    writers = {
+        role: _TokenWriter(outputs[role], max_record_bytes, remaining)
+        for role in split.roles
+    }
+    for record in records:
+        role = split._route(record.tokens)
+        remaining -= writers[role].write(record, remaining_bytes=remaining)
+    summary = TokenPartitions(
+        **{role: writer.summary() for role, writer in writers.items()}
+    )
+    summary._check_usable()
+    return summary
