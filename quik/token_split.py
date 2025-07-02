@@ -1,15 +1,27 @@
 """Stable document assignment for calibration, ranking and held-out scoring."""
 
-from dataclasses import dataclass
+import json
+import os
+from contextlib import ExitStack
+from dataclasses import asdict, dataclass
 from hashlib import sha256
+from pathlib import Path
 from struct import pack
+from tempfile import TemporaryDirectory
 
 import numpy as np
 
+from ._corpus_io import _DEFAULT_CORPUS_BYTES, _open_corpus
+from ._shards import _publish_new_directory, _sync_directory, _valid_hash
 from .causal import CausalDocument, _document_entries
 from .model_calibration import _positive_integer
 from .projection import _integer
-from .stock_evaluation import _DEFAULT_LINE_BYTES
+from .stock_evaluation import (
+    _DEFAULT_DOCUMENT_TOKENS,
+    _DEFAULT_LINE_BYTES,
+    _record_limits,
+    _token_records,
+)
 from .text_preparation import _DEFAULT_OUTPUT_BYTES, TokenFile, _TokenWriter
 
 _DOMAIN = b"quik.tokens.v1\0"
@@ -112,3 +124,120 @@ def _route_records(
     )
     summary._check_usable()
     return summary
+
+
+_SCHEMA = "quik-token-split/1"
+_INDEX = "manifest.json"
+_FILENAMES = {
+    "fit": "fit.jsonl",
+    "ranking": "ranking.jsonl",
+    "held_out": "heldout.jsonl",
+}
+
+
+@dataclass(frozen=True)
+class TokenSplitReport:
+    """Identity of one decompressed source and each resulting token file."""
+
+    split: TokenSplit
+    input_bytes: int
+    input_lines: int
+    input_sha256: str
+    vocabulary_size: int | None
+    outputs: TokenPartitions
+
+    def manifest(self):
+        """Describe the complete split without recording paths or raw documents."""
+        return {
+            "schema": _SCHEMA,
+            "files": {role: _FILENAMES[role] for role in self.split.roles},
+            **asdict(self),
+        }
+
+    def _encoded(self):
+        return (json.dumps(self.manifest(), sort_keys=True, indent=2) + "\n").encode(
+            "ascii"
+        )
+
+    @property
+    def sha256(self):
+        return sha256(self._encoded()).hexdigest()
+
+
+def _check_pin(name, expected):
+    if expected is not None and not _valid_hash(expected):
+        raise ValueError(f"{name} SHA-256 must be 64 lowercase hex digits")
+
+
+def _sync_file(stream):
+    stream.flush()
+    os.fsync(stream.fileno())
+
+
+def split_token_documents(
+    source,
+    destination,
+    *,
+    split=TokenSplit(),
+    vocabulary_size=None,
+    expected_input_sha256=None,
+    expected_manifest_sha256=None,
+    max_input_bytes=_DEFAULT_CORPUS_BYTES,
+    max_line_bytes=_DEFAULT_LINE_BYTES,
+    max_document_tokens=_DEFAULT_DOCUMENT_TOKENS,
+    max_record_bytes=_DEFAULT_LINE_BYTES,
+    max_output_bytes=_DEFAULT_OUTPUT_BYTES,
+):
+    """Publish a content-routed token directory only when every role is usable.
+
+    The source may be plain or gzip JSONL. Its digest includes the complete
+    uncompressed input, including empty lines. The combined output budget counts
+    token files only. A source-order change leaves membership fixed but changes
+    the input digest and potentially the order of records within each file.
+    """
+    if not isinstance(split, TokenSplit):
+        raise TypeError("Expected a TokenSplit plan")
+    _check_pin("Input", expected_input_sha256)
+    _check_pin("Manifest", expected_manifest_sha256)
+    limits = _record_limits(max_line_bytes, max_document_tokens, vocabulary_size)
+    target = Path(destination)
+    if os.path.lexists(target):
+        raise FileExistsError(f"Token split destination already exists: {target}")
+    with TemporaryDirectory(dir=target.parent, prefix=".quik-split-") as folder:
+        stage = Path(folder)
+        with ExitStack() as files:
+            streams = {
+                role: files.enter_context((stage / _FILENAMES[role]).open("xb"))
+                for role in split.roles
+            }
+            with _open_corpus(source, max_input_bytes) as reader:
+                outputs = _route_records(
+                    _token_records(reader, *limits),
+                    streams,
+                    split,
+                    max_record_bytes=max_record_bytes,
+                    max_output_bytes=max_output_bytes,
+                )
+            if (
+                expected_input_sha256 is not None
+                and expected_input_sha256 != reader.sha256
+            ):
+                raise ValueError("Input SHA-256 does not match")
+            report = TokenSplitReport(
+                split, reader.size, reader.lines, reader.sha256, limits[2], outputs
+            )
+            if (
+                expected_manifest_sha256 is not None
+                and expected_manifest_sha256 != report.sha256
+            ):
+                raise ValueError("Manifest SHA-256 does not match")
+            for stream in streams.values():
+                _sync_file(stream)
+        data = report._encoded()
+        with (stage / _INDEX).open("xb") as stream:
+            if stream.write(data) != len(data):
+                raise OSError("Incomplete split manifest write")
+            _sync_file(stream)
+        _sync_directory(stage)
+        _publish_new_directory(stage, target)
+    return report
