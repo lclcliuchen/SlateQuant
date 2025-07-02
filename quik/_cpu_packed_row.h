@@ -51,22 +51,28 @@ inline int8x16x2_t load_pairs(const std::uint8_t *data, int pair) {
 }
 #endif
 
-template <bool PackedWeight, bool PackedActivation, bool WeightSum>
+template <bool PackedWeight, bool PackedActivation, bool WeightSum,
+          std::size_t Rows>
 inline void row_products(const std::uint8_t *weights,
-                         const std::uint8_t *activations, int width,
-                         std::int64_t &dot, std::int32_t &weight_sum) {
+                         const std::uint8_t *const (&activations)[Rows],
+                         int width, std::int64_t (&dots)[Rows],
+                         std::int32_t &weight_sum) {
   const auto pairs = width / 2;
   int pair = 0;
 #if defined(__aarch64__) && defined(__ARM_FEATURE_DOTPROD)
   // Matching byte layouts already align corresponding dot-product lanes.
   constexpr bool split_bytes = PackedWeight || PackedActivation;
-  int32x4_t products = vdupq_n_s32(0);
+  int32x4_t products[Rows]{};
   for (; pair + 16 <= pairs; pair += 16) {
     const auto weight = load_pairs<PackedWeight, split_bytes>(weights, pair);
-    const auto activation =
-        load_pairs<PackedActivation, split_bytes>(activations, pair);
-    products = vdotq_s32(products, weight.val[0], activation.val[0]);
-    products = vdotq_s32(products, weight.val[1], activation.val[1]);
+    for (std::size_t row = 0; row < Rows; ++row) {
+      const auto activation =
+          load_pairs<PackedActivation, split_bytes>(activations[row], pair);
+      products[row] =
+          vdotq_s32(products[row], weight.val[0], activation.val[0]);
+      products[row] =
+          vdotq_s32(products[row], weight.val[1], activation.val[1]);
+    }
     if constexpr (WeightSum) {
       weight_sum +=
           int(vaddlvq_s8(weight.val[0])) + int(vaddlvq_s8(weight.val[1]));
@@ -74,25 +80,31 @@ inline void row_products(const std::uint8_t *weights,
   }
   // Each lane holds at most 32,768 products. Their horizontal sum may exceed
   // INT32.
-  dot += vaddlvq_s32(products);
+  for (std::size_t row = 0; row < Rows; ++row) {
+    dots[row] += vaddlvq_s32(products[row]);
+  }
 #endif
   for (; pair < pairs; ++pair) {
     const auto low_weight = signed_lane<PackedWeight>(weights, 2 * pair);
     const auto high_weight = signed_lane<PackedWeight>(weights, 2 * pair + 1);
-    const auto low_activation =
-        signed_lane<PackedActivation>(activations, 2 * pair);
-    const auto high_activation =
-        signed_lane<PackedActivation>(activations, 2 * pair + 1);
-    dot += low_weight * low_activation + high_weight * high_activation;
+    for (std::size_t row = 0; row < Rows; ++row) {
+      const auto low_activation =
+          signed_lane<PackedActivation>(activations[row], 2 * pair);
+      const auto high_activation =
+          signed_lane<PackedActivation>(activations[row], 2 * pair + 1);
+      dots[row] += low_weight * low_activation + high_weight * high_activation;
+    }
     if constexpr (WeightSum) {
       weight_sum += low_weight + high_weight;
     }
   }
   if (width % 2) {
     const auto weight = signed_lane<PackedWeight>(weights, 2 * pairs);
-    const auto activation =
-        signed_lane<PackedActivation>(activations, 2 * pairs);
-    dot += weight * activation;
+    for (std::size_t row = 0; row < Rows; ++row) {
+      const auto activation =
+          signed_lane<PackedActivation>(activations[row], 2 * pairs);
+      dots[row] += weight * activation;
+    }
     if constexpr (WeightSum) {
       weight_sum += weight;
     }
@@ -115,25 +127,36 @@ inline double scale_group(const RowProjection &row, std::size_t index,
   return scaled;
 }
 
-template <bool PackedWeight, bool PackedActivation, bool WeightSum>
-inline void project_row(const RowProjection &row) {
+template <bool PackedWeight, bool PackedActivation, bool WeightSum,
+          std::size_t Rows = 1>
+inline void project_rows(const RowProjection &row) {
   const auto packed_width = std::size_t((row.width + 1) / 2);
   const auto width = std::size_t(row.width);
   const auto activation_stride = PackedActivation ? packed_width : width;
   const auto weight_stride = PackedWeight ? packed_width : width;
   for (std::size_t output = 0; output < row.outputs; ++output) {
-    double accumulated = 0.0;
+    double accumulated[Rows]{};
     for (std::size_t group = 0; group < row.groups; ++group) {
       const auto index = output * row.groups + group;
       const auto lanes = int(std::min(width, row.inputs - group * width));
-      std::int64_t dot = 0;
+      const std::uint8_t *activations[Rows];
+      for (std::size_t r = 0; r < Rows; ++r) {
+        activations[r] =
+            row.activations + (r * row.groups + group) * activation_stride;
+      }
+      std::int64_t dots[Rows]{};
       std::int32_t weight_sum = 0;
       row_products<PackedWeight, PackedActivation, WeightSum>(
-          row.weights + index * weight_stride,
-          row.activations + group * activation_stride, lanes, dot, weight_sum);
-      accumulated += scale_group<WeightSum>(row, index, group, dot, weight_sum);
+          row.weights + index * weight_stride, activations, lanes, dots,
+          weight_sum);
+      for (std::size_t r = 0; r < Rows; ++r) {
+        accumulated[r] += scale_group<WeightSum>(
+            row, index, r * row.groups + group, dots[r], weight_sum);
+      }
     }
-    row.result[output] = accumulated;
+    for (std::size_t r = 0; r < Rows; ++r) {
+      row.result[r * row.outputs + output] = accumulated[r];
+    }
   }
 }
 
@@ -141,14 +164,22 @@ template <bool PackedWeight>
 inline void project_dense_row(const RowProjection &row, int activation_bits) {
   if (activation_bits == 4) {
     if (row.zero_points != nullptr) {
-      project_row<PackedWeight, true, true>(row);
+      project_rows<PackedWeight, true, true>(row);
     } else {
-      project_row<PackedWeight, true, false>(row);
+      project_rows<PackedWeight, true, false>(row);
     }
   } else if (row.zero_points != nullptr) {
-    project_row<PackedWeight, false, true>(row);
+    project_rows<PackedWeight, false, true>(row);
   } else {
-    project_row<PackedWeight, false, false>(row);
+    project_rows<PackedWeight, false, false>(row);
+  }
+}
+
+inline void project_dense_byte_pair(const RowProjection &row) {
+  if (row.zero_points != nullptr) {
+    project_rows<false, false, true, 2>(row);
+  } else {
+    project_rows<false, false, false, 2>(row);
   }
 }
 
