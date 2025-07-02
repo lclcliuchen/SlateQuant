@@ -191,7 +191,7 @@ PyObject *project_row(PyObject *, PyObject *arguments) {
       return nullptr;
     }
   }
-  for (Py_ssize_t index = 0; index < rows; ++index) {
+  for (Py_ssize_t index = 0; index < rows;) {
     auto selected = row;
     const auto group_index = index * groups;
     selected.activations += group_index * activation_width;
@@ -207,8 +207,15 @@ PyObject *project_row(PyObject *, PyObject *arguments) {
       quik::cpu::project_sparse_row<PackedWeight>(selected, mask_data,
                                                   activation_bits);
     } else {
+      if (ArmDotProd && !PackedWeight && activation_bits == 8 && width >= 32 &&
+          rows - index >= 2) {
+        quik::cpu::project_dense_byte_pair(selected);
+        index += 2;
+        continue;
+      }
       quik::cpu::project_dense_row<PackedWeight>(selected, activation_bits);
     }
+    ++index;
   }
   Py_RETURN_NONE;
 }

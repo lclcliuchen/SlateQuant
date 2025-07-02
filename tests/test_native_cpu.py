@@ -433,6 +433,8 @@ def test_native_sparse_rejects_unaligned_quartets_across_groups():
     [
         (False, 4, 4, "affine"),
         (False, 8, 8, "symmetric"),
+        (False, 8, 8, "affine"),
+        (False, 8, 8, "min-offset"),
         (True, 4, 4, "min-offset"),
         (True, 8, 8, "affine"),
     ],
@@ -520,18 +522,37 @@ def test_native_row_widens_affine_shift_at_the_group_limit():
     assert result.item() == (-128 - shift) * -8 * width
 
 
+@pytest.mark.parametrize("rows", [1, 3])
 @pytest.mark.parametrize("shift", [None, -(2**31)])
-def test_native_w8_row_widens_a_saturated_group_dot(shift):
+def test_native_w8_row_widens_a_saturated_group_dot(rows, shift):
     width = 131072
-    activations = np.full((1, 1, width), -128, dtype=np.int8)
+    activations = np.full((rows, 1, width), -128, dtype=np.int8)
+    activations[1::2].fill(127)
     weights = np.full((1, 1, width), 0x80, dtype=np.uint8)
     scales = np.ones((1, 1), dtype=np.float32)
-    zeros = None if shift is None else np.array([[shift]], dtype=np.int32)
-    result = np.zeros((1, 1), dtype=np.float64)
+    activation_scales = np.ones((rows, 1), dtype=np.float32)
+    zeros = None if shift is None else np.full((rows, 1), shift, dtype=np.int32)
+    result = np.zeros((rows, 1), dtype=np.float64)
     native.project_w8_row(
-        activations, weights, scales, scales, zeros, None, result, width, 1, 1, width, 8
+        activations,
+        weights,
+        activation_scales,
+        scales,
+        zeros,
+        None,
+        result,
+        width,
+        1,
+        1,
+        width,
+        8,
+        rows,
     )
-    assert result.item() == float((-128 - (shift or 0)) * -128 * width)
+    expected = [
+        float((int(values[0, 0]) - (shift or 0)) * -128 * width)
+        for values in activations
+    ]
+    np.testing.assert_array_equal(result[:, 0], expected)
 
 
 @pytest.mark.parametrize("weight_bits", [4, 8])
