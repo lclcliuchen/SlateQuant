@@ -1,13 +1,24 @@
 """Validate the stored token split against both its bytes and partition rule."""
 
 import json
+import os
 from hashlib import sha256
 
+from ._corpus_io import _DocumentBytes, _revision
+from ._members import _local_directory, _open_regular_member
 from ._shards import _valid_hash
 from .archive import _unique_object
 from .model_calibration import _positive_integer
-from .text_preparation import TokenFile
+from .stock_evaluation import (
+    _DEFAULT_DOCUMENT_TOKENS,
+    _DEFAULT_LINE_BYTES,
+    _record_limits,
+    _token_records,
+)
+from .text_preparation import _DEFAULT_OUTPUT_BYTES, TokenFile, _TokenWriter
 from .token_split import (
+    _FILENAMES,
+    _INDEX,
     _SCHEMA,
     TokenPartitions,
     TokenSplit,
@@ -75,4 +86,73 @@ def _parse_manifest(encoded, expected=None):
     # pass a path taken directly from an unverified document to the filesystem.
     if encoded != report._encoded():
         raise ValueError("Noncanonical token split manifest")
+    return report
+
+
+class _Discard:
+    """Reuse canonical byte accounting while keeping no second copy on disk."""
+
+    @staticmethod
+    def write(record):
+        return len(record)
+
+
+def _verify_partition(directory, role, split, expected, limits):
+    with _open_regular_member(directory, _FILENAMES[role], "Token split") as stream:
+        revision = _revision(stream)
+        if revision[2] != expected.size_bytes:
+            raise ValueError(f"Token file size differs for {role}")
+        source = _DocumentBytes(stream, expected.size_bytes, False)
+        audit = _TokenWriter(_Discard(), limits[0], expected.size_bytes)
+        for record in _token_records(source, *limits):
+            if split._route(record.tokens) != role:
+                raise ValueError(
+                    f"Misplaced token document in {role} at line {source.lines}"
+                )
+            audit.write(record)
+        if revision != _revision(stream):
+            raise ValueError(f"Token file changed while reading {role}")
+        if source.sha256 != expected.sha256 or audit.summary() != expected:
+            raise ValueError(f"Token file bytes or counts differ for {role}")
+
+
+def verify_token_split(
+    directory,
+    *,
+    expected_manifest_sha256=None,
+    expected_input_sha256=None,
+    max_output_bytes=_DEFAULT_OUTPUT_BYTES,
+    max_record_bytes=_DEFAULT_LINE_BYTES,
+    max_document_tokens=_DEFAULT_DOCUMENT_TOKENS,
+):
+    """Recheck file digests, canonical counts and routing for every record.
+
+    The input pin compares the source digest stored at preparation time.
+    To authenticate the complete set, supply a previously retained manifest
+    digest. The original corpus is not required for this operation.
+    """
+    _check_pin("Input", expected_input_sha256)
+    _check_pin("Manifest", expected_manifest_sha256)
+    bound = _positive_integer(max_output_bytes, "Token output byte limit")
+    with _local_directory(directory, "Token split") as folder:
+        with _open_regular_member(folder, _INDEX, "Token split") as index:
+            buffer = index.read(_MANIFEST_LIMIT + 1)
+            report = _parse_manifest(buffer, expected_manifest_sha256)
+        if (
+            expected_input_sha256 is not None
+            and expected_input_sha256 != report.input_sha256
+        ):
+            raise ValueError("Input SHA-256 does not match the manifest")
+        roles = report.split.roles
+        if set(os.listdir(folder)) != {_INDEX, *(_FILENAMES[k] for k in roles)}:
+            raise ValueError("Token split inventory differs from its manifest")
+        if sum(getattr(report.outputs, role).size_bytes for role in roles) > bound:
+            raise ValueError("Token split exceeds combined output byte limit")
+        limits = _record_limits(
+            max_record_bytes, max_document_tokens, report.vocabulary_size
+        )
+        for role in roles:
+            _verify_partition(
+                folder, role, report.split, getattr(report.outputs, role), limits
+            )
     return report

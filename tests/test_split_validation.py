@@ -1,8 +1,10 @@
 import json
+import os
+from hashlib import sha256
 
 import pytest
 
-from quik.split_validation import _MANIFEST_LIMIT, _parse_manifest
+from quik.split_validation import _MANIFEST_LIMIT, _parse_manifest, verify_token_split
 from quik.token_split import TokenSplit, split_token_documents
 
 
@@ -91,3 +93,99 @@ def test_two_way_manifest_keeps_null_ranking(tmp_path):
     assert _parse_manifest(report._encoded()) == report
     with pytest.raises(ValueError, match="canonical"):
         _parse_manifest(report._encoded().rstrip())
+
+
+def _replace_index(root, manifest):
+    (root / "manifest.json").write_bytes(
+        (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode("ascii")
+    )
+
+
+def test_verify_recomputes_split_without_the_source(saved):
+    root, expected = saved
+    (root.parent / "source").unlink()
+    assert (
+        verify_token_split(
+            root,
+            expected_manifest_sha256=expected.sha256,
+            expected_input_sha256=expected.input_sha256,
+        )
+        == expected
+    )
+
+
+@pytest.mark.parametrize(
+    ("opts", "pattern"),
+    [
+        ({"expected_input_sha256": "c" * 64}, "Input SHA"),
+        ({"expected_manifest_sha256": "d" * 64}, "Manifest SHA"),
+        ({"max_output_bytes": 10}, "combined"),
+        ({"max_document_tokens": 1}, "1-token"),
+        ({"max_record_bytes": 3}, "byte limit"),
+    ],
+)
+def test_independent_validation_limits(saved, opts, pattern):
+    root, _ = saved
+    with pytest.raises(ValueError, match=pattern):
+        verify_token_split(root, **opts)
+
+
+def test_rehashed_wrong_role_is_rejected_even_without_a_pin(saved):
+    root, report = saved
+    data = report.manifest()
+    ranking = root / "ranking.jsonl"
+    wrong = ranking.read_bytes().replace(b"59", b"12")
+    assert wrong != ranking.read_bytes()
+    ranking.write_bytes(wrong)
+    data["outputs"]["ranking"]["sha256"] = sha256(wrong).hexdigest()
+    _replace_index(root, data)
+    with pytest.raises(ValueError, match="Misplaced.*ranking"):
+        verify_token_split(root)
+
+
+def test_same_role_tamper_is_detected_by_the_output_digest(saved):
+    root, _ = saved
+    (root / "fit.jsonl").write_bytes(b"[0,2]\n")
+    with pytest.raises(ValueError, match="bytes or counts"):
+        verify_token_split(root)
+
+
+@pytest.mark.parametrize(
+    "case", ["missing", "extra", "short", "extra_line", "bad_index", "unverified_file"]
+)
+def test_exact_inventory_and_canonical_byte_contract(saved, case):
+    root, report = saved
+    file = root / "fit.jsonl"
+    if case == "missing":
+        file.unlink()
+    elif case == "extra":
+        (root / "other").touch()
+    elif case == "short":
+        file.write_bytes(file.read_bytes()[:-1])
+    elif case == "extra_line":
+        data = report.manifest()
+        payload = b"\n" + file.read_bytes()
+        file.write_bytes(payload)
+        data["outputs"]["fit"].update(
+            size_bytes=len(payload), sha256=sha256(payload).hexdigest()
+        )
+        _replace_index(root, data)
+    elif case == "bad_index":
+        (root / "manifest.json").write_bytes(b" " * (_MANIFEST_LIMIT + 1))
+    else:
+        file.unlink()
+        file.mkdir()
+    with pytest.raises(ValueError):
+        verify_token_split(root)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires symlink support")
+@pytest.mark.parametrize("member", ["manifest.json", "heldout.jsonl"])
+def test_split_refuses_indirect_files_with_the_same_contents(saved, member):
+    root, _ = saved
+    path = root / member
+    real = root.parent / "outside"
+    path.rename(real)
+    path.symlink_to(real)
+    with pytest.raises((OSError, ValueError)):
+        verify_token_split(root)
