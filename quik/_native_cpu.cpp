@@ -404,7 +404,23 @@ PyObject *quantize_min_offset(PyObject *, PyObject *arguments) {
   return PyBool_FromLong(status == quik::cpu::MinOffsetStatus::Success);
 }
 
+PyObject *finite_float32(PyObject *, PyObject *arguments) {
+  PyObject *values;
+  Py_ssize_t count;
+  if (!PyArg_ParseTuple(arguments, "On:finite_float32", &values, &count)) {
+    return nullptr;
+  }
+  Buffer source;
+  if (!source.acquire<float>(values, "Tensor values", 'f', {count})) {
+    return nullptr;
+  }
+  return PyBool_FromLong(quik::cpu::finite_activations(
+      source.data<const float>(), std::size_t(count)));
+}
+
 PyMethodDef methods[] = {
+    {"finite_float32", finite_float32, METH_VARARGS,
+     "Check a contiguous CPU float32 buffer for finite values."},
     {"quantize_activations", quantize_activations, METH_VARARGS,
      "Pack finite CPU activation rows with symmetric or affine scaling."},
     {"quantize_min_offset", quantize_min_offset, METH_VARARGS,

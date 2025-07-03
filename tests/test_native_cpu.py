@@ -7,6 +7,36 @@ from quik import PackedProjection, _cpu, projection, run_projections
 native = pytest.importorskip("quik._native_cpu")
 
 
+@pytest.mark.parametrize("count", [1, 3, 4, 5, 33, 257])
+def test_native_finiteness_classifies_float32_bits_without_modification(count):
+    words = np.array(
+        [0, 0x80000000, 1, 0x80000001, 0x00800000, 0x80800000, 0x7F7FFFFF, 0xFF7FFFFF],
+        dtype=np.uint32,
+    )
+    values = np.resize(words, count).view(np.float32)
+    values.flags.writeable = False
+    assert native.finite_float32(values, count)
+    for word in (0x7F800000, 0xFF800000, 0x7F800001, 0xFFC00000):
+        invalid = values.copy().view(np.uint32)
+        invalid[-1] = word
+        original = invalid.copy()
+        assert not native.finite_float32(invalid.view(np.float32), count)
+        np.testing.assert_array_equal(invalid, original)
+
+
+def test_native_finiteness_rejects_incompatible_buffers():
+    values = np.arange(16, dtype=np.float32)
+    for invalid, count in (
+        (values.astype(np.float64), 16),
+        (values, 17),
+        (values.reshape(4, 4), 16),
+    ):
+        with pytest.raises(ValueError, match="shape or format"):
+            native.finite_float32(invalid, count)
+    with pytest.raises((BufferError, ValueError)):
+        native.finite_float32(values[::2], 8)
+
+
 def _pack_nibbles(values):
     if values.shape[-1] % 2:
         values = np.pad(values, [(0, 0)] * (values.ndim - 1) + [(0, 1)])
