@@ -68,6 +68,7 @@ from .smoothing import (
     save_smoothed_projection,
     smoothing_factors,
 )
+from .split_validation import verify_token_split
 from .stock_blocks import StockBlockPlan
 from .stock_budget import (
     StockBudgetResult,
@@ -94,6 +95,12 @@ from .stock_validation import StockLogitCheck, StockLogitReport
 from .text_codec import LocalTokenizer
 from .text_corpus import TextFormat, iter_text_documents
 from .text_preparation import TextPreparation, TokenFile, prepare_text_documents
+from .token_split import (
+    TokenPartitions,
+    TokenSplit,
+    TokenSplitReport,
+    split_token_documents,
+)
 
 __version__ = "2.0.0"
 __all__ = [
@@ -138,6 +145,9 @@ __all__ = [
     "TextFormat",
     "TextPreparation",
     "TokenFile",
+    "TokenPartitions",
+    "TokenSplit",
+    "TokenSplitReport",
     "benchmark_cached_continuation",
     "benchmark_projection",
     "bind_input_profiles",
@@ -186,5 +196,7 @@ __all__ = [
     "shard_model_checkpoint",
     "smooth_stock_model",
     "smoothing_factors",
+    "split_token_documents",
     "stock_smoothing_groups",
+    "verify_token_split",
 ]
