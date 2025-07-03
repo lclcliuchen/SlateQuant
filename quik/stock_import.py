@@ -14,7 +14,8 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from ._shards import _MAX_SHARDS, _open_part
+from ._members import _open_regular_member
+from ._shards import _MAX_SHARDS
 from .archive import _unique_object
 from .checkpoint import _DEFAULT_TENSOR_LIMIT
 from .model_calibration import _positive_integer
@@ -103,7 +104,7 @@ class _LocalFile:
     @contextmanager
     def open(self, mode):
         try:
-            stream = _open_part(self.directory, self.name)
+            stream = _open_regular_member(self.directory, self.name, "Stock model")
         except OSError as error:
             raise ValueError(
                 f"Cannot open local stock model file {self.name!r}"

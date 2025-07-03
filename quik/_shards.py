@@ -12,6 +12,7 @@ from pathlib import Path
 from stat import S_ISREG
 from tempfile import TemporaryDirectory
 
+from ._members import _local_directory, _open_regular_member
 from .archive import _unique_object
 
 _SCHEMA = "quik-sharded-model/1"
@@ -78,29 +79,6 @@ def _validate_index(index):
             raise ValueError(f"Invalid checkpoint shard record at position {pos + 1}")
 
 
-def _open_part(directory, name):
-    if not isinstance(directory, int):
-        path = directory / name
-        expected = path.lstat()
-        if not S_ISREG(expected.st_mode):
-            raise ValueError(f"Checkpoint entry {name!r} must be a regular file")
-        stream = path.open("rb")
-        actual = os.fstat(stream.fileno())
-        if (expected.st_dev, expected.st_ino) != (actual.st_dev, actual.st_ino):
-            stream.close()
-            raise ValueError(f"Checkpoint entry {name!r} changed during opening")
-        return stream
-    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-    descriptor = os.open(name, flags, dir_fd=directory)
-    try:
-        if not S_ISREG(os.fstat(descriptor).st_mode):
-            raise ValueError(f"Checkpoint entry {name!r} must be a regular file")
-        return os.fdopen(descriptor, "rb")
-    except BaseException:
-        os.close(descriptor)
-        raise
-
-
 class _ShardReader:
     def __init__(self, directory, index):
         self.directory = directory
@@ -121,7 +99,7 @@ class _ShardReader:
 
     def _start(self):
         entry = next(self.entries)
-        current = _open_part(self.directory, entry["name"])
+        current = _open_regular_member(self.directory, entry["name"], "Checkpoint")
         if os.fstat(current.fileno()).st_size != entry["bytes"]:
             current.close()
             raise ValueError(f"Invalid size for checkpoint shard {entry['name']!r}")
@@ -175,14 +153,8 @@ class _ShardReader:
 @contextmanager
 def _open_shards(path, max_shard_bytes=None):
     maximum = None if max_shard_bytes is None else _shard_limit(max_shard_bytes)
-    if os.name == "posix":
-        directory = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    else:
-        directory = Path(path)
-        if directory.is_symlink() or not directory.is_dir():
-            raise ValueError("Sharded checkpoint path must be a real directory")
-    try:
-        with _open_part(directory, _INDEX) as stream:
+    with _local_directory(path, "Sharded checkpoint") as directory:
+        with _open_regular_member(directory, _INDEX, "Checkpoint") as stream:
             encoded = stream.read(_INDEX_LIMIT + 1)
         if len(encoded) > _INDEX_LIMIT:
             raise ValueError("Sharded checkpoint inventory exceeds the supported size")
@@ -214,9 +186,6 @@ def _open_shards(path, max_shard_bytes=None):
             yield reader, len(encoded)
         finally:
             reader.close()
-    finally:
-        if isinstance(directory, int):
-            os.close(directory)
 
 
 class _ShardWriter:
