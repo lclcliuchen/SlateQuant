@@ -5,10 +5,12 @@ import re
 import sys
 from functools import cache
 
+import numpy as np
 import torch
 
 _NATIVE_QUANTIZE = None
 _NATIVE_MIN_OFFSET = None
+_NATIVE_FINITE_FLOAT32 = None
 _NATIVE_A4_BYTES = False
 try:
     from . import _native_cpu
@@ -33,6 +35,7 @@ else:
     if getattr(_native_cpu, "ARM_DOTPROD", False):
         _NATIVE_QUANTIZE = getattr(_native_cpu, "quantize_activations", None)
         _NATIVE_MIN_OFFSET = getattr(_native_cpu, "quantize_min_offset", None)
+        _NATIVE_FINITE_FLOAT32 = getattr(_native_cpu, "finite_float32", None)
         _NATIVE_A4_BYTES = bool(getattr(_native_cpu, "A4_BYTE_ACTIVATIONS", False))
 
 _INT8_MM = getattr(torch, "_int_mm", None)
@@ -125,6 +128,28 @@ def _buffer(tensor):
     if tensor is not None:
         return tensor.detach().resolve_neg().contiguous().numpy()
     return None
+
+
+def native_float32_isfinite(tensor):
+    """Check contiguous CPU float32 values without allocating a mask."""
+    if _NATIVE_FINITE_FLOAT32 is None or type(tensor) is not torch.Tensor:
+        return None
+    count = tensor.numel()
+    if (
+        count < 128
+        or tensor.device.type != "cpu"
+        or tensor.dtype != torch.float32
+        or not tensor.is_contiguous()
+        or tensor.is_neg()
+        or tensor.requires_grad
+    ):
+        return None
+    try:
+        # DLPack preserves the resizable flag on the original storage.
+        values = np.from_dlpack(tensor.view(-1))
+    except (BufferError, RuntimeError, TypeError):
+        return None
+    return _NATIVE_FINITE_FLOAT32(values, count)
 
 
 def native_activation_groups(rows, geometry, included=None, *, packed=True):

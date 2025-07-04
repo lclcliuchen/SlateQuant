@@ -12,6 +12,7 @@ from ._activations import MIN_OFFSET_DTYPES, min_offset_codes
 from ._cpu import (
     integer_mm,
     native_activation_groups,
+    native_float32_isfinite,
     native_rows,
     use_int8_mm,
     use_native_rows,
@@ -170,7 +171,10 @@ def _finite_float(tensor, name, *, device=_CPU):
     if not tensor.is_floating_point():
         raise ValueError(f"{name} must be a real floating-point tensor")
     tensor = tensor.detach().to(torch.float32)
-    if not torch.isfinite(tensor).all():
+    finite = native_float32_isfinite(tensor)
+    if finite is None:
+        finite = torch.isfinite(tensor).all()
+    if not finite:
         raise ValueError(f"{name} must be finite in float32")
     return tensor
 

@@ -37,6 +37,56 @@ def test_native_finiteness_rejects_incompatible_buffers():
         native.finite_float32(values[::2], 8)
 
 
+def test_native_float_validation_preserves_storage_and_cast_checks(monkeypatch):
+    values = torch.arange(256.0, requires_grad=True).reshape(4, 64)
+    storage = values.untyped_storage()
+    calls = []
+
+    def track(array, count):
+        calls.append((array.ctypes.data, count))
+        return native.finite_float32(array, count)
+
+    monkeypatch.setattr(_cpu, "_NATIVE_FINITE_FLOAT32", track)
+    validated = projection._finite_float(values, "Activations")
+    assert calls == [(values.data_ptr(), 256)]
+    assert validated.data_ptr() == values.data_ptr() and not validated.requires_grad
+    assert storage.resizable()
+
+    invalid = torch.ones((4, 64), dtype=torch.float64)
+    invalid[-1, -1] = torch.finfo(torch.float64).max
+    with pytest.raises(ValueError, match="Activations must be finite in float32"):
+        projection._finite_float(invalid, "Activations")
+    assert len(calls) == 2
+
+
+def test_native_float_validation_uses_torch_for_other_layouts(monkeypatch):
+    class TensorSubclass(torch.Tensor):
+        pass
+
+    def unexpected(*args):
+        pytest.fail("Validation should preserve the Torch tensor contract")
+
+    monkeypatch.setattr(_cpu, "_NATIVE_FINITE_FLOAT32", unexpected)
+    source = torch.arange(256.0).reshape(4, 64)
+    for values in (
+        source[:0],
+        source[:1],
+        source.T,
+        torch._neg_view(source),
+        source.as_subclass(TensorSubclass),
+    ):
+        actual = projection._finite_float(values, "Activations")
+        assert type(actual) is type(values)
+        assert actual.stride() == values.stride()
+        assert torch.equal(actual, values)
+
+    def unavailable(tensor):
+        raise BufferError("DLPack export is unavailable")
+
+    monkeypatch.setattr(_cpu.np, "from_dlpack", unavailable)
+    assert torch.equal(projection._finite_float(source, "Activations"), source)
+
+
 def _pack_nibbles(values):
     if values.shape[-1] % 2:
         values = np.pad(values, [(0, 0)] * (values.ndim - 1) + [(0, 1)])
