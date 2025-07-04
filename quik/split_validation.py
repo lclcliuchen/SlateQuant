@@ -2,6 +2,7 @@
 
 import json
 import os
+from contextlib import ExitStack, contextmanager
 from hashlib import sha256
 
 from ._corpus_io import _DocumentBytes, _revision
@@ -97,39 +98,66 @@ class _Discard:
         return len(record)
 
 
-def _verify_partition(directory, role, split, expected, limits):
-    with _open_regular_member(directory, _FILENAMES[role], "Token split") as stream:
-        revision = _revision(stream)
-        if revision[2] != expected.size_bytes:
-            raise ValueError(f"Token file size differs for {role}")
-        source = _DocumentBytes(stream, expected.size_bytes, False)
-        audit = _TokenWriter(_Discard(), limits[0], expected.size_bytes)
-        for record in _token_records(source, *limits):
-            if split._route(record.tokens) != role:
-                raise ValueError(
-                    f"Misplaced token document in {role} at line {source.lines}"
-                )
-            audit.write(record)
-        if revision != _revision(stream):
-            raise ValueError(f"Token file changed while reading {role}")
-        if source.sha256 != expected.sha256 or audit.summary() != expected:
-            raise ValueError(f"Token file bytes or counts differ for {role}")
+def _verify_partition(stream, role, split, expected, limits):
+    revision = _revision(stream)
+    if revision[2] != expected.size_bytes:
+        raise ValueError(f"Token file size differs for {role}")
+    source = _DocumentBytes(stream, expected.size_bytes, False)
+    audit = _TokenWriter(_Discard(), limits[0], expected.size_bytes)
+    for record in _token_records(source, *limits):
+        if split._route(record.tokens) != role:
+            raise ValueError(
+                f"Misplaced token document in {role} at line {source.lines}"
+            )
+        audit.write(record)
+    if revision != _revision(stream):
+        raise ValueError(f"Token file changed while reading {role}")
+    if source.sha256 != expected.sha256 or audit.summary() != expected:
+        raise ValueError(f"Token file bytes or counts differ for {role}")
+
+    stream.seek(0)
+    return revision
 
 
-def verify_token_split(
+class VerifiedTokenSplit:
+    """Pinned readers for one verified split, valid for the lifetime of its context."""
+
+    def __init__(self, report, streams, limits):
+        self.report = report
+        self._streams = streams
+        self._limits = limits
+        self._opened = set()
+
+    def documents(self, role):
+        """Read a role once. Each role retains an independent stream position."""
+        if role not in self._streams:
+            raise ValueError(f"Unknown or disabled token split role: {role!r}")
+        stream = self._streams[role]
+        if stream.closed:
+            raise ValueError("Token split is closed")
+        if role in self._opened:
+            raise ValueError(f"Token split role {role!r} has already been opened")
+        self._opened.add(role)
+        return _token_records(stream, *self._limits)
+
+
+@contextmanager
+def open_token_split(
     directory,
     *,
     expected_manifest_sha256=None,
     expected_input_sha256=None,
+    vocabulary_size=None,
     max_output_bytes=_DEFAULT_OUTPUT_BYTES,
     max_record_bytes=_DEFAULT_LINE_BYTES,
     max_document_tokens=_DEFAULT_DOCUMENT_TOKENS,
 ):
-    """Recheck file digests, canonical counts and routing for every record.
+    """Check every partition before exposing independent read-once streams.
 
-    The input pin compares the source digest stored at preparation time.
-    To authenticate the complete set, supply a previously retained manifest
-    digest. The original corpus is not required for this operation.
+    When vocabulary_size is provided, require a matching declared size and
+    check every token, including masked and unconsumed records. An undeclared
+    vocabulary can be checked against the supplied size directly. Changes to
+    open files invalidate the result when the context exits normally.
     """
     _check_pin("Input", expected_input_sha256)
     _check_pin("Manifest", expected_manifest_sha256)
@@ -148,11 +176,60 @@ def verify_token_split(
             raise ValueError("Token split inventory differs from its manifest")
         if sum(getattr(report.outputs, role).size_bytes for role in roles) > bound:
             raise ValueError("Token split exceeds combined output byte limit")
-        limits = _record_limits(
-            max_record_bytes, max_document_tokens, report.vocabulary_size
-        )
-        for role in roles:
-            _verify_partition(
-                folder, role, report.split, getattr(report.outputs, role), limits
+        if vocabulary_size is not None:
+            vocabulary_size = _positive_integer(
+                vocabulary_size, "Model vocabulary size"
             )
-    return report
+            if report.vocabulary_size not in (None, vocabulary_size):
+                raise ValueError("Split and model vocabulary sizes differ")
+        limits = _record_limits(
+            max_record_bytes,
+            max_document_tokens,
+            vocabulary_size or report.vocabulary_size,
+        )
+        with ExitStack() as files:
+            streams = {}
+            revisions = {}
+            for role in roles:
+                streams[role] = files.enter_context(
+                    _open_regular_member(folder, _FILENAMES[role], "Token split")
+                )
+                revisions[role] = _verify_partition(
+                    streams[role],
+                    role,
+                    report.split,
+                    getattr(report.outputs, role),
+                    limits,
+                )
+            yield VerifiedTokenSplit(report, streams, limits)
+            for role, stream in streams.items():
+                if _revision(stream) != revisions[role]:
+                    raise ValueError(f"Token file changed while consuming {role}")
+
+
+def verify_token_split(
+    directory,
+    *,
+    expected_manifest_sha256=None,
+    expected_input_sha256=None,
+    vocabulary_size=None,
+    max_output_bytes=_DEFAULT_OUTPUT_BYTES,
+    max_record_bytes=_DEFAULT_LINE_BYTES,
+    max_document_tokens=_DEFAULT_DOCUMENT_TOKENS,
+):
+    """Recheck file digests, canonical counts and routing for every record.
+
+    The input pin compares the source digest stored at preparation time.
+    To authenticate the complete set, supply a previously retained manifest
+    digest. The original corpus is not required for this operation.
+    """
+    with open_token_split(
+        directory,
+        expected_manifest_sha256=expected_manifest_sha256,
+        expected_input_sha256=expected_input_sha256,
+        vocabulary_size=vocabulary_size,
+        max_output_bytes=max_output_bytes,
+        max_record_bytes=max_record_bytes,
+        max_document_tokens=max_document_tokens,
+    ) as verified:
+        return verified.report

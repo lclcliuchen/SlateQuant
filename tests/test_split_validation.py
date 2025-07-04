@@ -4,7 +4,12 @@ from hashlib import sha256
 
 import pytest
 
-from quik.split_validation import _MANIFEST_LIMIT, _parse_manifest, verify_token_split
+from quik.split_validation import (
+    _MANIFEST_LIMIT,
+    _parse_manifest,
+    open_token_split,
+    verify_token_split,
+)
 from quik.token_split import TokenSplit, split_token_documents
 
 
@@ -189,3 +194,51 @@ def test_split_refuses_indirect_files_with_the_same_contents(saved, member):
     path.symlink_to(real)
     with pytest.raises((OSError, ValueError)):
         verify_token_split(root)
+
+
+def test_read_once_streams_do_not_share_positions(saved):
+    root, report = saved
+    with open_token_split(root, vocabulary_size=64) as verified:
+        assert verified.report == report
+        rank = verified.documents("ranking")
+        assert next(verified.documents("fit")).tokens == [1, 2]
+        assert next(rank).tokens == [59, 2]
+        assert next(rank).tokens == []
+        with pytest.raises(ValueError, match="already"):
+            verified.documents("ranking")
+        with pytest.raises(ValueError, match="disabled"):
+            verified.documents("train")
+    with pytest.raises(ValueError, match="closed"):
+        verified.documents("held_out")
+
+
+@pytest.mark.skipif(os.name != "posix", reason="open directory rename requires POSIX")
+def test_replacing_the_directory_cannot_redirect_open_streams(saved):
+    root, _ = saved
+    with open_token_split(root) as verified:
+        root.rename(root.parent / "original")
+        root.mkdir()
+        (root / "fit.jsonl").write_bytes(b"[0,2]\n")
+        assert next(verified.documents("fit")).tokens == [1, 2]
+
+
+def test_changed_unconsumed_file_invalidates_a_successful_read(saved):
+    root, _ = saved
+    with pytest.raises(ValueError, match="changed.*held_out"):
+        with open_token_split(root) as verified:
+            assert next(verified.documents("fit")).tokens == [1, 2]
+            (root / "heldout.jsonl").write_bytes(b"[1]\n")
+
+
+def test_active_model_vocabulary_is_checked_before_returning_any_records(
+    saved, tmp_path
+):
+    root, report = saved
+    with pytest.raises(ValueError, match="vocabulary sizes differ"):
+        verify_token_split(root, vocabulary_size=65)
+    untyped = tmp_path / "no-vocab"
+    split_token_documents(tmp_path / "source", untyped, split=report.split)
+    with pytest.raises(ValueError, match="vocabulary of 59"):
+        with open_token_split(untyped, vocabulary_size=59):
+            pytest.fail("No model should see an unchecked record")
+    assert verify_token_split(untyped, vocabulary_size=60).vocabulary_size is None
