@@ -6,6 +6,7 @@ from pathlib import Path
 
 from ._corpus_io import _DEFAULT_CORPUS_BYTES
 from .model_calibration import _positive_integer
+from .split_validation import verify_token_split
 from .stock_evaluation import _DEFAULT_DOCUMENT_TOKENS, _DEFAULT_LINE_BYTES
 from .text_codec import _DEFAULT_TOKENIZER_BYTES, LocalTokenizer
 from .text_corpus import TextFormat
@@ -162,6 +163,18 @@ def add_text_command(commands):
     _split_limits(split)
     _input_limits(split)
     split.set_defaults(handler=_split)
+
+    verify = commands.add_parser(
+        "verify-token-split",
+        help="Read every token file and check its digest, counts and partition.",
+    )
+    verify.add_argument("directory", type=Path, help="Published token split directory.")
+    _split_limits(verify)
+    verify.set_defaults(handler=_verify_split)
+
+
+def _verify_split(args):
+    _print_split(verify_token_split(args.directory, **_split_options(args)))
 
 
 def _split_limits(parser):

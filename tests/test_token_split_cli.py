@@ -88,3 +88,61 @@ def test_cli_invalid_inputs_leave_no_directory(tmp_path, command, capsys, args, 
     output = capsys.readouterr()
     assert not output.out and reason in output.err
     assert not (tmp_path / "result").exists()
+
+
+def test_verify_command_reproduces_report_and_checks_pinned_input(
+    tmp_path, command, capsys
+):
+    assert main([*command, "--vocabulary-size", "60"]) == 0
+    summary = capsys.readouterr().out
+    data = json.loads(summary)
+    (tmp_path / "data").unlink()
+    assert (
+        main(
+            [
+                "verify-token-split",
+                command[2],
+                "--expect-input-sha256",
+                data["input_sha256"],
+                "--expect-manifest-sha256",
+                data["manifest_sha256"],
+            ]
+        )
+        == 0
+    )
+    assert capsys.readouterr().out == summary
+
+
+@pytest.mark.parametrize(
+    ("flags", "message"),
+    [
+        (["--expect-input-sha256", "b" * 64], "Input SHA"),
+        (["--expect-manifest-sha256", "a" * 64], "Manifest SHA"),
+        (["--max-record-bytes", "4"], "line 1"),
+        (["--max-output-bytes", "10"], "combined"),
+        (["--max-document-tokens", "1"], "token limit"),
+    ],
+)
+def test_verify_command_honors_cli_bounds_and_digest_checks(
+    command, capsys, flags, message
+):
+    assert main([*command, "--vocabulary-size", "60"]) == 0
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as stopped:
+        main(["verify-token-split", command[2], *flags])
+    assert stopped.value.code == 2
+    messages = capsys.readouterr()
+    assert not messages.out and message in messages.err
+
+
+def test_verify_command_rejects_misplaced_record_without_exposing_data(
+    tmp_path, command, capsys
+):
+    assert main([*command, "--vocabulary-size", "60"]) == 0
+    capsys.readouterr()
+    (tmp_path / "result" / "ranking.jsonl").write_bytes(b"[12,2]\n")
+    with pytest.raises(SystemExit):
+        main(["verify-token-split", command[2]])
+    messages = capsys.readouterr()
+    assert not messages.out and "[12" not in messages.err
+    assert "ranking at line 1" in messages.err
