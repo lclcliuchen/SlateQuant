@@ -10,6 +10,7 @@ import torch
 from quik import (
     LayerCalibrationOptions,
     StockPrecisionPlan,
+    TokenSplit,
     estimate_stock_budget,
     inspect_sharded_model_checkpoint,
     load_model_checkpoint,
@@ -19,6 +20,7 @@ from quik import (
     rank_profile_columns,
     save_input_profiles,
     save_model_checkpoint,
+    split_token_documents,
 )
 from quik.cli import main
 from quik.stock_budget_cli import _MENU_BYTES, _read_menu
@@ -705,3 +707,65 @@ def test_imported_planner_shares_only_weights_and_matches_fully_isolated_passes(
         model.get_input_embeddings().weight.zero_()
     assert isolated.plan.model.get_input_embeddings().weight.count_nonzero() > 0
     assert load_stock_model(decoder).get_input_embeddings().weight.count_nonzero() > 0
+
+
+@pytest.fixture
+def split_search(search_inputs, tmp_path):
+    raw = tmp_path / "all.jsonl"
+    raw.write_bytes(b"[1,2]\n[12,2]\n[59,2]\n[0,2]\n[1,2]\n")
+    folder = tmp_path / "split"
+    report = split_token_documents(
+        raw, folder, split=TokenSplit(seed=7), vocabulary_size=61
+    )
+    args = {
+        key: value
+        for key, value in search_inputs.items()
+        if not key.endswith("_documents")
+    }
+    return folder, report, args
+
+
+def test_verified_search_matches_explicit_partition_files(decoder, split_search):
+    folder, split, args = split_search
+    reference = plan_stock_budget(
+        decoder,
+        folder / "fit.jsonl",
+        folder / "ranking.jsonl",
+        held_out_documents=folder / "heldout.jsonl",
+        **args,
+    )
+    pinned = plan_stock_budget(
+        decoder, token_split=folder, expected_split_sha256=split.sha256, **args
+    )
+    result = pinned.report()
+    assert result.pop("token_split_sha256") == split.sha256
+    assert result == reference.report()
+    assert result["streams"]["held_out"]["targets"] == 1
+    assert result["streams"]["fit"]["documents"] == 3
+
+
+def test_search_verifies_even_the_unobserved_tail(decoder, split_search):
+    folder, _, args = split_search
+    path = folder / "fit.jsonl"
+    path.write_bytes(path.read_bytes()[:-6] + b"[3,2]\n")
+    args["max_windows"] = 1
+    with pytest.raises(ValueError, match="bytes or counts"):
+        plan_stock_budget(decoder, token_split=folder, **args)
+
+
+def test_search_requires_three_way_inputs_and_matching_identity(decoder, split_search):
+    folder, _, args = split_search
+    binary = folder.parent / "no-ranking"
+    split_token_documents(
+        folder.parent / "all.jsonl", binary, split=TokenSplit(fit=9, ranking=0, seed=7)
+    )
+    for options, message in [
+        ({"token_split": binary}, "ranking partition"),
+        ({"token_split": folder, "expected_split_sha256": "0" * 64}, "Manifest SHA"),
+        ({"token_split": folder, "max_split_bytes": 10}, "combined"),
+        ({"token_split": folder, "ranking_documents": "other"}, "cannot be combined"),
+        ({"expected_split_sha256": "1" * 64}, "requires a token split"),
+        ({"ranking_documents": "other"}, "fit and ranking"),
+    ]:
+        with pytest.raises(ValueError, match=message):
+            plan_stock_budget(decoder, **args, **options)

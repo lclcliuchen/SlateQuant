@@ -21,6 +21,7 @@ from .checkpoint import _DEFAULT_TENSOR_LIMIT
 from .generation import _configuration
 from .model_calibration import LayerCalibrationOptions, _positive_integer
 from .profile_selection import _profile_choices
+from .split_validation import open_token_split
 from .stock_blocks import StockBlockPlan
 from .stock_calibration import _DEFAULT_SAMPLE_BYTES, _backbone, _inputs, _stock_prefix
 from .stock_evaluation import (
@@ -30,6 +31,7 @@ from .stock_evaluation import (
     stock_causal_forward,
 )
 from .stock_import import load_stock_model
+from .text_preparation import _DEFAULT_OUTPUT_BYTES
 from .transformers_cli import _TEMPLATE_LIMIT
 
 
@@ -115,6 +117,7 @@ class StockBudgetResult:
     max_held_out_mse: float | None
     profile_info: dict | None = None
     attention_implementation: str | None = None
+    token_split_sha256: str | None = None
 
     def report(self):
         """Return serializable measurements for the allocation and its inputs."""
@@ -127,6 +130,11 @@ class StockBudgetResult:
             ),
             "model_type": self.model_type,
             "attention_implementation": self.attention_implementation,
+            **(
+                {"token_split_sha256": self.token_split_sha256}
+                if self.token_split_sha256
+                else {}
+            ),
             "workload": self.workload,
             "context_size": self.context_size,
             "stride": self.stride,
@@ -189,14 +197,17 @@ def _distinct_inputs(paths):
 @torch.no_grad()
 def plan_stock_budget(
     source,
-    fit_documents,
-    ranking_documents,
+    fit_documents=None,
+    ranking_documents=None,
     *,
     layers,
     max_model_bytes,
     workload,
     context_size,
     held_out_documents=None,
+    token_split=None,
+    expected_split_sha256=None,
+    max_split_bytes=_DEFAULT_OUTPUT_BYTES,
     max_held_out_mse=None,
     input_profiles=None,
     profile_metric=None,
@@ -227,7 +238,23 @@ def plan_stock_budget(
     Each pass has independent module registries and shares the importer's
     read-only parameters and buffers. Weights, fitted options and transient
     solver allocations have separate costs.
+
+    Alternatively pass token_split pointing to a published three-way split.
+    The full inventory is verified, including records beyond max_windows.
+    Pin its exact manifest with expected_split_sha256.
     """
+    if token_split is None:
+        if expected_split_sha256 is not None:
+            raise ValueError("A split digest requires a token split directory")
+        if fit_documents is None or ranking_documents is None:
+            raise ValueError(
+                "Provide separate fit and ranking documents or a token split"
+            )
+    elif any(
+        path is not None
+        for path in (fit_documents, ranking_documents, held_out_documents)
+    ):
+        raise ValueError("Separate documents cannot be combined with a token split")
     context_size, stride = _window_sizes(context_size, stride)
     max_windows = _positive_integer(max_windows, "Window limit")
     max_rows = _positive_integer(max_rows, "Sample capacity")
@@ -243,7 +270,7 @@ def plan_stock_budget(
     )
     estimate = estimate_precision_budget(model, choices, max_rows=max_rows)
     paths = {"fit": fit_documents, "ranking": ranking_documents}
-    if held_out_documents is not None:
+    if held_out_documents is not None or token_split is not None:
         paths["held_out"] = held_out_documents
     # Each fit token uses an int64 ID. Each scoring token also has a bool mask.
     replay = (8 + 9 * (len(paths) - 1)) * context_size * max_windows
@@ -256,20 +283,34 @@ def plan_stock_budget(
     for role in paths.keys() - {"fit"}:
         counts[role].update(targets=0, scored_windows=0)
     with ExitStack() as stack:
-
-        def read(role):
-            if role == "fit":
-                _distinct_inputs(paths)
-            documents = stack.enter_context(
-                closing(
-                    iter_stock_token_documents(
-                        paths[role],
-                        max_line_bytes=max_line_bytes,
-                        max_document_tokens=max_document_tokens,
-                        vocabulary_size=geometry.vocabulary,
-                    )
+        checked = None
+        if token_split is not None:
+            checked = stack.enter_context(
+                open_token_split(
+                    token_split,
+                    expected_manifest_sha256=expected_split_sha256,
+                    vocabulary_size=geometry.vocabulary,
+                    max_output_bytes=max_split_bytes,
+                    max_record_bytes=max_line_bytes,
+                    max_document_tokens=max_document_tokens,
                 )
             )
+            if checked.report.outputs.ranking is None:
+                raise ValueError("Precision search requires a ranking partition")
+
+        def read(role):
+            if checked is not None:
+                records = checked.documents(role)
+            else:
+                if role == "fit":
+                    _distinct_inputs(paths)
+                records = iter_stock_token_documents(
+                    paths[role],
+                    max_line_bytes=max_line_bytes,
+                    max_document_tokens=max_document_tokens,
+                    vocabulary_size=geometry.vocabulary,
+                )
+            documents = stack.enter_context(closing(records))
             if role == "fit":
                 yield from _fit_batches(documents, context_size, counts[role])
             else:
@@ -287,9 +328,7 @@ def plan_stock_budget(
             clone=_stock_prefix,
             max_model_bytes=max_model_bytes,
             workload=workload,
-            held_out_batches=read("held_out")
-            if held_out_documents is not None
-            else None,
+            held_out_batches=read("held_out") if "held_out" in paths else None,
             max_held_out_mse=max_held_out_mse,
             max_rows=max_rows,
             max_batches=max_windows,
@@ -304,6 +343,7 @@ def plan_stock_budget(
         )
     return StockBudgetResult(
         plan=result,
+        token_split_sha256=checked.report.sha256 if checked is not None else None,
         model_type=model.config.model_type,
         attention_implementation=model.config._attn_implementation,
         context_size=context_size,
