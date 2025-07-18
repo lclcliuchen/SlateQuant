@@ -769,3 +769,56 @@ def test_search_requires_three_way_inputs_and_matching_identity(decoder, split_s
     ]:
         with pytest.raises(ValueError, match=message):
             plan_stock_budget(decoder, **args, **options)
+
+
+def _split_args(decoder, folder):
+    return [
+        "budget-stock",
+        str(decoder),
+        "--token-split",
+        str(folder),
+        "--layer",
+        _TARGET,
+        "--workload",
+        "verified-search",
+        "--context-size",
+        "4",
+        "--search",
+        "joint",
+        "--max-model-bytes",
+        "1000000",
+    ]
+
+
+def test_split_search_cli_checks_all_roles_before_export(decoder, split_search, capsys):
+    folder, split, _ = split_search
+    out = folder.parent / "selected.quik"
+    args = _split_args(decoder, folder)
+    assert (
+        main([*args, "--expect-split-sha256", split.sha256, "--output", str(out)]) == 0
+    )
+    report = json.loads(capsys.readouterr().out)
+    assert report["token_split_sha256"] == split.sha256
+    assert report["streams"]["fit"]["documents"] == 3
+    assert report["streams"]["ranking"]["targets"] == 1
+    assert report["streams"]["held_out"]["targets"] == 1
+    assert report["checkpoint"]["published"]
+    assert report["measured_checkpoint_bytes"] == out.stat().st_size
+
+
+@pytest.mark.parametrize(
+    ("flags", "error"),
+    [
+        (["--held-out", "other.jsonl"], "cannot be combined"),
+        (["--expect-split-sha256", "b" * 64], "Manifest SHA"),
+        (["--max-split-bytes", "3"], "combined"),
+    ],
+)
+def test_invalid_split_does_not_publish(decoder, split_search, capsys, flags, error):
+    folder, _, _ = split_search
+    out = folder.parent / "selected.quik"
+    with pytest.raises(SystemExit) as failure:
+        main([*_split_args(decoder, folder), "--output", str(out), *flags])
+    assert failure.value.code == 2
+    assert error in capsys.readouterr().err
+    assert not out.exists()
