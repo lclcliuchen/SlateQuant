@@ -68,7 +68,7 @@ from .smoothing import (
     save_smoothed_projection,
     smoothing_factors,
 )
-from .split_validation import verify_token_split
+from .split_validation import VerifiedTokenSplit, open_token_split, verify_token_split
 from .stock_blocks import StockBlockPlan
 from .stock_budget import (
     StockBudgetResult,
@@ -148,6 +148,7 @@ __all__ = [
     "TokenPartitions",
     "TokenSplit",
     "TokenSplitReport",
+    "VerifiedTokenSplit",
     "benchmark_cached_continuation",
     "benchmark_projection",
     "bind_input_profiles",
@@ -176,6 +177,7 @@ __all__ = [
     "load_smoothed_projection",
     "load_stock_model",
     "merge_input_profiles",
+    "open_token_split",
     "pack_stock_checkpoint",
     "plan_precision_budget",
     "plan_projection_bindings",

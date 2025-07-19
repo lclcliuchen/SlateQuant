@@ -8,8 +8,10 @@ from quik import (
     TokenPartitions,
     TokenSplit,
     TokenSplitReport,
+    VerifiedTokenSplit,
     iter_causal_windows,
     iter_stock_token_documents,
+    open_token_split,
     prepare_text_documents,
     split_token_documents,
     verify_token_split,
@@ -59,3 +61,11 @@ def test_prepare_and_validate_repeated_byte_documents(tmp_path):
             == output.scored_tokens
         )
     assert set(seen) == set(documents)
+    with open_token_split(folder, expected_manifest_sha256=generated.sha256) as streams:
+        assert isinstance(streams, VerifiedTokenSplit)
+        for role in streams.report.split.roles:
+            samples = streams.documents(role)
+            assert all(
+                seen[bytes(row.tokens).decode("utf-8")] == role for row in samples
+            )
+    assert streams.report == generated
