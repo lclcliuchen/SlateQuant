@@ -8,9 +8,9 @@ from itertools import islice
 
 from ._corpus_io import _DEFAULT_CORPUS_BYTES, _open_corpus
 from ._shards import _valid_hash
+from ._token_records import _DEFAULT_LINE_BYTES
 from .archive import atomic_output
 from .model_calibration import _positive_integer
-from .stock_evaluation import _DEFAULT_LINE_BYTES
 from .text_codec import LocalTokenizer
 from .text_corpus import TextFormat, _iter_documents
 

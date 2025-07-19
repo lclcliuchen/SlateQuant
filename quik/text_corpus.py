@@ -4,9 +4,9 @@ import json
 from dataclasses import dataclass
 
 from ._corpus_io import _DEFAULT_CORPUS_BYTES, _open_corpus
+from ._token_records import _DEFAULT_DOCUMENT_TOKENS, _DEFAULT_LINE_BYTES
 from .archive import _unique_object
 from .model_calibration import _positive_integer
-from .stock_evaluation import _DEFAULT_DOCUMENT_TOKENS, _DEFAULT_LINE_BYTES
 from .text_codec import LocalTokenizer
 from .transformers_cli import _bad_constant
 

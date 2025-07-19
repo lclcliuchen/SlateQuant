@@ -8,14 +8,14 @@ from hashlib import sha256
 from ._corpus_io import _DocumentBytes, _revision
 from ._members import _local_directory, _open_regular_member
 from ._shards import _valid_hash
-from .archive import _unique_object
-from .model_calibration import _positive_integer
-from .stock_evaluation import (
+from ._token_records import (
     _DEFAULT_DOCUMENT_TOKENS,
     _DEFAULT_LINE_BYTES,
     _record_limits,
     _token_records,
 )
+from .archive import _unique_object
+from .model_calibration import _positive_integer
 from .text_preparation import _DEFAULT_OUTPUT_BYTES, TokenFile, _TokenWriter
 from .token_split import (
     _FILENAMES,

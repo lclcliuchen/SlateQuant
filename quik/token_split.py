@@ -13,15 +13,15 @@ import numpy as np
 
 from ._corpus_io import _DEFAULT_CORPUS_BYTES, _open_corpus
 from ._shards import _publish_new_directory, _sync_directory, _valid_hash
-from .causal import CausalDocument, _document_entries
-from .model_calibration import _positive_integer
-from .projection import _integer
-from .stock_evaluation import (
+from ._token_records import (
     _DEFAULT_DOCUMENT_TOKENS,
     _DEFAULT_LINE_BYTES,
     _record_limits,
     _token_records,
 )
+from .causal import CausalDocument, _document_entries
+from .model_calibration import _positive_integer
+from .projection import _integer
 from .text_preparation import _DEFAULT_OUTPUT_BYTES, TokenFile, _TokenWriter
 
 _DOMAIN = b"quik.tokens.v1\0"
