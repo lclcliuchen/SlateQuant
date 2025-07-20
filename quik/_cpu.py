@@ -43,6 +43,7 @@ _MAX_INT8_DOT_WIDTH = ((1 << 31) - 1) // (128 * 128)
 _MIN_INT8_ROWS = 4
 _MIN_INT8_OUTPUTS = 32
 _MIN_INT8_WIDTH = 32
+_DLPACK_EXPORT_ERRORS = (BufferError, RuntimeError, TypeError)
 
 
 def _macos_arm_torch_version():
@@ -124,9 +125,9 @@ def use_native_rows(projections, row_count):
     )
 
 
-def _buffer(tensor):
+def _read_buffer(tensor):
     if tensor is not None:
-        return tensor.detach().resolve_neg().contiguous().numpy()
+        return np.from_dlpack(tensor.detach().resolve_neg().contiguous())
     return None
 
 
@@ -147,7 +148,7 @@ def native_float32_isfinite(tensor):
     try:
         # DLPack preserves the resizable flag on the original storage.
         values = np.from_dlpack(tensor.view(-1))
-    except (BufferError, RuntimeError, TypeError):
+    except _DLPACK_EXPORT_ERRORS:
         return None
     return _NATIVE_FINITE_FLOAT32(values, count)
 
@@ -170,6 +171,10 @@ def native_activation_groups(rows, geometry, included=None, *, packed=True):
     storage_bits = bits if packed else 8
     if storage_bits != bits and not _NATIVE_A4_BYTES:
         return None
+    try:
+        source = _read_buffer(rows)
+    except _DLPACK_EXPORT_ERRORS:
+        return None
     width = geometry.stored_width
     groups = geometry.groups
     row_count = rows.shape[0]
@@ -189,8 +194,8 @@ def native_activation_groups(rows, geometry, included=None, *, packed=True):
     storage = () if storage_bits == bits else (storage_bits,)
     if min_offset:
         if not kernel(
-            _buffer(rows),
-            _buffer(included),
+            source,
+            included.contiguous().numpy(),
             codes.numpy(),
             scales.numpy(),
             zero_points.numpy(),
@@ -202,10 +207,10 @@ def native_activation_groups(rows, geometry, included=None, *, packed=True):
             return None
     else:
         kernel(
-            _buffer(rows),
+            source,
             codes.numpy(),
             scales.numpy(),
-            _buffer(zero_points),
+            zero_points.numpy() if zero_points is not None else None,
             *dimensions,
             mode == "affine",
             *storage,
@@ -214,23 +219,32 @@ def native_activation_groups(rows, geometry, included=None, *, packed=True):
 
 
 def native_rows(projections, groups, activation_bits):
-    """Return FP64 group sums from the CPU row kernels."""
-    activations, activation_scales, zero_points, minimums = map(_buffer, groups)
+    """Return native FP64 group sums when every input buffer can be exported."""
+    try:
+        activations, activation_scales, zero_points, minimums = map(
+            _read_buffer, groups
+        )
+    except _DLPACK_EXPORT_ERRORS:
+        return None
     row_count = activations.shape[0]
     batch_size = () if row_count == 1 else (row_count,)
     outputs = []
     for layer in projections:
         shape = layer.shape
+        try:
+            payload = (activations, _read_buffer(layer.codes))
+            if layer.masks is not None:
+                payload += (_read_buffer(layer.masks),)
+            weight_scales = _read_buffer(layer.scales)
+        except _DLPACK_EXPORT_ERRORS:
+            return None
         result = torch.empty(
             (row_count, shape.outputs), dtype=torch.float64, device="cpu"
         )
-        payload = (activations, _buffer(layer.codes))
-        if layer.masks is not None:
-            payload += (_buffer(layer.masks),)
         _row_operator(layer)(
             *payload,
             activation_scales,
-            _buffer(layer.scales),
+            weight_scales,
             zero_points,
             minimums,
             result.numpy(),

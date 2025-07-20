@@ -399,18 +399,20 @@ def _cpu_group_products(projections, rows, included, prepared_groups):
         )
         and all(type(layer) is PackedProjection for layer in projections)
     ):
-        if prepared_groups is not None:
-            return native_rows(projections, prepared_groups, geometry.activation_bits)
-        packed = geometry.activation_bits == 4 and all(
-            layer.masks is None for layer in projections
-        )
-        groups = native_activation_groups(rows, geometry, included, packed=packed)
-        if groups is not None:
-            return native_rows(
-                projections, groups, geometry.activation_bits if packed else 8
+        groups = prepared_groups
+        activation_bits = geometry.activation_bits
+        if groups is None:
+            packed = activation_bits == 4 and all(
+                layer.masks is None for layer in projections
             )
-        groups = _grouped_activation_codes(rows, geometry, included)
-        return native_rows(projections, groups, 8)
+            groups = native_activation_groups(rows, geometry, included, packed=packed)
+            if groups is None:
+                groups = _grouped_activation_codes(rows, geometry, included)
+                packed = False
+            activation_bits = activation_bits if packed else 8
+        native_outputs = native_rows(projections, groups, activation_bits)
+        if native_outputs is not None:
+            return native_outputs
 
     if (
         row_count == 1

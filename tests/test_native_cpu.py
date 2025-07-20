@@ -1073,6 +1073,80 @@ def test_native_min_offset_uses_torch_for_ambiguous_signed_zero(monkeypatch):
     assert attempts == [False, False]
 
 
+@pytest.mark.parametrize(
+    ("mode", "layout", "residual_columns"),
+    [("symmetric", "dense", ()), ("affine", "2:4", ()), ("min-offset", "2:4", (3,))],
+)
+def test_native_read_buffers_leave_caller_storage_resizable(
+    monkeypatch, mode, layout, residual_columns
+):
+    rng = torch.Generator().manual_seed(63153)
+    layer = PackedProjection.from_weight(
+        torch.randn(19, 129, generator=rng),
+        bits=4,
+        activation_bits=4,
+        group_size=64,
+        activation_mode=mode,
+        sparsity=layout,
+        residual_columns=residual_columns,
+    )
+    supplied = {name: tensor.clone() for name, tensor in layer.state_dict().items()}
+    layer.load_state_dict(supplied, assign=True)
+    raw = torch.arange(129.0).reshape(1, 129)
+    storage = [
+        raw.untyped_storage(),
+        *(value.untyped_storage() for value in supplied.values()),
+    ]
+    assert all(value.resizable() for value in storage)
+    monkeypatch.setattr(_cpu, "_NATIVE_QUANTIZE", native.quantize_activations)
+    monkeypatch.setattr(_cpu, "_NATIVE_MIN_OFFSET", native.quantize_min_offset)
+    monkeypatch.setattr(_cpu, "_NATIVE_A4_BYTES", True)
+
+    snapshot = layer.prepare_activations(raw)
+    expected = layer(raw)
+    assert torch.equal(layer(snapshot).view(torch.int32), expected.view(torch.int32))
+    assert all(value.resizable() for value in storage)
+    raw.resize_(2, 129)
+    assert torch.equal(layer(snapshot).view(torch.int32), expected.view(torch.int32))
+
+
+def test_native_bank_uses_torch_when_a_read_only_buffer_export_fails(monkeypatch):
+    rng = torch.Generator().manual_seed(83923)
+    bank = {
+        name: PackedProjection.from_weight(
+            torch.randn(outputs, 129, generator=rng),
+            bits=4,
+            activation_bits=4,
+            group_size=64,
+            activation_mode="affine",
+        )
+        for name, outputs in (("query", 23), ("value", 19))
+    }
+    raw = torch.randn((1, 129), generator=rng)
+    snapshot = bank["query"].prepare_activations(raw)
+    with monkeypatch.context() as portable:
+        portable.setattr(_cpu, "_NATIVE_ROWS", {})
+        expected = run_projections(bank, raw)
+
+    export = _cpu.np.from_dlpack
+    failures = []
+
+    def fail_second_layer(tensor):
+        if tensor.data_ptr() == bank["value"].scales.data_ptr():
+            failures.append(tensor.shape)
+            raise BufferError("Backend cannot export these scales")
+        return export(tensor)
+
+    monkeypatch.setattr(_cpu.np, "from_dlpack", fail_second_layer)
+    for argument in (raw, snapshot):
+        actual = run_projections(bank, argument)
+        for name in bank:
+            assert torch.equal(
+                actual[name].view(torch.int32), expected[name].view(torch.int32)
+            )
+    assert failures == [(19, 3), (19, 3)]
+
+
 def test_native_dispatch_falls_back_when_torch_has_no_numpy_adapter(monkeypatch):
     layer = PackedProjection.from_weight(torch.eye(9), bits=4, group_size=4)
     values = torch.arange(9.0)
