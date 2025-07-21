@@ -12,9 +12,11 @@ from torch import nn
 
 from quik import (
     PackedProjection,
+    TokenSplit,
     plan_projection_bindings,
     save_model_checkpoint,
     save_sharded_model_checkpoint,
+    split_token_documents,
     stock_evaluation,
 )
 from quik.causal import CausalDocument, compare_causal_lm
@@ -464,3 +466,60 @@ def test_incremental_token_reader_uses_physical_lines_and_keeps_stream_open():
     with pytest.raises(ValueError, match="JSONL line 4"):
         next(records)
     assert not stream.closed
+
+
+def _split_inputs(tmp_path):
+    _, _, (weights, config, raw) = _files(tmp_path)
+    raw.write_bytes(b"[1,2]\n[12,2]\n[0,2]\n[1,23]\n")
+    folder = tmp_path / "split"
+    report = split_token_documents(
+        raw, folder, split=TokenSplit(fit=9, ranking=0, seed=7), vocabulary_size=37
+    )
+    return weights, config, folder, report
+
+
+@pytest.mark.parametrize("limit", [None, 400])
+def test_scoring_a_verified_split_reads_only_held_out_targets(tmp_path, limit):
+    weights, config, folder, report = _split_inputs(tmp_path)
+    options = dict(workload="evaluation", context_size=4, max_logit_bytes=limit)
+    plain = score_stock_checkpoint(weights, config, folder / "heldout.jsonl", **options)
+    verified = score_stock_checkpoint(
+        weights,
+        config,
+        token_split=folder,
+        expected_split_sha256=report.sha256,
+        **options,
+    )
+    assert verified.pop("token_split_role") == "held_out"
+    assert verified.pop("token_split_sha256") == report.sha256
+    assert verified == plain
+    assert verified["scored_tokens"] == report.outputs.held_out.scored_tokens == 2
+
+
+def test_scorer_rechecks_fit_files_even_when_only_scoring_one_window(tmp_path):
+    weights, config, folder, _ = _split_inputs(tmp_path)
+    (folder / "fit.jsonl").write_bytes(b"[0,2]\n[1,2]\n")
+    with pytest.raises(ValueError, match="bytes or counts differ for fit"):
+        score_stock_checkpoint(
+            weights,
+            config,
+            token_split=folder,
+            workload="eval",
+            context_size=4,
+            max_windows=1,
+        )
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {},
+        {"documents": "a", "token_split": "b"},
+        {"documents": "a", "expected_split_sha256": "c" * 64},
+    ],
+)
+def test_scorer_rejects_ambiguous_sources_before_loading(options):
+    with pytest.raises(ValueError, match="token split"):
+        score_stock_checkpoint(
+            "absent", "unknown", workload="test", context_size=16, **options
+        )
