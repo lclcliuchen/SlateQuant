@@ -15,7 +15,7 @@ from .profile_cli import add_profile_selection, profile_arguments
 from .stock_budget import StockPrecisionPlan, estimate_stock_budget, plan_stock_budget
 from .stock_calibration import _DEFAULT_SAMPLE_BYTES
 from .stock_evaluation import _DEFAULT_DOCUMENT_TOKENS, _DEFAULT_LINE_BYTES
-from .text_preparation import _DEFAULT_OUTPUT_BYTES
+from .text_cli import _split_arguments
 from .transformers_cli import _TEMPLATE_LIMIT, _json_file
 
 _MENU_BYTES = 64 << 10
@@ -205,21 +205,8 @@ def add_stock_budget_commands(commands):
         nargs="?",
         help="Separate JSONL documents for scoring assignments.",
     )
-    search.add_argument(
-        "--token-split",
-        type=Path,
-        help="Read a verified three-way split instead of independent paths.",
-    )
-    search.add_argument(
-        "--expect-split-sha256",
-        metavar="HEX",
-        help="Require this split manifest digest before fitting.",
-    )
-    search.add_argument(
-        "--max-split-bytes",
-        type=int,
-        default=_DEFAULT_OUTPUT_BYTES,
-        help="Combined token file limit for a verified split.",
+    _split_arguments(
+        search, "Read a verified three-way split instead of independent paths."
     )
     search.add_argument(
         "--held-out",

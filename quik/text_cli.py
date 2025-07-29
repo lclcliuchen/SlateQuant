@@ -5,14 +5,30 @@ from dataclasses import asdict
 from pathlib import Path
 
 from ._corpus_io import _DEFAULT_CORPUS_BYTES
+from ._token_records import _DEFAULT_DOCUMENT_TOKENS, _DEFAULT_LINE_BYTES
 from .model_calibration import _positive_integer
 from .split_validation import verify_token_split
-from .stock_evaluation import _DEFAULT_DOCUMENT_TOKENS, _DEFAULT_LINE_BYTES
 from .text_codec import _DEFAULT_TOKENIZER_BYTES, LocalTokenizer
 from .text_corpus import TextFormat
 from .text_preparation import _DEFAULT_OUTPUT_BYTES, prepare_text_documents
 from .token_split import TokenSplit, split_token_documents
 from .transformers_cli import _CONFIG_LIMIT, _json_file
+
+
+def _split_arguments(parser, purpose):
+    group = parser.add_argument_group("verified input")
+    group.add_argument("--token-split", type=Path, help=purpose)
+    group.add_argument(
+        "--expect-split-sha256",
+        metavar="HEX",
+        help="Require this split manifest digest before reading any role.",
+    )
+    group.add_argument(
+        "--max-split-bytes",
+        type=int,
+        default=_DEFAULT_OUTPUT_BYTES,
+        help="Combined token file limit for a verified split.",
+    )
 
 
 def _vocabulary_size(args):
