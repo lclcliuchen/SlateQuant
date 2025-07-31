@@ -523,3 +523,38 @@ def test_scorer_rejects_ambiguous_sources_before_loading(options):
         score_stock_checkpoint(
             "absent", "unknown", workload="test", context_size=16, **options
         )
+
+
+def test_score_cli_accepts_and_enforces_split_limits(tmp_path, capsys):
+    weights, config, folder, split = _split_inputs(tmp_path)
+    parser = argparse.ArgumentParser()
+    add_stock_evaluation_command(parser.add_subparsers(required=True))
+    base = [
+        "score-stock",
+        str(weights),
+        str(config),
+        "--token-split",
+        str(folder),
+        "--workload",
+        "test",
+        "--context-size",
+        "4",
+        "--max-logit-bytes",
+        "128",
+    ]
+    for option, message in (
+        (["--expect-split-sha256", "a" * 64], "Manifest SHA"),
+        (["--max-split-bytes", "12"], "combined output"),
+    ):
+        args = parser.parse_args(base + option)
+        with pytest.raises(ValueError, match=message):
+            args.handler(args)
+        assert not capsys.readouterr().out
+
+    args = parser.parse_args(base + ["--expect-split-sha256", split.sha256])
+    args.handler(args)
+    result = json.loads(capsys.readouterr().out)
+    assert result["token_split_role"] == "held_out"
+    assert result["token_split_sha256"] == split.sha256
+    assert result["scored_tokens"] == 2
+    assert result["logit_blocks"]["peak_logit_bytes"] <= 128

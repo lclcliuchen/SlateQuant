@@ -27,6 +27,7 @@ from .checkpoint import (
 from .generation import _configuration
 from .model_calibration import _positive_integer
 from .split_validation import open_token_split
+from .text_cli import _split_arguments
 from .text_preparation import _DEFAULT_OUTPUT_BYTES
 from .transformers_cli import (
     _CONFIG_LIMIT,
@@ -252,6 +253,9 @@ def _score_stock(args):
         stride=args.stride,
         max_windows=args.max_windows,
         reference=args.reference,
+        token_split=args.token_split,
+        expected_split_sha256=args.expect_split_sha256,
+        max_split_bytes=args.max_split_bytes,
         max_logit_bytes=args.max_logit_bytes,
         max_tensor_bytes=args.max_tensor_bytes,
         max_shard_bytes=args.max_shard_bytes,
@@ -272,7 +276,12 @@ def add_stock_evaluation_command(commands):
     parser.add_argument(
         "config", type=Path, help="Local Transformers configuration JSON."
     )
-    parser.add_argument("documents", type=Path, help="Local JSONL token documents.")
+    parser.add_argument(
+        "documents", type=Path, nargs="?", help="Local JSONL token documents."
+    )
+    _split_arguments(
+        parser, "Score the held-out role of a verified split instead of a JSONL file."
+    )
     parser.add_argument(
         "--workload", required=True, help="Name of the evaluation workload."
     )
