@@ -1091,6 +1091,7 @@ def test_native_read_buffers_leave_caller_storage_resizable(
         residual_columns=residual_columns,
     )
     supplied = {name: tensor.clone() for name, tensor in layer.state_dict().items()}
+    supplied["scales"].requires_grad_(True)
     layer.load_state_dict(supplied, assign=True)
     raw = torch.arange(129.0).reshape(1, 129)
     storage = [
@@ -1106,6 +1107,7 @@ def test_native_read_buffers_leave_caller_storage_resizable(
     expected = layer(raw)
     assert torch.equal(layer(snapshot).view(torch.int32), expected.view(torch.int32))
     assert all(value.resizable() for value in storage)
+    assert supplied["scales"].requires_grad
     raw.resize_(2, 129)
     assert torch.equal(layer(snapshot).view(torch.int32), expected.view(torch.int32))
 

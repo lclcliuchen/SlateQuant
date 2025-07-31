@@ -126,9 +126,11 @@ def use_native_rows(projections, row_count):
 
 
 def _read_buffer(tensor):
-    if tensor is not None:
-        return np.from_dlpack(tensor.detach().resolve_neg().contiguous())
-    return None
+    if tensor is None:
+        return None
+    if tensor.requires_grad:
+        tensor = tensor.detach()
+    return np.from_dlpack(tensor.resolve_neg().contiguous())
 
 
 def native_float32_isfinite(tensor):
