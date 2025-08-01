@@ -10,6 +10,11 @@ from types import MappingProxyType
 
 import torch
 
+from ._token_records import (
+    _DEFAULT_DOCUMENT_TOKENS,
+    _DEFAULT_LINE_BYTES,
+    iter_stock_token_documents,
+)
 from .budget import (
     PrecisionBudgetResult,
     _option_mapping,
@@ -24,12 +29,7 @@ from .profile_selection import _profile_choices
 from .split_validation import open_token_split
 from .stock_blocks import StockBlockPlan
 from .stock_calibration import _DEFAULT_SAMPLE_BYTES, _backbone, _inputs, _stock_prefix
-from .stock_evaluation import (
-    _DEFAULT_DOCUMENT_TOKENS,
-    _DEFAULT_LINE_BYTES,
-    iter_stock_token_documents,
-    stock_causal_forward,
-)
+from .stock_evaluation import stock_causal_forward
 from .stock_import import load_stock_model
 from .text_preparation import _DEFAULT_OUTPUT_BYTES
 from .transformers_cli import _TEMPLATE_LIMIT

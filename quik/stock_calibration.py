@@ -10,6 +10,11 @@ from pathlib import Path
 
 import torch
 
+from ._token_records import (
+    _DEFAULT_DOCUMENT_TOKENS,
+    _DEFAULT_LINE_BYTES,
+    iter_stock_token_documents,
+)
 from .causal import _registered_payload
 from .checkpoint import (
     _DEFAULT_TENSOR_LIMIT,
@@ -28,11 +33,6 @@ from .model_calibration import (
 from .profile_selection import _profile_layers
 from .progressive import _calibrate_stages
 from .stock_blocks import StockBlockPlan
-from .stock_evaluation import (
-    _DEFAULT_DOCUMENT_TOKENS,
-    _DEFAULT_LINE_BYTES,
-    iter_stock_token_documents,
-)
 from .transformers_cli import _TEMPLATE_LIMIT
 
 _DEFAULT_SAMPLE_BYTES = 256 << 20

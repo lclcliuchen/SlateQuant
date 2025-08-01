@@ -2,17 +2,17 @@
 
 from contextlib import closing
 
+from ._token_records import (
+    _DEFAULT_DOCUMENT_TOKENS,
+    _DEFAULT_LINE_BYTES,
+    iter_stock_token_documents,
+)
 from .checkpoint import _DEFAULT_TENSOR_LIMIT
 from .generation import _configuration
 from .model_calibration import _positive_integer
 from .profiles import _DEFAULT_PROFILE_BYTES, profile_model_inputs
 from .stock_blocks import StockBlockPlan
 from .stock_calibration import _backbone, _inputs
-from .stock_evaluation import (
-    _DEFAULT_DOCUMENT_TOKENS,
-    _DEFAULT_LINE_BYTES,
-    iter_stock_token_documents,
-)
 from .transformers_cli import _TEMPLATE_LIMIT
 
 

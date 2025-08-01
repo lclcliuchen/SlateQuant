@@ -7,16 +7,16 @@ from pathlib import Path
 
 import torch
 
+from ._token_records import (
+    _DEFAULT_DOCUMENT_TOKENS,
+    _DEFAULT_LINE_BYTES,
+    iter_stock_token_documents,
+)
 from .causal import CausalWindow, _window_sizes, iter_causal_windows
 from .evaluation import _tolerance
 from .generation import _configuration
 from .model_calibration import _positive_integer
-from .stock_evaluation import (
-    _DEFAULT_DOCUMENT_TOKENS,
-    _DEFAULT_LINE_BYTES,
-    iter_stock_token_documents,
-    stock_causal_forward,
-)
+from .stock_evaluation import stock_causal_forward
 
 _DEFAULT_REFERENCE_BYTES = 64 << 20
 

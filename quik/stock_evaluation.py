@@ -10,8 +10,7 @@ from ._logit_blocks import _HeadScorer
 from ._token_records import (
     _DEFAULT_DOCUMENT_TOKENS,
     _DEFAULT_LINE_BYTES,
-    _record_limits,
-    _token_records,
+    iter_stock_token_documents,
 )
 from .causal import (
     _evaluate_windows,
@@ -36,22 +35,6 @@ from .transformers_cli import (
     _json_file,
     _stock_config,
 )
-
-
-def iter_stock_token_documents(
-    path,
-    *,
-    max_line_bytes=_DEFAULT_LINE_BYTES,
-    max_document_tokens=_DEFAULT_DOCUMENT_TOKENS,
-    vocabulary_size=None,
-):
-    """Read bounded JSONL records with optional token masks.
-
-    The vocabulary limit applies to every token in each consumed record.
-    """
-    limits = _record_limits(max_line_bytes, max_document_tokens, vocabulary_size)
-    with open(path, "rb") as stream:
-        yield from _token_records(stream, *limits)
 
 
 def stock_causal_forward(model, window):

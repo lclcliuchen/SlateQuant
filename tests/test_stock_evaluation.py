@@ -13,6 +13,7 @@ from torch import nn
 from quik import (
     PackedProjection,
     TokenSplit,
+    _token_records,
     plan_projection_bindings,
     save_model_checkpoint,
     save_sharded_model_checkpoint,
@@ -296,7 +297,7 @@ def test_window_limit_never_requests_second_jsonl_record(tmp_path, monkeypatch):
 
     stream = Counted()
     monkeypatch.setattr(
-        stock_evaluation, "open", lambda path, mode: stream, raising=False
+        _token_records, "open", lambda path, mode: stream, raising=False
     )
     report = score_stock_checkpoint(
         *paths,
@@ -460,7 +461,7 @@ def test_token_reader_handles_limits_beyond_native_file_sizes(tmp_path):
 
 def test_incremental_token_reader_uses_physical_lines_and_keeps_stream_open():
     stream = io.BytesIO(b'\r\n[1,2]\n\n{"tokens":[9],"tokens":[]}\n')
-    records = stock_evaluation._token_records(stream, 64, 10, 8)
+    records = _token_records._token_records(stream, 64, 10, 8)
     assert next(records).tokens == [1, 2]
     assert stream.tell() == len(b"\r\n[1,2]\n")
     with pytest.raises(ValueError, match="JSONL line 4"):
