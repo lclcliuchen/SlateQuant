@@ -3,10 +3,10 @@
 import json
 from pathlib import Path
 
+from ._token_records import _DEFAULT_DOCUMENT_TOKENS, _DEFAULT_LINE_BYTES
 from .checkpoint import _DEFAULT_TENSOR_LIMIT
 from .profile_archive import load_input_profiles, save_input_profiles
 from .profiles import _DEFAULT_PROFILE_BYTES, _PROFILE_METRICS, merge_input_profiles
-from .stock_evaluation import _DEFAULT_DOCUMENT_TOKENS, _DEFAULT_LINE_BYTES
 from .stock_profiles import profile_stock_inputs
 from .transformers_cli import _TEMPLATE_LIMIT
 

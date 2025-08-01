@@ -5,10 +5,10 @@ from pathlib import Path
 from stat import S_ISREG
 
 from ._corpus_io import _open_local, _revision
+from ._token_records import _DEFAULT_DOCUMENT_TOKENS
 from .causal import _MAX_TOKEN_ID, CausalDocument
 from .model_calibration import _positive_integer
 from .projection import _integer
-from .stock_evaluation import _DEFAULT_DOCUMENT_TOKENS
 
 _DEFAULT_TOKENIZER_BYTES = 64 << 20
 

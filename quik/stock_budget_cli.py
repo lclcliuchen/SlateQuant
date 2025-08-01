@@ -5,6 +5,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from ._shards import _shard_limit
+from ._token_records import _DEFAULT_DOCUMENT_TOKENS, _DEFAULT_LINE_BYTES
 from .checkpoint import (
     _DEFAULT_TENSOR_LIMIT,
     save_model_checkpoint,
@@ -14,7 +15,6 @@ from .model_calibration import LayerCalibrationOptions
 from .profile_cli import add_profile_selection, profile_arguments
 from .stock_budget import StockPrecisionPlan, estimate_stock_budget, plan_stock_budget
 from .stock_calibration import _DEFAULT_SAMPLE_BYTES
-from .stock_evaluation import _DEFAULT_DOCUMENT_TOKENS, _DEFAULT_LINE_BYTES
 from .text_cli import _split_arguments
 from .transformers_cli import _TEMPLATE_LIMIT, _json_file
 

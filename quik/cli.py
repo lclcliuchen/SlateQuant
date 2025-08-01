@@ -12,6 +12,7 @@ import torch
 from ._activations import MIN_OFFSET_DTYPES
 from ._cuda import require_cuda_device
 from ._shards import _DEFAULT_SHARD_BYTES, inspect_sharded_model_checkpoint
+from ._token_records import _DEFAULT_DOCUMENT_TOKENS, _DEFAULT_LINE_BYTES
 from .archive import atomic_output, load_bundle, save_bundle
 from .benchmark import benchmark_projection
 from .cached_benchmark import add_cached_benchmark_command
@@ -24,11 +25,7 @@ from .projection import PackedProjection, rank_residual_columns, run_projections
 from .stock_blocks import StockBlockPlan
 from .stock_budget_cli import add_stock_budget_commands
 from .stock_calibration import _DEFAULT_SAMPLE_BYTES, pack_stock_checkpoint
-from .stock_evaluation import (
-    _DEFAULT_DOCUMENT_TOKENS,
-    _DEFAULT_LINE_BYTES,
-    add_stock_evaluation_command,
-)
+from .stock_evaluation import add_stock_evaluation_command
 from .stock_smoothing_cli import add_smoothing_commands
 from .text_cli import add_text_command
 from .transformers_cli import _TEMPLATE_LIMIT, add_decode_command
