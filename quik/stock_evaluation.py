@@ -1,16 +1,18 @@
 """Score saved stock QUIK checkpoints on local token documents."""
 
 import json
-from contextlib import ExitStack, closing
 from pathlib import Path
 
 import torch
 
 from ._logit_blocks import _HeadScorer
+from ._stock_inputs import StockInput
 from ._token_records import (
     _DEFAULT_DOCUMENT_TOKENS,
     _DEFAULT_LINE_BYTES,
-    iter_stock_token_documents,
+)
+from ._token_records import (
+    iter_stock_token_documents as iter_stock_token_documents,
 )
 from .causal import (
     _evaluate_windows,
@@ -25,7 +27,6 @@ from .checkpoint import (
 )
 from .generation import _configuration
 from .model_calibration import _positive_integer
-from .split_validation import open_token_split
 from .text_cli import _split_arguments
 from .text_preparation import _DEFAULT_OUTPUT_BYTES
 from .transformers_cli import (
@@ -151,22 +152,20 @@ def score_stock_checkpoint(
     Pass token_split instead of documents to score only the held-out role
     after verifying the complete directory against the model vocabulary.
     """
-    if (documents is None) == (token_split is None):
-        raise ValueError("Specify either token documents or a token split directory")
-    if expected_split_sha256 is not None and token_split is None:
-        raise ValueError("A split digest requires a token split directory")
+    inputs = StockInput(
+        documents=documents,
+        token_split=token_split,
+        expected_split_sha256=expected_split_sha256,
+        max_split_bytes=max_split_bytes,
+        max_line_bytes=max_line_bytes,
+        max_document_tokens=max_document_tokens,
+    )
     scorer = None if max_logit_bytes is None else _HeadScorer(max_logit_bytes)
     context_size, stride = _window_sizes(context_size, stride)
     if not isinstance(workload, str) or not workload.strip():
         raise ValueError("Workload must be a nonempty name")
     if max_windows is not None:
         max_windows = _positive_integer(max_windows, "Window limit")
-    max_line_bytes = _positive_integer(
-        max_line_bytes, "Token document JSONL line byte limit"
-    )
-    max_document_tokens = _positive_integer(
-        max_document_tokens, "Token document token limit"
-    )
     packed, dense, geometry = _load_score_pair(
         checkpoint,
         config,
@@ -185,27 +184,7 @@ def score_stock_checkpoint(
         "max_windows": max_windows,
         "score_window": scorer or _window_scorer(stock_causal_forward, None),
     }
-    with ExitStack() as stack:
-        if token_split is None:
-            records = iter_stock_token_documents(
-                documents,
-                max_line_bytes=max_line_bytes,
-                max_document_tokens=max_document_tokens,
-                vocabulary_size=geometry.vocabulary,
-            )
-        else:
-            checked = stack.enter_context(
-                open_token_split(
-                    token_split,
-                    expected_manifest_sha256=expected_split_sha256,
-                    vocabulary_size=geometry.vocabulary,
-                    max_output_bytes=max_split_bytes,
-                    max_record_bytes=max_line_bytes,
-                    max_document_tokens=max_document_tokens,
-                )
-            )
-            records = checked.documents("held_out")
-        corpus = stack.enter_context(closing(records))
+    with inputs.open("held_out", geometry.vocabulary) as (corpus, provenance):
         report = _evaluate_windows(
             dense if dense is not None else packed,
             None,
@@ -218,9 +197,7 @@ def score_stock_checkpoint(
             report["storage"]["packed_model"] = report["storage"].pop("dense_model")
     report["model_type"] = packed.config.model_type
     report["attention_implementation"] = packed.config._attn_implementation
-    if token_split is not None:
-        report["token_split_sha256"] = checked.report.sha256
-        report["token_split_role"] = "held_out"
+    report.update(provenance)
     if scorer is not None:
         report["logit_blocks"] = scorer.report()
     return report

@@ -13,12 +13,12 @@ from torch import nn
 from quik import (
     PackedProjection,
     TokenSplit,
+    _stock_inputs,
     _token_records,
     plan_projection_bindings,
     save_model_checkpoint,
     save_sharded_model_checkpoint,
     split_token_documents,
-    stock_evaluation,
 )
 from quik.causal import CausalDocument, compare_causal_lm
 from quik.stock_evaluation import (
@@ -227,9 +227,7 @@ def test_reference_preflights_inference_configuration_before_corpus(
     def unexpected_corpus(*args, **kwargs):
         raise AssertionError("Read corpus with an incompatible reference")
 
-    monkeypatch.setattr(
-        stock_evaluation, "iter_stock_token_documents", unexpected_corpus
-    )
+    monkeypatch.setattr(_stock_inputs, "iter_stock_token_documents", unexpected_corpus)
     with pytest.raises(ValueError, match=f"inference configurations differ.*{field}"):
         score_stock_checkpoint(
             *paths, workload="mismatch", context_size=5, reference=directory
@@ -559,3 +557,24 @@ def test_score_cli_accepts_and_enforces_split_limits(tmp_path, capsys):
     assert result["token_split_sha256"] == split.sha256
     assert result["scored_tokens"] == 2
     assert result["logit_blocks"]["peak_logit_bytes"] <= 128
+
+
+@pytest.mark.parametrize(
+    "options, message",
+    [
+        ({"max_split_bytes": 0}, "output byte limit"),
+        ({"expected_split_sha256": "invalid"}, "Manifest SHA-256"),
+        ({"max_line_bytes": True}, "JSONL line byte limit"),
+        ({"max_document_tokens": 3.5}, "token limit"),
+    ],
+)
+def test_split_constraints_are_checked_before_loading_weights(options, message):
+    with pytest.raises(ValueError, match=message):
+        score_stock_checkpoint(
+            "absent",
+            "unknown",
+            token_split="folder",
+            workload="bounds",
+            context_size=16,
+            **options,
+        )
