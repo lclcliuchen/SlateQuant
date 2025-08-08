@@ -27,7 +27,7 @@ from .stock_budget_cli import add_stock_budget_commands
 from .stock_calibration import _DEFAULT_SAMPLE_BYTES, pack_stock_checkpoint
 from .stock_evaluation import add_stock_evaluation_command
 from .stock_smoothing_cli import add_smoothing_commands
-from .text_cli import add_text_command
+from .text_cli import _split_arguments, add_text_command
 from .transformers_cli import _TEMPLATE_LIMIT, add_decode_command
 
 # Larger outputs use the existing serial streaming path to bound host workspace.
@@ -405,6 +405,9 @@ def _pack_stock(args):
         ),
         context_size=args.context_size,
         progressive=args.progressive,
+        token_split=args.token_split,
+        expected_split_sha256=args.expect_split_sha256,
+        max_split_bytes=args.max_split_bytes,
         **profile_arguments(args),
         max_windows=args.max_windows,
         max_rows=args.max_rows,
@@ -428,12 +431,16 @@ def _add_stock_packing(commands):
         "source", type=Path, help="Local model directory including config.json."
     )
     parser.add_argument(
-        "documents", type=Path, help="Calibration JSONL token documents."
+        "documents", type=Path, nargs="?", help="Calibration JSONL token documents."
     )
     parser.add_argument(
         "destination",
         type=Path,
         help="New file, or new directory with --max-shard-bytes.",
+    )
+    _split_arguments(
+        parser,
+        "Calibrate from the fit role of a verified split instead of a JSONL file.",
     )
     selection = parser.add_mutually_exclusive_group(required=True)
     selection.add_argument(

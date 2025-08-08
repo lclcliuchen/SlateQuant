@@ -999,3 +999,61 @@ def test_pack_requires_an_explicit_destination(tmp_path):
         pack_stock_checkpoint(
             "decoder", token_split=tmp_path, layers=StockBlockPlan(), context_size=4
         )
+
+
+def test_pack_cli_calibrates_and_scores_complementary_roles(tmp_path, capsys):
+    source, folder, split = _prepared_split(tmp_path)
+    output = tmp_path / "packed"
+    fit = [
+        "pack-stock",
+        str(source),
+        str(output),
+        "--token-split",
+        str(folder),
+        "--context-size",
+        "8",
+        "--group-size",
+        "8",
+        "--all-blocks",
+        "--progressive",
+        "--max-shard-bytes",
+        "1024",
+    ]
+    for args, message in (
+        (fit + ["--expect-split-sha256", "a" * 64], "Manifest SHA"),
+        (fit + ["--max-split-bytes", "1"], "combined output"),
+        ([*fit[:2], str(folder / "fit.jsonl"), *fit[2:]], "either token documents"),
+    ):
+        with pytest.raises(SystemExit) as error:
+            main(args)
+        assert error.value.code == 2
+        assert message in capsys.readouterr().err
+        assert not output.exists()
+    pin = ["--expect-split-sha256", split.sha256]
+    main(fit + pin)
+    packed = json.loads(capsys.readouterr().out)
+    assert packed["token_split_role"] == "fit"
+    assert packed["calibration"]["tokens"] == 4
+    assert packed["storage"]["format"] == "sharded"
+
+    main(
+        [
+            "score-stock",
+            str(output),
+            str(source / "config.json"),
+            "--token-split",
+            str(folder),
+            "--context-size",
+            "8",
+            "--workload",
+            "held-out",
+            "--reference",
+            str(source),
+            *pin,
+        ]
+    )
+    score = json.loads(capsys.readouterr().out)
+    assert score["token_split_role"] == "held_out"
+    assert score["token_split_sha256"] == packed["token_split_sha256"] == split.sha256
+    assert score["scored_tokens"] == 2
+    assert score["documents"] == 2
