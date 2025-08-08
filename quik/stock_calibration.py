@@ -1,7 +1,6 @@
 """Build packed CPU checkpoints directly from local stock models and token IDs."""
 
 from collections.abc import Mapping
-from contextlib import closing
 from copy import deepcopy
 from dataclasses import asdict
 from itertools import chain
@@ -10,10 +9,10 @@ from pathlib import Path
 
 import torch
 
+from ._stock_inputs import StockInput
 from ._token_records import (
     _DEFAULT_DOCUMENT_TOKENS,
     _DEFAULT_LINE_BYTES,
-    iter_stock_token_documents,
 )
 from .causal import _registered_payload
 from .checkpoint import (
@@ -33,6 +32,7 @@ from .model_calibration import (
 from .profile_selection import _profile_layers
 from .progressive import _calibrate_stages
 from .stock_blocks import StockBlockPlan
+from .text_preparation import _DEFAULT_OUTPUT_BYTES
 from .transformers_cli import _TEMPLATE_LIMIT
 
 _DEFAULT_SAMPLE_BYTES = 256 << 20
@@ -105,11 +105,14 @@ def _sample_budget(model, layers, groups, max_rows, replay_bytes, limit):
 @torch.no_grad()
 def pack_stock_checkpoint(
     source,
-    documents,
-    destination,
+    documents=None,
+    destination=None,
     *,
     layers,
     context_size,
+    token_split=None,
+    expected_split_sha256=None,
+    max_split_bytes=_DEFAULT_OUTPUT_BYTES,
     progressive=False,
     input_profiles=None,
     profile_metric=None,
@@ -129,6 +132,8 @@ def pack_stock_checkpoint(
     Pass a mapping of layer paths to options or a StockBlockPlan. The local
     model is owned by this call. Input documents contain token IDs,
     optional scoring masks do not exclude activation rows from calibration.
+    For a verified split, omit documents and pass destination by name.
+    Only the fit role supplies activation rows.
     In progressive mode, each block is calibrated using the packed prefix.
     An input profile mapping fixes the floating columns using dense model
     statistics before any block is packed. Fitting still uses the supplied
@@ -138,6 +143,16 @@ def pack_stock_checkpoint(
     """
     from .stock_import import load_stock_model
 
+    if destination is None:
+        raise ValueError("Choose a checkpoint destination")
+    inputs = StockInput(
+        documents=documents,
+        token_split=token_split,
+        expected_split_sha256=expected_split_sha256,
+        max_split_bytes=max_split_bytes,
+        max_line_bytes=max_line_bytes,
+        max_document_tokens=max_document_tokens,
+    )
     if not isinstance(progressive, bool):
         raise TypeError("progressive must be a boolean")
     if not isinstance(layers, StockBlockPlan):
@@ -191,14 +206,8 @@ def pack_stock_checkpoint(
     details = {}
     if profile_info is not None:
         details["input_profiles"] = profile_info
-    with closing(
-        iter_stock_token_documents(
-            documents,
-            max_line_bytes=max_line_bytes,
-            max_document_tokens=max_document_tokens,
-            vocabulary_size=geometry.vocabulary,
-        )
-    ) as corpus:
+    with inputs.open("fit", geometry.vocabulary) as (corpus, provenance):
+        details.update(provenance)
         batches = _inputs(corpus, context_size, counts)
         if progressive:
             result = _calibrate_stages(

@@ -12,6 +12,7 @@ from quik import (
     PackedProjection,
     StockBlockPlan,
     StockPrecisionPlan,
+    TokenSplit,
     calibrate_model_progressively,
     estimate_stock_budget,
     iter_cached_scores,
@@ -22,6 +23,7 @@ from quik import (
     rank_profile_columns,
     save_model_checkpoint,
     smooth_stock_model,
+    split_token_documents,
     stock_smoothing_groups,
 )
 from quik.cli import main
@@ -936,3 +938,64 @@ def test_stock_scale_fold_preserves_logits_with_shifted_normalization_and_tied_h
             baseline = original(token_ids, use_cache=False).logits
             actual = folded.model(token_ids, use_cache=False).logits
             assert torch.equal(baseline, actual)
+
+
+def _prepared_split(tmp_path):
+    _, source, docs = _source(tmp_path, "gpt2", depth=2)
+    docs.write_bytes(b"[1,2]\n[12,2]\n[0,2]\n[1,23]\n")
+    split = tmp_path / "split"
+    report = split_token_documents(
+        docs, split, split=TokenSplit(fit=9, ranking=0, seed=7), vocabulary_size=37
+    )
+    return source, split, report
+
+
+@pytest.mark.parametrize("progressive", [False, True])
+def test_pack_verifies_whole_split_and_fits_only_training_tokens(tmp_path, progressive):
+    source, folder, report = _prepared_split(tmp_path)
+    options = dict(
+        layers=StockBlockPlan(LayerCalibrationOptions(group_size=8, keep=1)),
+        context_size=4,
+        progressive=progressive,
+        seed=42,
+    )
+    file_path = tmp_path / "file.qmc"
+    split_path = tmp_path / "split.qmc"
+    plain = pack_stock_checkpoint(source, folder / "fit.jsonl", file_path, **options)
+    checked = pack_stock_checkpoint(
+        source,
+        destination=split_path,
+        token_split=folder,
+        expected_split_sha256=report.sha256,
+        **options,
+    )
+    assert checked.pop("token_split_role") == "fit"
+    assert checked.pop("token_split_sha256") == report.sha256
+    assert checked == plain
+    assert checked["calibration"]["tokens"] == 4
+    assert checked["calibration"]["documents"] == 2
+    assert split_path.read_bytes() == file_path.read_bytes()
+
+
+def test_pack_refuses_changed_test_set_before_publishing_shards(tmp_path):
+    source, folder, _ = _prepared_split(tmp_path)
+    (folder / "heldout.jsonl").write_bytes(b"[1,23]\n[12,2]\n")
+    destination = tmp_path / "shards"
+    with pytest.raises(ValueError, match="differ for held_out"):
+        pack_stock_checkpoint(
+            source,
+            destination=destination,
+            token_split=folder,
+            layers=StockBlockPlan(),
+            context_size=4,
+            max_windows=1,
+            max_shard_bytes=2048,
+        )
+    assert not destination.exists()
+
+
+def test_pack_requires_an_explicit_destination(tmp_path):
+    with pytest.raises(ValueError, match="destination"):
+        pack_stock_checkpoint(
+            "decoder", token_split=tmp_path, layers=StockBlockPlan(), context_size=4
+        )
