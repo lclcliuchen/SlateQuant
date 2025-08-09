@@ -141,6 +141,20 @@ class VerifiedTokenSplit:
         return _token_records(stream, *self._limits)
 
 
+def _check_inventory(folder, roles):
+    remaining = {_INDEX, *(_FILENAMES[role] for role in roles)}
+    with os.scandir(folder) as entries:
+        for entry in entries:
+            if entry.name not in remaining:
+                raise ValueError(
+                    f"Token split inventory has an unexpected entry {entry.name!r}"
+                )
+            remaining.remove(entry.name)
+    if remaining:
+        missing = ", ".join(sorted(remaining))
+        raise ValueError(f"Token split inventory is missing {missing}")
+
+
 @contextmanager
 def open_token_split(
     directory,
@@ -172,8 +186,7 @@ def open_token_split(
         ):
             raise ValueError("Input SHA-256 does not match the manifest")
         roles = report.split.roles
-        if set(os.listdir(folder)) != {_INDEX, *(_FILENAMES[k] for k in roles)}:
-            raise ValueError("Token split inventory differs from its manifest")
+        _check_inventory(folder, roles)
         if sum(getattr(report.outputs, role).size_bytes for role in roles) > bound:
             raise ValueError("Token split exceeds combined output byte limit")
         if vocabulary_size is not None:

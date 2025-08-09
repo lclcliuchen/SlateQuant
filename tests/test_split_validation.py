@@ -242,3 +242,22 @@ def test_active_model_vocabulary_is_checked_before_returning_any_records(
         with open_token_split(untyped, vocabulary_size=59):
             pytest.fail("No model should see an unchecked record")
     assert verify_token_split(untyped, vocabulary_size=60).vocabulary_size is None
+
+
+def test_missing_roles_are_named_in_deterministic_order(saved):
+    root, _ = saved
+    (root / "ranking.jsonl").unlink()
+    (root / "fit.jsonl").unlink()
+    with pytest.raises(ValueError, match=r"missing fit\.jsonl, ranking\.jsonl$"):
+        verify_token_split(root)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="filename with control characters")
+def test_unexpected_entry_is_escaped_in_inventory_errors(saved):
+    root, _ = saved
+    (root / "unexpected\nfile").touch()
+    with pytest.raises(
+        ValueError, match=r"unexpected entry 'unexpected\\nfile'"
+    ) as error:
+        verify_token_split(root)
+    assert "\n" not in str(error.value)
