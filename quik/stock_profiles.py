@@ -1,11 +1,9 @@
 """Capture decoder input statistics from a bounded local token stream."""
 
-from contextlib import closing
-
+from ._stock_inputs import StockInput
 from ._token_records import (
     _DEFAULT_DOCUMENT_TOKENS,
     _DEFAULT_LINE_BYTES,
-    iter_stock_token_documents,
 )
 from .checkpoint import _DEFAULT_TENSOR_LIMIT
 from .generation import _configuration
@@ -13,14 +11,18 @@ from .model_calibration import _positive_integer
 from .profiles import _DEFAULT_PROFILE_BYTES, profile_model_inputs
 from .stock_blocks import StockBlockPlan
 from .stock_calibration import _backbone, _inputs
+from .text_preparation import _DEFAULT_OUTPUT_BYTES
 from .transformers_cli import _TEMPLATE_LIMIT
 
 
 def profile_stock_inputs(
     source,
-    documents,
+    documents=None,
     *,
     context_size,
+    token_split=None,
+    expected_split_sha256=None,
+    max_split_bytes=_DEFAULT_OUTPUT_BYTES,
     layers=None,
     blocks=None,
     smoothing_only=False,
@@ -35,10 +37,47 @@ def profile_stock_inputs(
 
     Read token documents in disjoint windows, preserving short tails. Every
     input token contributes to the statistics, including unscored prompts.
+    Pass token_split instead of documents to profile just the verified fit set.
     With smoothing_only, check each normalization fan-out and profile just
     its direct consumers in the selected blocks.
     The returned mapping can be saved, merged or ranked directly.
     """
+    inputs = StockInput(
+        documents=documents,
+        token_split=token_split,
+        expected_split_sha256=expected_split_sha256,
+        max_split_bytes=max_split_bytes,
+        max_line_bytes=max_line_bytes,
+        max_document_tokens=max_document_tokens,
+    )
+    profiles, _ = _capture_stock_profiles(
+        source,
+        inputs,
+        context_size=context_size,
+        layers=layers,
+        blocks=blocks,
+        smoothing_only=smoothing_only,
+        max_windows=max_windows,
+        max_profile_bytes=max_profile_bytes,
+        max_template_bytes=max_template_bytes,
+        max_tensor_bytes=max_tensor_bytes,
+    )
+    return profiles
+
+
+def _capture_stock_profiles(
+    source,
+    inputs,
+    *,
+    context_size,
+    layers,
+    blocks,
+    smoothing_only,
+    max_windows,
+    max_profile_bytes,
+    max_template_bytes,
+    max_tensor_bytes,
+):
     from .stock_import import load_stock_model
 
     context_size = _positive_integer(context_size, "Profile context size")
@@ -78,15 +117,8 @@ def profile_stock_inputs(
     prefix = model.base_model_prefix + "."
     if any(not name.startswith(prefix) for name in names):
         raise ValueError(f"Profiling requires backbone layers under {prefix!r}")
-    with closing(
-        iter_stock_token_documents(
-            documents,
-            max_line_bytes=max_line_bytes,
-            max_document_tokens=max_document_tokens,
-            vocabulary_size=geometry.vocabulary,
-        )
-    ) as corpus:
-        return profile_model_inputs(
+    with inputs.open("fit", geometry.vocabulary) as (corpus, provenance):
+        profiles = profile_model_inputs(
             model,
             names,
             _inputs(corpus, context_size, {"documents": 0, "tokens": 0}),
@@ -94,3 +126,4 @@ def profile_stock_inputs(
             max_profile_bytes=max_profile_bytes,
             forward=_backbone,
         )
+    return profiles, provenance

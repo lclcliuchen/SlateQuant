@@ -8,11 +8,13 @@ import torch
 from quik import (
     LayerCalibrationOptions,
     StockBlockPlan,
+    TokenSplit,
     load_model_checkpoint,
     load_stock_model,
     pack_stock_checkpoint,
     profile_stock_inputs,
     rank_profile_columns,
+    split_token_documents,
 )
 
 _QUERY = "model.layers.0.self_attn.q_proj"
@@ -224,3 +226,25 @@ def test_profile_pack_rejects_bad_layers_before_reading_fit(
             context_size=4,
         )
     assert not output.exists()
+
+
+@pytest.mark.parametrize("smoothing_only", [False, True])
+def test_profiles_replay_only_the_verified_fit_rows(
+    tmp_path, decoder, corpus, smoothing_only
+):
+    corpus.write_bytes(
+        b'{"tokens":[1,2],"score_mask":[false,false]}\n[12,2]\n[0,2]\n[1,23]\n'
+    )
+    folder = tmp_path / "split"
+    split = split_token_documents(
+        corpus, folder, split=TokenSplit(fit=9, ranking=0, seed=7), vocabulary_size=61
+    )
+    opts = dict(context_size=4, smoothing_only=smoothing_only)
+    profiles = profile_stock_inputs(
+        decoder, token_split=folder, expected_split_sha256=split.sha256, **opts
+    )
+    assert {item.rows for item in profiles.values()} == {4}
+    assert profiles == profile_stock_inputs(decoder, folder / "fit.jsonl", **opts)
+    (folder / "heldout.jsonl").unlink()
+    with pytest.raises(ValueError, match=r"missing heldout\.jsonl"):
+        profile_stock_inputs(decoder, token_split=folder, max_windows=1, **opts)
