@@ -516,6 +516,8 @@ def test_native_sparse_rejects_unaligned_quartets_across_groups():
         (False, 8, 8, "affine"),
         (False, 8, 8, "min-offset"),
         (True, 4, 4, "min-offset"),
+        (True, 4, 8, "affine"),
+        (True, 8, 4, "symmetric"),
         (True, 8, 8, "affine"),
     ],
 )
@@ -586,6 +588,45 @@ def test_native_sparse_batch_rejects_metadata_with_missing_rows(field, name):
     with pytest.raises(ValueError, match=name):
         native.project_sparse_w4_row(*args, 2)
     np.testing.assert_array_equal(args[7], original)
+
+
+def test_native_sparse_w8_batch_preserves_widened_per_row_corrections():
+    width = 131072
+    signed = np.array([-128, 127, -12], dtype=np.int8)
+    activations = np.repeat(signed[:, None, None], width, axis=-1)
+    weights = np.full((1, 1, width // 2), 0x80, dtype=np.uint8)
+    masks = np.full((1, 1, width // 8), 0x33, dtype=np.uint8)
+    scales = np.array([[0.25], [0.5], [0.125]], dtype=np.float32)
+    weight_scale = np.array([[0.375]], dtype=np.float32)
+    shifts = np.array([[-(2**31)], [2**31 - 1], [0]], dtype=np.int32)
+    minimums = np.array([[-0.125], [0.625], [-0.25]], dtype=np.float32)
+    result = np.zeros((3, 1), dtype=np.float64)
+    native.project_sparse_w8_row(
+        activations,
+        weights,
+        masks,
+        scales,
+        weight_scale,
+        shifts,
+        minimums,
+        result,
+        width,
+        1,
+        1,
+        width,
+        8,
+        3,
+    )
+    reduced = -128 * (width // 2)
+    expected = [
+        (int(signed[row]) - int(shifts[row, 0]))
+        * reduced
+        * float(scales[row, 0])
+        * 0.375
+        + float(minimums[row, 0]) * reduced * 0.375
+        for row in range(3)
+    ]
+    np.testing.assert_array_equal(result[:, 0], expected)
 
 
 def test_native_row_widens_affine_shift_at_the_group_limit():
@@ -899,6 +940,68 @@ def test_native_sparse_and_dense_projections_share_activation_groups(
         for layout, bits, outputs in zip(layouts, weight_bits, widths, strict=True)
     ]
     assert torch.equal(key(values).view(torch.int32), expected["key"].view(torch.int32))
+
+
+@pytest.mark.parametrize(
+    ("bits", "precision", "rows"), [(4, "float16", 3), (8, "bfloat16", 4)]
+)
+def test_native_sparse_min_offset_batches_use_contiguous_slices_with_offsets(
+    monkeypatch, bits, precision, rows
+):
+    rng = torch.Generator().manual_seed(628183)
+    layer = PackedProjection.from_weight(
+        torch.randn(19, 133, generator=rng),
+        bits=bits,
+        group_size=64,
+        activation_mode="min-offset",
+        activation_dtype=precision,
+        sparsity="2:4",
+        residual_columns=(3, 132),
+    )
+    supplied = layer.state_dict()
+    for name in ("codes", "scales", "masks"):
+        original = supplied[name]
+        shifted = torch.empty(original.numel() + 1, dtype=original.dtype)[1:]
+        supplied[name] = shifted.view_as(original).copy_(original)
+        assert supplied[name].is_contiguous() and supplied[name].storage_offset() == 1
+    layer.load_state_dict(supplied, assign=True)
+    raw = torch.randn(rows * 133 + 1, generator=rng)[1:].reshape(rows, 133)
+    raw[:, 3] = 70000
+    raw[:, 132] = -70000
+    assert raw.is_contiguous() and raw.storage_offset() == 1
+
+    with monkeypatch.context() as portable:
+        portable.setattr(_cpu, "_NATIVE_MIN_OFFSET", None)
+        portable.setattr(_cpu, "_NATIVE_SPARSE_ROWS", {})
+        expected = layer(raw)
+
+    quantized = []
+    projected = []
+    operator = _cpu._NATIVE_SPARSE_ROWS[bits]
+
+    def quantize(*args):
+        assert args[0].ctypes.data == raw.data_ptr()
+        quantized.append(args[0].shape)
+        return native.quantize_min_offset(*args)
+
+    def project(*args):
+        for buffer, name in zip(args[1:3], ("codes", "masks"), strict=True):
+            assert buffer.ctypes.data == supplied[name].data_ptr()
+        assert args[4].ctypes.data == supplied["scales"].data_ptr()
+        projected.append((args[-1], args[-2]))
+        return operator(*args)
+
+    monkeypatch.setattr(_cpu, "_NATIVE_MIN_OFFSET", quantize)
+    monkeypatch.setattr(_cpu, "_NATIVE_A4_BYTES", True)
+    monkeypatch.setattr(_cpu, "_NATIVE_ROW_LIMIT", 8)
+    monkeypatch.setitem(_cpu._NATIVE_SPARSE_ROWS, bits, project)
+    snapshot = layer.prepare_activations(raw)
+    for argument in (raw, snapshot):
+        assert torch.equal(
+            layer(argument).view(torch.int32), expected.view(torch.int32)
+        )
+    assert quantized == [(rows, 133)] * 2
+    assert projected == [(rows, 8), (rows, bits)]
 
 
 @pytest.mark.parametrize("rows", [1, 4])
