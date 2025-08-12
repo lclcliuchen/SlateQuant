@@ -56,6 +56,12 @@ activation work buffer. Prepared snapshots already contain these groups.
 `run_projections` can use the kernel for a compatible bank on the same
 input rows, including layers with mixed weight precisions or sparsity.
 
+On ARM dot-product builds, the 2:4 kernels and dense W8 kernels with signed
+byte activations share a weight block across pairs of input rows when the
+group width is at least 32. Each row uses its own activation scales and
+offsets and accumulates groups in input order. An unmatched row uses the
+single-row kernel.
+
 The kernel reads signed nibbles for W4 and signed bytes for W8. It forms
 integer products and widened zero-point corrections, then accumulates scaled
 groups in float64 in input order. Prepared snapshots preserve their
