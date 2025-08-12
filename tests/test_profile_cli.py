@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from quik import load_input_profiles
+from quik import TokenSplit, load_input_profiles, split_token_documents
 from quik.cli import main
 
 _QUERY = "model.layers.0.self_attn.q_proj"
@@ -277,3 +277,35 @@ def test_pack_enforces_archive_size_before_model_io(capture, tmp_path, capsys):
             ]
         )
     assert "require 192" in capsys.readouterr().err
+
+
+def test_capture_cli_pins_fit_rows_and_reports_the_partition(capture, capsys, tmp_path):
+    doc = Path(capture[2])
+    doc.write_bytes(b"[1,2]\n[12,2]\n[0,2]\n[1,23]\n")
+    folder = tmp_path / "parts"
+    split = split_token_documents(
+        doc, folder, split=TokenSplit(fit=9, ranking=0, seed=7), vocabulary_size=61
+    )
+    command = [
+        *capture[:2],
+        *capture[3:],
+        "--token-split",
+        str(folder),
+        "--layer",
+        _QUERY,
+    ]
+    for flags, reason in (
+        (["--expect-split-sha256", "a" * 64], "Manifest SHA"),
+        (["--max-split-bytes", "3"], "combined output"),
+    ):
+        with pytest.raises(SystemExit):
+            main(command + flags)
+        assert reason in capsys.readouterr().err
+        assert not Path(capture[3]).exists()
+
+    main(command + ["--expect-split-sha256", split.sha256])
+    report = json.loads(capsys.readouterr().out)
+    assert report["token_split_sha256"] == split.sha256
+    assert report["token_split_role"] == "fit"
+    assert report["layers"][_QUERY]["rows"] == 4
+    assert load_input_profiles(capture[3])[_QUERY].rows == 4
