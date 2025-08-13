@@ -146,7 +146,12 @@ def main():
         run_example(budget_example, folder)
         run_workflow(guides["precision-search.md"], folder)
         decoder = run_workflow(guides["stock-models.md"], folder)
-        for name in ("text-data.md", "input-profiles.md", "stock-smoothing.md"):
+        for name in (
+            "text-data.md",
+            "token-splits.md",
+            "input-profiles.md",
+            "stock-smoothing.md",
+        ):
             run_workflow(guides[name], decoder)
         records = (
             (decoder / "generation.jsonl").read_text(encoding="utf-8").splitlines()
