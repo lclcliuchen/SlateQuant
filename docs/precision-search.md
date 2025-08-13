@@ -7,6 +7,12 @@ Use `budget-stock` to fit the menu, rank whole models on new documents, and
 optionally export one model after a held-out check. Both commands use the
 same CPU loader and support GPT-2, Llama, Mistral, OPT and Falcon.
 
+With a [verified token split](token-splits.md#choose-precision-then-measure-the-saved-checkpoint),
+replace the two document paths and `--held-out` with `--token-split parts`.
+This mode requires all three roles. Set `--expect-split-sha256` to the
+digest recorded at preparation. All partitions are checked before fitting,
+even if `--max-windows` uses only their first few records.
+
 ## Run a complete search
 
 Run these commands from a checkout after installing the stock dependencies.

@@ -6,6 +6,10 @@ weights you already have or train a small model with the included example.
 The loader reads local files and selects built-in classes. It does not fetch a
 tokenizer, load a Python module from the model directory, or load pickle files.
 
+For a corpus of separate documents, the [token split guide](token-splits.md)
+shows how to use a single manifest for fitting and evaluation. Two-way splits
+support fixed precision. Three-way splits add an independent ranking set.
+
 ## Run the whole pipeline
 
 From the repository root, install the optional dependencies, then keep the

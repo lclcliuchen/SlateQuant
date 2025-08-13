@@ -13,6 +13,7 @@ loss and stream greedy decoding.
 | Fit one linear layer and select an activation format | [Projection packing](docs/projections.md) |
 | Run an offline GPT-2, Llama, Mistral, OPT or Falcon workflow | [Stock decoder guide](docs/stock-models.md) |
 | Convert text and score just the answer | [Text preparation](docs/text-data.md) |
+| Keep repeated token sequences in the same data partition | [Verified token splits](docs/token-splits.md) |
 | Bind projections, restore a model or stream cached tokens | [Model integration](docs/models.md) |
 | Choose precision under a storage limit or measure residual error | [Calibration and evaluation](docs/calibration.md) |
 | Collect, merge and reuse per-column activation statistics | [Input profiles](docs/input-profiles.md) |
@@ -90,6 +91,9 @@ quik score-stock packed dense/config.json heldout.jsonl \
 
 The score report includes the number of evaluated targets, perplexity,
 top-1 accuracy and agreement, and the change in mean negative log likelihood.
+When working from one corpus, use [a verified split](docs/token-splits.md)
+to give calibration and scoring separate inputs. Pin its manifest in both
+commands to detect a changed dataset between runs.
 To start with only this repository, follow the
 [offline training example](docs/stock-models.md#run-the-whole-pipeline).
 It builds the model and data files, verifies the score counts and demonstrates

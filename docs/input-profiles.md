@@ -8,6 +8,12 @@ Then choose columns by peak or root mean square (RMS) across all observed
 rows. The collection step keeps two vectors per projection. Fitting
 uses a separate, bounded reservoir of actual examples.
 
+With [verified token splits](token-splits.md), use
+`quik profile-stock dense stats.ap --token-split parts --all-blocks --context-size 64`.
+Only fit rows contribute. Save the printed JSON next to the archive and
+compare its `token_split_sha256` to the calibration run. A profile from
+ranking or held-out examples could bias column selection.
+
 ## Profile two token partitions
 
 First run the [stock decoder walkthrough](stock-models.md#run-the-whole-pipeline)

@@ -5,6 +5,9 @@
 Each source record becomes one independent token sequence. A prompt can
 supply context while the score covers only its answer. For decoder training,
 calibration, precision selection and final measurement, use separate data.
+After tokenization, [split the token file](token-splits.md) to keep repeated
+sequences together. Match the preparation report's `output.sha256` against
+the split report's `input_sha256`, including when the file is gzip compressed.
 
 ## Score only the answer
 
