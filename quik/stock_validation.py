@@ -1,22 +1,19 @@
 """Replay a bounded set of stock decoder predictions across an in-place change."""
 
-from contextlib import closing
 from dataclasses import dataclass
 from itertools import islice
 from pathlib import Path
 
 import torch
 
-from ._token_records import (
-    _DEFAULT_DOCUMENT_TOKENS,
-    _DEFAULT_LINE_BYTES,
-    iter_stock_token_documents,
-)
+from ._stock_inputs import StockInput
+from ._token_records import _DEFAULT_DOCUMENT_TOKENS, _DEFAULT_LINE_BYTES
 from .causal import CausalWindow, _window_sizes, iter_causal_windows
 from .evaluation import _tolerance
 from .generation import _configuration
 from .model_calibration import _positive_integer
 from .stock_evaluation import stock_causal_forward
+from .text_preparation import _DEFAULT_OUTPUT_BYTES
 
 _DEFAULT_REFERENCE_BYTES = 64 << 20
 
@@ -30,7 +27,7 @@ class StockLogitCheck:
     apply to every vocabulary entry at each selected position.
     """
 
-    documents: str | Path
+    documents: str | Path | None
     context_size: int
     stride: int | None = None
     max_windows: int = 32
@@ -40,13 +37,30 @@ class StockLogitCheck:
     atol: float = 0.0
     rtol: float = 0.0
     require_top1: bool = True
+    token_split: str | Path | None = None
+    expected_split_sha256: str | None = None
+    max_split_bytes: int = _DEFAULT_OUTPUT_BYTES
+
+    @classmethod
+    def from_split(cls, directory, *, context_size, **options):
+        """Validate held-out logits after checking all roles of a token split."""
+        return cls(None, context_size, token_split=directory, **options)
+
+    def _source(self):
+        return StockInput(
+            documents=self.documents,
+            token_split=self.token_split,
+            expected_split_sha256=self.expected_split_sha256,
+            max_split_bytes=self.max_split_bytes,
+            max_line_bytes=self.max_line_bytes,
+            max_document_tokens=self.max_document_tokens,
+        )
 
     def __post_init__(self):
         _window_sizes(self.context_size, self.stride)
         _positive_integer(self.max_windows, "Validation window limit")
         _positive_integer(self.max_reference_bytes, "Validation reference byte limit")
-        _positive_integer(self.max_line_bytes, "Validation line byte limit")
-        _positive_integer(self.max_document_tokens, "Validation document token limit")
+        self._source()
         _tolerance(self.atol, "Absolute logit tolerance")
         _tolerance(self.rtol, "Relative logit tolerance")
         if not isinstance(self.require_top1, bool):
@@ -65,6 +79,7 @@ class _Reference:
     windows: int
     retained_bytes: int
     entries: tuple[_ReferenceWindow, ...]
+    token_split_sha256: str | None
 
 
 def _logits(model, window, vocabulary):
@@ -89,22 +104,16 @@ def _capture_reference(model, options):
     spec = _configuration(model.config, 4)
     if options.context_size > spec.context:
         raise ValueError("Logit validation exceeds the decoder context limit")
-    corpus = iter_stock_token_documents(
-        options.documents,
-        vocabulary_size=spec.vocabulary,
-        max_line_bytes=options.max_line_bytes,
-        max_document_tokens=options.max_document_tokens,
-    )
-    windows = (
-        window
-        for doc in corpus
-        for window in iter_causal_windows(
-            doc, context_size=options.context_size, stride=options.stride
-        )
-    )
     entries = []
     used = seen = 0
-    with closing(corpus):
+    with options._source().open("held_out", spec.vocabulary) as (corpus, provenance):
+        windows = (
+            window
+            for doc in corpus
+            for window in iter_causal_windows(
+                doc, context_size=options.context_size, stride=options.stride
+            )
+        )
         for window in islice(windows, options.max_windows):
             seen += 1
             targets = int(window.score_mask.sum())
@@ -126,7 +135,9 @@ def _capture_reference(model, options):
             )
     if not entries:
         raise ValueError("Validation needs a scored next-token target")
-    return _Reference(options, seen, used, tuple(entries))
+    return _Reference(
+        options, seen, used, tuple(entries), provenance.get("token_split_sha256")
+    )
 
 
 @dataclass(frozen=True)
@@ -145,6 +156,7 @@ class StockLogitReport:
     outside_tolerance: int
     top1_changes: int
     require_top1: bool
+    token_split_sha256: str | None = None
 
     @property
     def accepted(self):
@@ -189,4 +201,5 @@ def _compare_reference(model, reference):
         outside_tolerance=violations,
         top1_changes=changes,
         require_top1=options.require_top1,
+        token_split_sha256=reference.token_split_sha256,
     )

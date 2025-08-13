@@ -5,7 +5,7 @@ from dataclasses import replace
 import pytest
 import torch
 
-from quik import load_stock_model
+from quik import TokenSplit, load_stock_model, split_token_documents
 from quik.stock_validation import StockLogitCheck, _capture_reference
 
 
@@ -139,3 +139,44 @@ def test_invalid_or_changed_validation_outputs_are_rejected(decoder, check):
     model.lm_head.weight.detach()[0] = torch.nan
     with pytest.raises(ValueError, match="Non-finite"):
         _compare_reference(model, reference)
+
+
+def test_held_out_logit_reference_keeps_the_original_verified_manifest(
+    decoder, tmp_path
+):
+    from quik.stock_validation import _compare_reference
+
+    rows = tmp_path / "raw.jsonl"
+    rows.write_bytes(b"[1,2]\n[12,2]\n[0,2]\n[1,23]\n")
+    root = tmp_path / "tokens"
+    report = split_token_documents(
+        rows, root, split=TokenSplit(fit=9, ranking=0, seed=7), vocabulary_size=61
+    )
+    opts = StockLogitCheck.from_split(
+        root, context_size=4, expected_split_sha256=report.sha256
+    )
+    model = load_stock_model(decoder)
+    reference = _capture_reference(model, opts)
+    assert [entry.window.input_ids.tolist() for entry in reference.entries] == [
+        [12, 2],
+        [1, 23],
+    ]
+    with pytest.raises(ValueError, match="Manifest SHA"):
+        _capture_reference(model, replace(opts, expected_split_sha256="a" * 64))
+    with pytest.raises(ValueError, match="combined output"):
+        _capture_reference(model, replace(opts, max_split_bytes=12))
+    (root / "fit.jsonl").write_bytes(b"[0,2]\n[1,2]\n")
+    with pytest.raises(ValueError, match="differ for fit"):
+        _capture_reference(model, replace(opts, max_windows=1))
+    replay = _compare_reference(model, reference)
+    assert replay.accepted and replay.scored_tokens == 2
+    assert replay.token_split_sha256 == report.sha256
+
+
+def test_logit_reference_requires_one_input(check):
+    with pytest.raises(ValueError, match="either token documents"):
+        replace(check, token_split="parts")
+    with pytest.raises(ValueError, match="either token documents"):
+        replace(check, documents=None)
+    with pytest.raises(ValueError, match="split digest"):
+        replace(check, expected_split_sha256="a" * 64)
