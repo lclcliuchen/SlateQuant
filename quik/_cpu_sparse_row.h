@@ -2,6 +2,7 @@
 #define QUIK_CPU_SPARSE_ROW_H
 
 #include <array>
+#include <cstring>
 
 #include "_cpu_packed_row.h"
 
@@ -74,6 +75,30 @@ inline int8x16x4_t activation_lanes(const std::uint8_t *activations,
   return {{vld1q_s8(codes), vld1q_s8(codes + 16), vld1q_s8(codes + 32),
            vld1q_s8(codes + 48)}};
 }
+
+template <bool PackedActivation>
+inline int8x16x2_t activation_half_lanes(const std::uint8_t *activations,
+                                         int quartet) {
+  if constexpr (PackedActivation) {
+    const auto block = load_pairs<true>(activations, 2 * quartet);
+    return {{vzip1q_s8(block.val[0], block.val[1]),
+             vzip2q_s8(block.val[0], block.val[1])}};
+  }
+  const auto *codes =
+      reinterpret_cast<const std::int8_t *>(activations) + 4 * quartet;
+  return {{vld1q_s8(codes), vld1q_s8(codes + 16)}};
+}
+
+template <bool PackedWeight>
+inline int8x8x2_t load_half_weight_pairs(const std::uint8_t *weights,
+                                         int quartet) {
+  if constexpr (PackedWeight) {
+    const auto bytes = vld1_u8(weights + quartet);
+    const auto low = vreinterpret_s8_u8(vshl_n_u8(bytes, 4));
+    return {{vshr_n_s8(low, 4), vshr_n_s8(vreinterpret_s8_u8(bytes), 4)}};
+  }
+  return vld2_s8(reinterpret_cast<const std::int8_t *>(weights) + 2 * quartet);
+}
 #endif
 
 template <bool PackedWeight, bool PackedActivation, bool WeightSum,
@@ -122,20 +147,53 @@ inline void sparse_row_products(const std::uint8_t *weights,
     dots[row] += vaddvq_s32(products[row]);
   }
 #endif
-  for (; quartet < full_quartets; ++quartet) {
-    const auto selection = (masks[quartet / 2] >> (4 * (quartet % 2))) & 15;
-    const auto first = signed_lane<PackedWeight>(weights, 2 * quartet);
-    const auto second = signed_lane<PackedWeight>(weights, 2 * quartet + 1);
-    for (std::size_t row = 0; row < Rows; ++row) {
-      dots[row] += first * signed_lane<PackedActivation>(
-                               activations[row],
-                               4 * quartet + FirstRetainedLane[selection]) +
-                   second * signed_lane<PackedActivation>(
-                                activations[row],
-                                4 * quartet + SecondRetainedLane[selection]);
+  if (quartet < full_quartets) {
+#if defined(__aarch64__) && defined(__ARM_FEATURE_DOTPROD)
+    if (quartet + 8 <= full_quartets) {
+      std::uint8_t mask_bytes[8]{};
+      std::memcpy(mask_bytes, masks + quartet / 2, 4);
+      const auto bytes = vld1_u8(mask_bytes);
+      const auto selections =
+          vzip_u8(vand_u8(bytes, nibble), vshr_n_u8(bytes, 4)).val[0];
+      const auto weight =
+          load_half_weight_pairs<PackedWeight>(weights, quartet);
+      const auto base = vget_low_u8(bases);
+      const auto first_indices =
+          vadd_u8(base, vqtbl1_u8(first_table, selections));
+      const auto second_indices =
+          vadd_u8(base, vqtbl1_u8(second_table, selections));
+      for (std::size_t row = 0; row < Rows; ++row) {
+        const auto activation =
+            activation_half_lanes<PackedActivation>(activations[row], quartet);
+        auto partial = vdup_n_s32(0);
+        partial = vdot_s32(partial, weight.val[0],
+                           vqtbl2_s8(activation, first_indices));
+        partial = vdot_s32(partial, weight.val[1],
+                           vqtbl2_s8(activation, second_indices));
+        dots[row] += vaddv_s32(partial);
+      }
+      if constexpr (WeightSum) {
+        weight_sum +=
+            int(vaddlv_s8(weight.val[0])) + int(vaddlv_s8(weight.val[1]));
+      }
+      quartet += 8;
     }
-    if constexpr (WeightSum) {
-      weight_sum += first + second;
+#endif
+    for (; quartet < full_quartets; ++quartet) {
+      const auto selection = (masks[quartet / 2] >> (4 * (quartet % 2))) & 15;
+      const auto first = signed_lane<PackedWeight>(weights, 2 * quartet);
+      const auto second = signed_lane<PackedWeight>(weights, 2 * quartet + 1);
+      for (std::size_t row = 0; row < Rows; ++row) {
+        dots[row] += first * signed_lane<PackedActivation>(
+                                 activations[row],
+                                 4 * quartet + FirstRetainedLane[selection]) +
+                     second * signed_lane<PackedActivation>(
+                                  activations[row],
+                                  4 * quartet + SecondRetainedLane[selection]);
+      }
+      if constexpr (WeightSum) {
+        weight_sum += first + second;
+      }
     }
   }
   const auto remaining = width % 4;

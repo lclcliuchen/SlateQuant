@@ -472,7 +472,10 @@ def _sparse_arrays(inputs, width, activation_bits, weight_bits, mode):
     return args, expected
 
 
-@pytest.mark.parametrize(("inputs", "width"), [(1, 1), (33, 33), (131, 64), (133, 132)])
+@pytest.mark.parametrize(
+    ("inputs", "width"),
+    [(1, 1), (31, 31), (32, 32), (33, 33), (96, 96), (131, 64), (133, 132), (161, 128)],
+)
 @pytest.mark.parametrize("activation_bits", [4, 8])
 @pytest.mark.parametrize("weight_bits", [4, 8])
 @pytest.mark.parametrize("mode", ["symmetric", "affine", "min-offset"])
@@ -943,16 +946,17 @@ def test_native_sparse_and_dense_projections_share_activation_groups(
 
 
 @pytest.mark.parametrize(
-    ("bits", "precision", "rows"), [(4, "float16", 3), (8, "bfloat16", 4)]
+    ("bits", "precision", "rows", "width"),
+    [(4, "float16", 3, 32), (8, "bfloat16", 4, 96)],
 )
 def test_native_sparse_min_offset_batches_use_contiguous_slices_with_offsets(
-    monkeypatch, bits, precision, rows
+    monkeypatch, bits, precision, rows, width
 ):
     rng = torch.Generator().manual_seed(628183)
     layer = PackedProjection.from_weight(
         torch.randn(19, 133, generator=rng),
         bits=bits,
-        group_size=64,
+        group_size=width,
         activation_mode="min-offset",
         activation_dtype=precision,
         sparsity="2:4",
