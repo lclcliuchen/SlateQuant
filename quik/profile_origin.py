@@ -47,6 +47,39 @@ class ProfileOrigin:
         """Number of covered windows, excluding any gaps."""
         return sum(stop - start for start, stop in self.window_ranges)
 
+    def as_dict(self):
+        """Emit JSON-compatible provenance without dataset paths or raw IDs."""
+        return {
+            "token_split_sha256": self.token_split_sha256,
+            "token_split_role": "fit",
+            "context_size": self.context_size,
+            "window_ranges": [list(pair) for pair in self.window_ranges],
+        }
+
+    @classmethod
+    def from_dict(cls, data):
+        """Read only the canonical shape of a fit-window record."""
+        if (
+            not isinstance(data, dict)
+            or set(data)
+            != {
+                "token_split_sha256",
+                "token_split_role",
+                "context_size",
+                "window_ranges",
+            }
+            or data["token_split_role"] != "fit"
+        ):
+            raise ValueError("Invalid fit profile origin")
+        ranges = data["window_ranges"]
+        if not isinstance(ranges, list) or any(
+            not isinstance(pair, list) for pair in ranges
+        ):
+            raise ValueError("Expected an array of profile window ranges")
+        return cls(
+            data["token_split_sha256"], data["context_size"], tuple(map(tuple, ranges))
+        )
+
     def combine(self, other):
         """Union disjoint ranges and reject repeated observations."""
         if not isinstance(other, ProfileOrigin):

@@ -75,3 +75,34 @@ def test_overlap_is_rejected_in_both_orders(pair):
     for left, right in ((a, b), (b, a)):
         with pytest.raises(ValueError, match="overlap"):
             left.combine(right)
+
+
+def test_wire_fields_have_no_aliases_to_the_immutable_ranges():
+    origin = span((0, 3), (4, 9))
+    data = origin.as_dict()
+    assert data == {
+        "token_split_sha256": SHA,
+        "token_split_role": "fit",
+        "context_size": 8,
+        "window_ranges": [[0, 3], [4, 9]],
+    }
+    assert ProfileOrigin.from_dict(data) == origin
+    data["window_ranges"][0][1] = 2
+    assert origin.windows == 8
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        {"token_split_role": "ranking"},
+        {"token_split_role": "held_out"},
+        {"extra": 42},
+        {"window_ranges": ""},
+        {"window_ranges": ["12"]},
+        {"window_ranges": [[1, 3], [2, 4]]},
+        {"context_size": False},
+    ],
+)
+def test_origin_wire_rejects_wrong_roles_and_invalid_ranges(fault):
+    with pytest.raises(ValueError):
+        ProfileOrigin.from_dict(span((1, 3)).as_dict() | fault)
