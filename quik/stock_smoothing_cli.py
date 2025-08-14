@@ -15,6 +15,7 @@ from .stock_smoothing import (
     smooth_stock_model,
 )
 from .stock_validation import StockLogitCheck
+from .text_cli import _split_arguments
 from .transformers_cli import _TEMPLATE_LIMIT
 
 
@@ -61,13 +62,33 @@ def _validation(args):
         )
         if getattr(args, name) is not None
     }
-    if args.validate is None:
+    if args.token_split is None:
+        if args.expect_split_sha256 is not None or args.max_split_bytes is not None:
+            raise ValueError("Split verification options require --token-split")
+    elif args.validate is not None:
+        raise ValueError("Choose either --token-split or --validate")
+    if args.validate is None and args.token_split is None:
         if options:
-            raise ValueError("Logit check options require --validate")
+            raise ValueError("Logit check options require --validate or --token-split")
         return None
     if "context_size" not in options:
-        raise ValueError("Supply --context-size with --validate")
+        raise ValueError("Supply --context-size with --validate or --token-split")
+    if args.token_split is not None:
+        if args.max_split_bytes is not None:
+            options["max_split_bytes"] = args.max_split_bytes
+        return StockLogitCheck.from_split(
+            args.token_split, expected_split_sha256=args.expect_split_sha256, **options
+        )
     return StockLogitCheck(args.validate, **options)
+
+
+def _validation_report(result):
+    report = asdict(result)
+    if result.token_split_sha256 is None:
+        del report["token_split_sha256"]
+    else:
+        report["token_split_role"] = "held_out"
+    return report
 
 
 def _smooth(args):
@@ -91,7 +112,10 @@ def _smooth(args):
             **_limits(args),
         )
     except SmoothingValidationError as error:
-        report = {"status": "validation_failed", "validation": asdict(error.report)}
+        report = {
+            "status": "validation_failed",
+            "validation": _validation_report(error.report),
+        }
         print(json.dumps(report, indent=2, allow_nan=False))
         return 1
     report = {
@@ -102,7 +126,7 @@ def _smooth(args):
         "groups": [_scale_summary(scale) for scale in result.scales],
     }
     if result.validation is not None:
-        report["validation"] = asdict(result.validation)
+        report["validation"] = _validation_report(result.validation)
     receipt = save_stock_model(
         path,
         result.model,
@@ -159,6 +183,11 @@ def add_smoothing_commands(commands):
     smooth.add_argument("--max-profile-bytes", type=int, default=_DEFAULT_PROFILE_BYTES)
     smooth.add_argument(
         "--max-shard-bytes", type=int, help="Byte cap per output weight file."
+    )
+    _split_arguments(
+        smooth,
+        "Validate held-out logits from a verified token split before export.",
+        max_bytes=None,
     )
     checks = smooth.add_argument_group("held-out next-token checks")
     checks.add_argument(

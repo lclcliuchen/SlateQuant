@@ -15,7 +15,7 @@ from .token_split import TokenSplit, split_token_documents
 from .transformers_cli import _CONFIG_LIMIT, _json_file
 
 
-def _split_arguments(parser, purpose):
+def _split_arguments(parser, purpose, *, max_bytes=_DEFAULT_OUTPUT_BYTES):
     group = parser.add_argument_group("verified input")
     group.add_argument("--token-split", type=Path, help=purpose)
     group.add_argument(
@@ -26,7 +26,7 @@ def _split_arguments(parser, purpose):
     group.add_argument(
         "--max-split-bytes",
         type=int,
-        default=_DEFAULT_OUTPUT_BYTES,
+        default=max_bytes,
         help="Combined token file limit for a verified split.",
     )
 

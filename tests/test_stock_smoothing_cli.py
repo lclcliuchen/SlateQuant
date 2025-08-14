@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from quik import load_input_profiles
+from quik import TokenSplit, load_input_profiles, split_token_documents
 from quik.cli import main
 
 
@@ -195,6 +195,7 @@ def test_checked_export_honors_masks_and_overlap(smooth_args, tmp_path, capsys):
     report = json.loads(capsys.readouterr().out)
     assert report["status"] == "exported"
     validation = report["validation"]
+    assert "token_split_sha256" not in validation
     assert validation["scored_tokens"] == 4 and validation["windows"] == 2
     assert validation["top1_changes"] == validation["outside_tolerance"] == 0
     assert validation["require_top1"]
@@ -240,4 +241,54 @@ def test_failed_check_produces_metrics_without_a_checkpoint(
     report = json.loads(capsys.readouterr().out)
     assert report["status"] == "validation_failed" and "export" not in report
     assert report["validation"]["outside_tolerance"] > 0
+    assert not (tmp_path / "folded").exists()
+
+
+def test_checked_export_reports_the_same_split_as_profile_capture(
+    decoder, tmp_path, capsys
+):
+    docs = tmp_path / "tokens"
+    docs.write_bytes(b"[1,2]\n[12,2]\n[0,2]\n[1,23]\n")
+    folder = tmp_path / "split"
+    split = split_token_documents(
+        docs, folder, split=TokenSplit(fit=9, ranking=0, seed=7), vocabulary_size=61
+    )
+    archive = str(tmp_path / "profile")
+    output = tmp_path / "exported"
+    arguments = ["--all-blocks", "--context-size", "4", "--token-split", str(folder)]
+    pin = ["--expect-split-sha256", split.sha256]
+    main(["profile-stock", str(decoder), archive, "--smoothing-only", *arguments, *pin])
+    captured = json.loads(capsys.readouterr().out)
+    command = ["smooth-stock", str(decoder), archive, str(output), *arguments]
+    for flags, message in [
+        (["--expect-split-sha256", "f" * 64], "Manifest SHA"),
+        (["--max-split-bytes", "2"], "combined output"),
+        (["--validate", str(docs)], "Choose either"),
+    ]:
+        with pytest.raises(SystemExit):
+            main([*command, *flags])
+        assert message in capsys.readouterr().err
+        assert not output.exists()
+    assert main([*command, *pin]) == 0
+    report = json.loads(capsys.readouterr().out)["validation"]
+    assert report["scored_tokens"] == 2
+    assert (
+        report["token_split_sha256"] == split.sha256 == captured["token_split_sha256"]
+    )
+    assert (
+        captured["token_split_role"] == "fit"
+        and report["token_split_role"] == "held_out"
+    )
+    assert report["outside_tolerance"] == 0 and output.is_dir()
+
+
+@pytest.mark.parametrize(
+    "flags", [["--max-split-bytes", "1024"], ["--expect-split-sha256", "c" * 64]]
+)
+def test_check_options_must_be_enforced_before_export(
+    smooth_args, flags, tmp_path, capsys
+):
+    with pytest.raises(SystemExit):
+        main([*smooth_args, *flags])
+    assert "require --token-split" in capsys.readouterr().err
     assert not (tmp_path / "folded").exists()
