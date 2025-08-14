@@ -1,0 +1,66 @@
+"""Identify the exact fit windows contributing to decoder input statistics."""
+
+from dataclasses import dataclass
+from heapq import merge
+
+from ._shards import _valid_hash
+
+
+def _index(value, name):
+    if type(value) is not int or not 0 <= value < 1 << 63:
+        raise ValueError(f"Profile {name} must be a nonnegative int64")
+    return value
+
+
+@dataclass(frozen=True)
+class ProfileOrigin:
+    """Ranges of disjoint windows in the fit role of one token split.
+
+    Number windows from zero in document order. Each range includes its
+    start and excludes its stop. Empty documents have no windows. The
+    final short window of each nonempty document counts as one window.
+    """
+
+    token_split_sha256: str
+    context_size: int
+    window_ranges: tuple[tuple[int, int], ...]
+
+    def __post_init__(self):
+        if not _valid_hash(self.token_split_sha256):
+            raise ValueError("Expected a lowercase token split SHA-256")
+        if not _index(self.context_size, "context size"):
+            raise ValueError("Profile context size must be positive")
+        if not isinstance(self.window_ranges, tuple) or not self.window_ranges:
+            raise ValueError("Expected a nonempty tuple of profile window ranges")
+        previous = -1
+        for pair in self.window_ranges:
+            if not isinstance(pair, tuple) or len(pair) != 2:
+                raise ValueError("Expected a profile window range pair")
+            start = _index(pair[0], "window start")
+            stop = _index(pair[1], "window stop")
+            if start <= previous or start >= stop:
+                raise ValueError("Expected sorted, separate, nonempty profile ranges")
+            previous = stop
+
+    @property
+    def windows(self):
+        """Number of covered windows, excluding any gaps."""
+        return sum(stop - start for start, stop in self.window_ranges)
+
+    def combine(self, other):
+        """Union disjoint ranges and reject repeated observations."""
+        if not isinstance(other, ProfileOrigin):
+            raise TypeError("Expected another ProfileOrigin")
+        if self.token_split_sha256 != other.token_split_sha256:
+            raise ValueError("Input profiles use different token splits")
+        if self.context_size != other.context_size:
+            raise ValueError("Input profiles use different context sizes")
+        ranges = []
+        for start, stop in merge(self.window_ranges, other.window_ranges):
+            if ranges and start < ranges[-1][1]:
+                raise ValueError(f"Input profile windows overlap at index {start}")
+            if ranges and start == ranges[-1][1]:
+                ranges[-1] = (ranges[-1][0], stop)
+            else:
+                ranges.append((start, stop))
+        return ProfileOrigin(self.token_split_sha256, self.context_size, tuple(ranges))

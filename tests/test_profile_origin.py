@@ -1,0 +1,77 @@
+"""Canonical fit ranges and non-overlapping reduction across workers."""
+
+import itertools
+from dataclasses import replace
+
+import pytest
+
+from quik.profile_origin import ProfileOrigin
+
+SHA = "a" * 64
+
+
+def span(*pairs):
+    return ProfileOrigin(SHA, 8, pairs)
+
+
+@pytest.mark.parametrize(
+    "pairs",
+    [
+        (),
+        ((3, 3),),
+        ((3, 2),),
+        ((2, 5), (4, 6)),
+        ((1, 3), (3, 4)),
+        ((7, 12), (0, 2)),
+        ((-1, 2),),
+        ((0, 1 << 63),),
+        ((0, 1.0),),
+        ((False, 1),),
+        ((0,),),
+        ([0, 3],),
+        [(0, 3)],
+    ],
+)
+def test_invalid_profile_windows(pairs):
+    with pytest.raises(ValueError):
+        ProfileOrigin(SHA, 8, pairs)
+
+
+@pytest.mark.parametrize("digest", ["", 44, "U" * 64, "a" * 65, None])
+def test_origin_requires_exact_sha256(digest):
+    with pytest.raises(ValueError, match="SHA"):
+        ProfileOrigin(digest, 16, ((2, 3),))
+
+
+@pytest.mark.parametrize("width", [True, 0, 1 << 63, 32.0, -1])
+def test_origin_requires_a_positive_context(width):
+    with pytest.raises(ValueError, match="context"):
+        ProfileOrigin(SHA, width, ((2, 3),))
+
+
+def test_interleaved_window_groups_fill_gaps_in_any_order():
+    parts = (span((0, 3), (6, 7)), span((5, 6), (9, 12)), span((3, 5), (7, 9)))
+    assert [part.windows for part in parts] == [4, 4, 4]
+    for a, b, c in itertools.permutations(parts):
+        assert a.combine(b).combine(c) == span((0, 12)) == a.combine(b.combine(c))
+
+
+def test_origins_require_compatible_context_and_identity():
+    a = span((0, 8))
+    b = span((9, 16))
+    assert a.combine(b) == span((0, 8), (9, 16))
+    with pytest.raises(ValueError, match="context"):
+        a.combine(replace(b, context_size=16))
+    with pytest.raises(ValueError, match="token splits"):
+        a.combine(replace(b, token_split_sha256="b" * 64))
+    with pytest.raises(TypeError, match="ProfileOrigin"):
+        a.combine(None)
+
+
+@pytest.mark.parametrize("pair", [(4, 6), (2, 7), (5, 8), (4, 5), (1, 5), (9, 11)])
+def test_overlap_is_rejected_in_both_orders(pair):
+    a = span((4, 6), (8, 10))
+    b = span(pair)
+    for left, right in ((a, b), (b, a)):
+        with pytest.raises(ValueError, match="overlap"):
+            left.combine(right)
