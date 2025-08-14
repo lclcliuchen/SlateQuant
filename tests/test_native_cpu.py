@@ -946,15 +946,19 @@ def test_native_sparse_and_dense_projections_share_activation_groups(
 
 
 @pytest.mark.parametrize(
-    ("bits", "precision", "rows", "width"),
-    [(4, "float16", 3, 32), (8, "bfloat16", 4, 96)],
+    ("bits", "precision", "rows", "width", "inputs"),
+    [
+        (4, "float16", 3, 32, 133),
+        (8, "bfloat16", 4, 96, 133),
+        (8, "bfloat16", 3, 128, 161),
+    ],
 )
 def test_native_sparse_min_offset_batches_use_contiguous_slices_with_offsets(
-    monkeypatch, bits, precision, rows, width
+    monkeypatch, bits, precision, rows, width, inputs
 ):
     rng = torch.Generator().manual_seed(628183)
     layer = PackedProjection.from_weight(
-        torch.randn(19, 133, generator=rng),
+        torch.randn(19, inputs, generator=rng),
         bits=bits,
         group_size=width,
         activation_mode="min-offset",
@@ -969,7 +973,7 @@ def test_native_sparse_min_offset_batches_use_contiguous_slices_with_offsets(
         supplied[name] = shifted.view_as(original).copy_(original)
         assert supplied[name].is_contiguous() and supplied[name].storage_offset() == 1
     layer.load_state_dict(supplied, assign=True)
-    raw = torch.randn(rows * 133 + 1, generator=rng)[1:].reshape(rows, 133)
+    raw = torch.randn(rows * inputs + 1, generator=rng)[1:].reshape(rows, inputs)
     raw[:, 3] = 70000
     raw[:, 132] = -70000
     assert raw.is_contiguous() and raw.storage_offset() == 1
@@ -1004,7 +1008,7 @@ def test_native_sparse_min_offset_batches_use_contiguous_slices_with_offsets(
         assert torch.equal(
             layer(argument).view(torch.int32), expected.view(torch.int32)
         )
-    assert quantized == [(rows, 133)] * 2
+    assert quantized == [(rows, inputs)] * 2
     assert projected == [(rows, 8), (rows, bits)]
 
 

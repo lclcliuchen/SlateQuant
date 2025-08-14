@@ -102,7 +102,7 @@ inline int8x8x2_t load_half_weight_pairs(const std::uint8_t *weights,
 #endif
 
 template <bool PackedWeight, bool PackedActivation, bool WeightSum,
-          std::size_t Rows>
+          bool ShortTail, std::size_t Rows>
 inline void sparse_row_products(const std::uint8_t *weights,
                                 const std::uint8_t *const (&activations)[Rows],
                                 const std::uint8_t *masks, int width,
@@ -147,53 +147,50 @@ inline void sparse_row_products(const std::uint8_t *weights,
     dots[row] += vaddvq_s32(products[row]);
   }
 #endif
-  if (quartet < full_quartets) {
 #if defined(__aarch64__) && defined(__ARM_FEATURE_DOTPROD)
-    if (quartet + 8 <= full_quartets) {
-      std::uint8_t mask_bytes[8]{};
-      std::memcpy(mask_bytes, masks + quartet / 2, 4);
-      const auto bytes = vld1_u8(mask_bytes);
-      const auto selections =
-          vzip_u8(vand_u8(bytes, nibble), vshr_n_u8(bytes, 4)).val[0];
-      const auto weight =
-          load_half_weight_pairs<PackedWeight>(weights, quartet);
-      const auto base = vget_low_u8(bases);
-      const auto first_indices =
-          vadd_u8(base, vqtbl1_u8(first_table, selections));
-      const auto second_indices =
-          vadd_u8(base, vqtbl1_u8(second_table, selections));
-      for (std::size_t row = 0; row < Rows; ++row) {
-        const auto activation =
-            activation_half_lanes<PackedActivation>(activations[row], quartet);
-        auto partial = vdup_n_s32(0);
-        partial = vdot_s32(partial, weight.val[0],
-                           vqtbl2_s8(activation, first_indices));
-        partial = vdot_s32(partial, weight.val[1],
-                           vqtbl2_s8(activation, second_indices));
-        dots[row] += vaddv_s32(partial);
-      }
-      if constexpr (WeightSum) {
-        weight_sum +=
-            int(vaddlv_s8(weight.val[0])) + int(vaddlv_s8(weight.val[1]));
-      }
-      quartet += 8;
+  if (ShortTail && quartet + 8 <= full_quartets) {
+    std::uint8_t mask_bytes[8]{};
+    std::memcpy(mask_bytes, masks + quartet / 2, 4);
+    const auto bytes = vld1_u8(mask_bytes);
+    const auto selections =
+        vzip_u8(vand_u8(bytes, nibble), vshr_n_u8(bytes, 4)).val[0];
+    const auto weight = load_half_weight_pairs<PackedWeight>(weights, quartet);
+    const auto base = vget_low_u8(bases);
+    const auto first_indices =
+        vadd_u8(base, vqtbl1_u8(first_table, selections));
+    const auto second_indices =
+        vadd_u8(base, vqtbl1_u8(second_table, selections));
+    for (std::size_t row = 0; row < Rows; ++row) {
+      const auto activation =
+          activation_half_lanes<PackedActivation>(activations[row], quartet);
+      auto partial = vdup_n_s32(0);
+      partial = vdot_s32(partial, weight.val[0],
+                         vqtbl2_s8(activation, first_indices));
+      partial = vdot_s32(partial, weight.val[1],
+                         vqtbl2_s8(activation, second_indices));
+      dots[row] += vaddv_s32(partial);
     }
+    if constexpr (WeightSum) {
+      weight_sum +=
+          int(vaddlv_s8(weight.val[0])) + int(vaddlv_s8(weight.val[1]));
+    }
+    quartet += 8;
+  }
 #endif
-    for (; quartet < full_quartets; ++quartet) {
-      const auto selection = (masks[quartet / 2] >> (4 * (quartet % 2))) & 15;
-      const auto first = signed_lane<PackedWeight>(weights, 2 * quartet);
-      const auto second = signed_lane<PackedWeight>(weights, 2 * quartet + 1);
-      for (std::size_t row = 0; row < Rows; ++row) {
-        dots[row] += first * signed_lane<PackedActivation>(
-                                 activations[row],
-                                 4 * quartet + FirstRetainedLane[selection]) +
-                     second * signed_lane<PackedActivation>(
-                                  activations[row],
-                                  4 * quartet + SecondRetainedLane[selection]);
-      }
-      if constexpr (WeightSum) {
-        weight_sum += first + second;
-      }
+  for (; quartet < full_quartets; ++quartet) {
+    const auto selection = (masks[quartet / 2] >> (4 * (quartet % 2))) & 15;
+    const auto first = signed_lane<PackedWeight>(weights, 2 * quartet);
+    const auto second = signed_lane<PackedWeight>(weights, 2 * quartet + 1);
+    for (std::size_t row = 0; row < Rows; ++row) {
+      dots[row] += first * signed_lane<PackedActivation>(
+                               activations[row],
+                               4 * quartet + FirstRetainedLane[selection]) +
+                   second * signed_lane<PackedActivation>(
+                                activations[row],
+                                4 * quartet + SecondRetainedLane[selection]);
+    }
+    if constexpr (WeightSum) {
+      weight_sum += first + second;
     }
   }
   const auto remaining = width % 4;
@@ -219,7 +216,7 @@ inline void sparse_row_products(const std::uint8_t *weights,
 }
 
 template <bool PackedWeight, bool PackedActivation, bool WeightSum,
-          std::size_t Rows>
+          std::size_t Rows, bool ShortTail>
 inline void project_sparse(const RowProjection &row,
                            const std::uint8_t *masks) {
   const auto width = std::size_t(row.width);
@@ -239,7 +236,7 @@ inline void project_sparse(const RowProjection &row,
       }
       std::int32_t dots[Rows]{};
       std::int32_t weight_sum = 0;
-      sparse_row_products<PackedWeight, PackedActivation, WeightSum>(
+      sparse_row_products<PackedWeight, PackedActivation, WeightSum, ShortTail>(
           row.weights + index * weight_stride, activations,
           masks + index * mask_stride, lanes, dots, weight_sum);
       for (std::size_t r = 0; r < Rows; ++r) {
@@ -253,20 +250,35 @@ inline void project_sparse(const RowProjection &row,
   }
 }
 
+template <bool PackedWeight, std::size_t Rows, bool ShortTail>
+inline void project_sparse_rows(const RowProjection &row,
+                                const std::uint8_t *masks,
+                                int activation_bits) {
+  if (activation_bits == 4) {
+    if (row.zero_points != nullptr) {
+      project_sparse<PackedWeight, true, true, Rows, ShortTail>(row, masks);
+    } else {
+      project_sparse<PackedWeight, true, false, Rows, ShortTail>(row, masks);
+    }
+  } else if (row.zero_points != nullptr) {
+    project_sparse<PackedWeight, false, true, Rows, ShortTail>(row, masks);
+  } else {
+    project_sparse<PackedWeight, false, false, Rows, ShortTail>(row, masks);
+  }
+}
+
 template <bool PackedWeight, std::size_t Rows = 1>
 inline void project_sparse_row(const RowProjection &row,
                                const std::uint8_t *masks, int activation_bits) {
-  if (activation_bits == 4) {
-    if (row.zero_points != nullptr) {
-      project_sparse<PackedWeight, true, true, Rows>(row, masks);
-    } else {
-      project_sparse<PackedWeight, true, false, Rows>(row, masks);
-    }
-  } else if (row.zero_points != nullptr) {
-    project_sparse<PackedWeight, false, true, Rows>(row, masks);
-  } else {
-    project_sparse<PackedWeight, false, false, Rows>(row, masks);
+#if defined(__aarch64__) && defined(__ARM_FEATURE_DOTPROD)
+  const auto width = std::size_t(row.width);
+  const auto last = row.inputs - (row.groups - 1) * width;
+  if ((row.groups > 1 && width % 64 >= 32) || last % 64 >= 32) {
+    project_sparse_rows<PackedWeight, Rows, true>(row, masks, activation_bits);
+    return;
   }
+#endif
+  project_sparse_rows<PackedWeight, Rows, false>(row, masks, activation_bits);
 }
 
 }  // namespace quik::cpu
