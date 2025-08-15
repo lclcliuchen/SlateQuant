@@ -10,6 +10,7 @@ from torch import nn
 
 from quik import (
     LayerCalibrationOptions,
+    ProfileOrigin,
     calibrate_model,
     merge_input_profiles,
     profile_model_inputs,
@@ -279,3 +280,38 @@ def test_profile_moment_digest_compares_rows_across_different_readers():
     assert replace(left, calls=2).statistics_sha256 != left.statistics_sha256
     other = profile_model_inputs(model, ["left"], [rows + 1])["left"]
     assert other.statistics_sha256 != left.statistics_sha256
+
+
+def test_profile_origins_prevent_adding_overlapping_rows():
+    model = SharedStack().eval()
+    parts = []
+    for start in (0, 2, 1):
+        stats = profile_model_inputs(model, ["left", "right"], [torch.ones(3, 7)])
+        origin = ProfileOrigin("a" * 64, 4, ((start, start + 1),))
+        parts.append(
+            {name: replace(item, origin=origin) for name, item in stats.items()}
+        )
+    joined = merge_input_profiles(parts)
+    for name, item in joined.items():
+        assert item.origin == ProfileOrigin("a" * 64, 4, ((0, 3),))
+        assert (
+            item.statistics_sha256
+            == merge_input_profiles([stats] * 3)[name].statistics_sha256
+        )
+    with pytest.raises(ValueError, match="overlap"):
+        merge_input_profiles([*parts, parts[0]])
+    for first, second in ((parts[0], stats), (stats, parts[0])):
+        with pytest.raises(ValueError, match="verified and unverified"):
+            merge_input_profiles([first, second])
+    with pytest.raises(ValueError, match="same origin"):
+        merge_input_profiles([{"left": parts[0]["left"], "right": parts[2]["right"]}])
+
+
+def test_profile_counts_must_cover_their_claimed_windows():
+    item = profile_model_inputs(SharedStack(), ["right"], [torch.ones(4, 7)])["right"]
+    with pytest.raises(TypeError, match="ProfileOrigin"):
+        replace(item, origin="fit")
+    with pytest.raises(ValueError, match="counts"):
+        replace(item, origin=ProfileOrigin("a" * 64, 4, ((0, 2),)))
+    with pytest.raises(ValueError, match="counts"):
+        replace(item, origin=ProfileOrigin("a" * 64, 3, ((2, 3),)))

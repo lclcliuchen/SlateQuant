@@ -17,6 +17,7 @@ from .model_calibration import (
     _observe_inputs,
     _positive_integer,
 )
+from .profile_origin import ProfileOrigin
 from .projection import _residual_count
 
 _DEFAULT_PROFILE_BYTES = 64 << 20
@@ -73,6 +74,7 @@ class LayerInputProfile:
     parameter_sha256: str
     _peak_bytes: bytes = field(repr=False)
     _square_bytes: bytes = field(repr=False)
+    origin: ProfileOrigin | None = None
 
     def __post_init__(self):
         _validate_binding(self.binding)
@@ -80,6 +82,14 @@ class LayerInputProfile:
         for value, label in ((self.calls, "calls"), (self.rows, "rows")):
             if type(value) is not int or not 0 < value < 1 << 63:
                 raise ValueError(f"Profile {label} must be a positive int64")
+        if self.origin is not None:
+            if not isinstance(self.origin, ProfileOrigin):
+                raise TypeError("Expected a ProfileOrigin for a verified fit profile")
+            if (
+                self.calls < self.origin.windows
+                or not self.calls <= self.rows <= self.calls * self.origin.context_size
+            ):
+                raise ValueError("Inconsistent profile counts and fit windows")
         if (
             not isinstance(self.parameter_sha256, str)
             or len(self.parameter_sha256) != 64
@@ -147,9 +157,13 @@ def _profile_set(profiles, limit):
     selected = {}
     used = 0
     owners = set()
+    origin = None
     for name, item in profiles.items():
         if not isinstance(item, LayerInputProfile) or name != item.binding.name:
             raise ValueError("Profile keys must match their registered layer names")
+        if selected and item.origin != origin:
+            raise ValueError("All input profile layers must have the same origin")
+        origin = item.origin
         if not owners.isdisjoint(item.binding.paths):
             raise ValueError("Multiple input profiles describe the same projection")
         owners.update(item.binding.paths)
@@ -208,6 +222,8 @@ def merge_input_profiles(parts, *, max_profile_bytes=_DEFAULT_PROFILE_BYTES):
     Add squared magnitudes before normalization. This gives each activation
     row equal weight even when partition lengths differ. All parts must
     reference identical named projections, aliases, parameters and biases.
+    Verified inputs must cover disjoint windows of the same split at the
+    same context size. Their union retains its complete range information.
     """
     limit = _positive_integer(max_profile_bytes, "Profile byte limit")
     merged = None
@@ -218,6 +234,12 @@ def merge_input_profiles(parts, *, max_profile_bytes=_DEFAULT_PROFILE_BYTES):
             continue
         if merged.keys() != selected.keys():
             raise ValueError(f"Profile part {number} has a different layer set")
+        origin = next(iter(merged.values())).origin
+        incoming = next(iter(selected.values())).origin
+        if (origin is None) != (incoming is None):
+            raise ValueError("Cannot merge verified and unverified profile parts")
+        if origin is not None:
+            origin = origin.combine(incoming)
         for name, item in selected.items():
             previous = merged[name]
             if (
@@ -237,6 +259,7 @@ def merge_input_profiles(parts, *, max_profile_bytes=_DEFAULT_PROFILE_BYTES):
             )
             merged[name] = replace(
                 previous,
+                origin=origin,
                 rows=previous.rows + item.rows,
                 calls=previous.calls + item.calls,
                 _peak_bytes=peaks.astype("<f4", copy=False).tobytes(),

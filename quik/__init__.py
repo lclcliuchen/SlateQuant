@@ -39,6 +39,7 @@ from .model_calibration import (
 )
 from .prepared import PreparedActivations
 from .profile_archive import load_input_profiles, save_input_profiles
+from .profile_origin import ProfileOrigin
 from .profile_selection import bind_input_profiles
 from .profiles import (
     LayerInputProfile,
@@ -121,6 +122,7 @@ __all__ = [
     "PrecisionCandidate",
     "PrecisionTrial",
     "PreparedActivations",
+    "ProfileOrigin",
     "ProgressiveCalibrationResult",
     "ProgressiveStageReport",
     "ProjectionBindingPlan",

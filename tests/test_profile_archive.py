@@ -2,6 +2,7 @@
 
 import json
 import struct
+from dataclasses import replace
 from hashlib import sha256
 
 import numpy as np
@@ -9,7 +10,12 @@ import pytest
 import torch
 from torch import nn
 
-from quik import load_input_profiles, profile_model_inputs, save_input_profiles
+from quik import (
+    ProfileOrigin,
+    load_input_profiles,
+    profile_model_inputs,
+    save_input_profiles,
+)
 
 
 @pytest.fixture
@@ -115,4 +121,62 @@ def test_recomputed_checksum_cannot_override_profile_semantics(
     changed = b"QUIKAP01" + len(data).to_bytes(4, "little") + data + payload
     path.write_bytes(changed + sha256(changed).digest())
     with pytest.raises(ValueError):
+        load_input_profiles(path)
+
+
+def test_window_origin_round_trip_keeps_legacy_payload_unchanged(tmp_path, profiles):
+    origin = ProfileOrigin("a" * 64, 8, ((7, 8),))
+    scoped = {name: replace(item, origin=origin) for name, item in profiles.items()}
+    plain, bound = tmp_path / "plain", tmp_path / "bound"
+    save_input_profiles(plain, profiles)
+    save_input_profiles(bound, scoped)
+    assert load_input_profiles(plain) == profiles
+    recovered = load_input_profiles(bound)
+    assert recovered == scoped
+    assert recovered["0"].origin is recovered["1"].origin
+
+    def wire(path, magic):
+        raw = path.read_bytes()
+        assert raw[:8] == magic and sha256(raw[:-32]).digest() == raw[-32:]
+        stop = 12 + int.from_bytes(raw[8:12], "little")
+        return json.loads(raw[12:stop]), raw[stop:-32]
+
+    old, old_values = wire(plain, b"QUIKAP01")
+    current, new_values = wire(bound, b"QUIKAP02")
+    assert current == {**old, "origin": origin.as_dict()}
+    assert old_values == new_values
+
+
+@pytest.mark.parametrize(
+    "fault", ["version", "stripped", "different-role", "rows", "malformed", "injected"]
+)
+def test_origin_cannot_be_dropped_or_relabelled_by_a_header_mixup(
+    tmp_path, profiles, fault
+):
+    path = tmp_path / "stats"
+    origin = ProfileOrigin("a" * 64, 8, ((7, 8),))
+    save_input_profiles(
+        path, {name: replace(item, origin=origin) for name, item in profiles.items()}
+    )
+    raw = path.read_bytes()
+    end = 12 + int.from_bytes(raw[8:12], "little")
+    data = json.loads(raw[12:end])
+    if fault == "version":
+        magic = b"QUIKAP01"
+    else:
+        magic = b"QUIKAP02"
+        if fault == "stripped":
+            del data["origin"]
+        elif fault == "different-role":
+            data["origin"]["token_split_role"] = "held_out"
+        elif fault == "rows":
+            data["origin"]["window_ranges"] = [[7, 9]]
+        elif fault == "malformed":
+            data["origin"] = None
+        else:
+            data["layers"][0]["origin"] = data["origin"]
+    blob = json.dumps(data).encode()
+    changed = magic + len(blob).to_bytes(4, "little") + blob + raw[end:-32]
+    path.write_bytes(changed + sha256(changed).digest())
+    with pytest.raises(ValueError, match="profile"):
         load_input_profiles(path)
