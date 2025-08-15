@@ -1,16 +1,19 @@
 """Full-stream activation statistics for local decoder layers."""
 
 import json
+from dataclasses import replace
 
 import pytest
 import torch
 
 from quik import (
     LayerCalibrationOptions,
+    ProfileOrigin,
     StockBlockPlan,
     TokenSplit,
     load_model_checkpoint,
     load_stock_model,
+    merge_input_profiles,
     pack_stock_checkpoint,
     profile_stock_inputs,
     rank_profile_columns,
@@ -244,7 +247,60 @@ def test_profiles_replay_only_the_verified_fit_rows(
         decoder, token_split=folder, expected_split_sha256=split.sha256, **opts
     )
     assert {item.rows for item in profiles.values()} == {4}
-    assert profiles == profile_stock_inputs(decoder, folder / "fit.jsonl", **opts)
+    assert {p.origin for p in profiles.values()} == {
+        ProfileOrigin(split.sha256, 4, ((0, 2),))
+    }
+    unbound = {name: replace(item, origin=None) for name, item in profiles.items()}
+    assert unbound == profile_stock_inputs(decoder, folder / "fit.jsonl", **opts)
     (folder / "heldout.jsonl").unlink()
     with pytest.raises(ValueError, match=r"missing heldout\.jsonl"):
         profile_stock_inputs(decoder, token_split=folder, max_windows=1, **opts)
+
+
+def test_verified_profiles_keep_consumed_window_ranges_through_merging(
+    tmp_path, decoder, corpus
+):
+    corpus.write_bytes(b"[]\n[1,2]\n[12,2]\n[0,2]\n[1,23]\n")
+    folder = tmp_path / "split"
+    split = split_token_documents(
+        corpus, folder, split=TokenSplit(fit=9, ranking=0, seed=7), vocabulary_size=61
+    )
+
+    def capture(first, count):
+        return profile_stock_inputs(
+            decoder,
+            token_split=folder,
+            context_size=1,
+            start_window=first,
+            max_windows=count,
+            layers=[_QUERY, _DOWN],
+        )
+
+    full = capture(0, 32)
+    left, middle, right = capture(0, 1), capture(1, 2), capture(3, 32)
+    assert right[_QUERY].origin == ProfileOrigin(split.sha256, 1, ((3, 4),))
+    partial = merge_input_profiles([right, left])
+    assert partial[_QUERY].origin.window_ranges == ((0, 1), (3, 4))
+    merged = merge_input_profiles([partial, middle])
+    assert merged.keys() == full.keys()
+    for key, expected in full.items():
+        assert (
+            expected.origin
+            == merged[key].origin
+            == ProfileOrigin(split.sha256, 1, ((0, 4),))
+        )
+        assert expected.calls == merged[key].calls == 4
+        assert torch.equal(merged[key].peaks, expected.peaks)
+        torch.testing.assert_close(
+            merged[key].square_sums, expected.square_sums, atol=0, rtol=1e-14
+        )
+    with pytest.raises(ValueError, match="overlap"):
+        merge_input_profiles([left, capture(0, 2)])
+    with pytest.raises(ValueError, match="at least one batch"):
+        capture(4, 5)
+
+
+@pytest.mark.parametrize("start", [-1, False, 1.5, 1 << 63, (1 << 63) - 1])
+def test_bad_profile_offset_never_loads_model(start):
+    with pytest.raises(ValueError, match="window (start|stop)"):
+        profile_stock_inputs("missing", "absent", context_size=4, start_window=start)

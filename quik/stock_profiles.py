@@ -1,5 +1,7 @@
 """Capture decoder input statistics from a bounded local token stream."""
 
+from dataclasses import replace
+
 from ._stock_inputs import StockInput
 from ._token_records import (
     _DEFAULT_DOCUMENT_TOKENS,
@@ -8,6 +10,7 @@ from ._token_records import (
 from .checkpoint import _DEFAULT_TENSOR_LIMIT
 from .generation import _configuration
 from .model_calibration import _positive_integer
+from .profile_origin import ProfileOrigin, _index
 from .profiles import _DEFAULT_PROFILE_BYTES, profile_model_inputs
 from .stock_blocks import StockBlockPlan
 from .stock_calibration import _backbone, _inputs
@@ -26,6 +29,7 @@ def profile_stock_inputs(
     layers=None,
     blocks=None,
     smoothing_only=False,
+    start_window=0,
     max_windows=32,
     max_profile_bytes=_DEFAULT_PROFILE_BYTES,
     max_template_bytes=_TEMPLATE_LIMIT,
@@ -38,6 +42,9 @@ def profile_stock_inputs(
     Read token documents in disjoint windows, preserving short tails. Every
     input token contributes to the statistics, including unscored prompts.
     Pass token_split instead of documents to profile just the verified fit set.
+    Skip start_window complete windows across document boundaries and
+    collect at most max_windows more. A verified capture records exactly
+    which windows contributed, including any short final windows.
     With smoothing_only, check each normalization fan-out and profile just
     its direct consumers in the selected blocks.
     The returned mapping can be saved, merged or ranked directly.
@@ -57,6 +64,7 @@ def profile_stock_inputs(
         layers=layers,
         blocks=blocks,
         smoothing_only=smoothing_only,
+        start_window=start_window,
         max_windows=max_windows,
         max_profile_bytes=max_profile_bytes,
         max_template_bytes=max_template_bytes,
@@ -73,6 +81,7 @@ def _capture_stock_profiles(
     layers,
     blocks,
     smoothing_only,
+    start_window=0,
     max_windows,
     max_profile_bytes,
     max_template_bytes,
@@ -81,7 +90,9 @@ def _capture_stock_profiles(
     from .stock_import import load_stock_model
 
     context_size = _positive_integer(context_size, "Profile context size")
+    start_window = _index(start_window, "window start")
     max_windows = _positive_integer(max_windows, "Profile window limit")
+    _index(start_window + max_windows, "window stop")
     max_profile_bytes = _positive_integer(max_profile_bytes, "Profile byte limit")
     if not isinstance(smoothing_only, bool):
         raise TypeError("smoothing_only must be a boolean")
@@ -117,13 +128,23 @@ def _capture_stock_profiles(
     prefix = model.base_model_prefix + "."
     if any(not name.startswith(prefix) for name in names):
         raise ValueError(f"Profiling requires backbone layers under {prefix!r}")
+    counts = {"documents": 0, "tokens": 0, "windows": 0}
     with inputs.open("fit", geometry.vocabulary) as (corpus, provenance):
         profiles = profile_model_inputs(
             model,
             names,
-            _inputs(corpus, context_size, {"documents": 0, "tokens": 0, "windows": 0}),
+            _inputs(corpus, context_size, counts, start_window=start_window),
             max_batches=max_windows,
             max_profile_bytes=max_profile_bytes,
             forward=_backbone,
         )
+    if provenance:
+        origin = ProfileOrigin(
+            provenance["token_split_sha256"],
+            context_size,
+            ((start_window, start_window + counts["windows"]),),
+        )
+        profiles = {
+            name: replace(item, origin=origin) for name, item in profiles.items()
+        }
     return profiles, provenance
