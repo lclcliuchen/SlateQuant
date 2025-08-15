@@ -2,7 +2,7 @@
 
 from collections.abc import Mapping
 from copy import deepcopy
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from itertools import chain
 from math import isfinite
 from pathlib import Path
@@ -29,7 +29,7 @@ from .model_calibration import (
     _sample_capacity,
     calibrate_model,
 )
-from .profile_selection import _profile_layers
+from .profile_selection import _profile_layers, _profile_pin
 from .progressive import _calibrate_stages
 from .stock_blocks import StockBlockPlan
 from .text_preparation import _DEFAULT_OUTPUT_BYTES
@@ -213,6 +213,11 @@ def pack_stock_checkpoint(
     details = {}
     if profile_info is not None:
         details["input_profiles"] = profile_info
+        if token_split is not None:
+            inputs = replace(
+                inputs,
+                expected_split_sha256=_profile_pin(profile_info, expected_split_sha256),
+            )
     with inputs.open("fit", geometry.vocabulary) as (corpus, provenance):
         details.update(provenance)
         batches = _inputs(corpus, context_size, counts)

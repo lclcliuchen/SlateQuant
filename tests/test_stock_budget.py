@@ -15,6 +15,7 @@ from quik import (
     inspect_sharded_model_checkpoint,
     load_model_checkpoint,
     load_stock_model,
+    pack_stock_checkpoint,
     plan_stock_budget,
     profile_stock_inputs,
     rank_profile_columns,
@@ -822,3 +823,55 @@ def test_invalid_split_does_not_publish(decoder, split_search, capsys, flags, er
     assert failure.value.code == 2
     assert error in capsys.readouterr().err
     assert not out.exists()
+
+
+@pytest.mark.parametrize("mode", ["pack", "search"])
+def test_verified_profile_requires_same_manifest_during_model_selection(
+    decoder, split_search, tmp_path, mode
+):
+    folder, split, args = split_search
+    profiles = profile_stock_inputs(
+        decoder,
+        token_split=folder,
+        layers=[_TARGET],
+        context_size=2,
+        start_window=1,
+        max_windows=3,
+    )
+    options = LayerCalibrationOptions(group_size=8, keep=2)
+
+    def run(parts, destination, **pins):
+        opts = dict(input_profiles=profiles, token_split=parts, **pins)
+        if mode == "pack":
+            return pack_stock_checkpoint(
+                decoder,
+                destination=destination,
+                context_size=4,
+                layers={_TARGET: options},
+                **opts,
+            )
+        search = args | {"layers": {_TARGET: {"low": options, "full": None}}}
+        return plan_stock_budget(decoder, **search, **opts).report()
+
+    report = run(folder, tmp_path / "selected")
+    assert report["token_split_sha256"] == split.sha256
+    origin = profiles[_TARGET].origin
+    info = report["input_profiles"]
+    for key, value in origin.as_dict().items():
+        assert info[key] == value
+    assert (
+        info["context_size"] == 2
+        and report["token_split_sha256"] == info["token_split_sha256"]
+    )
+    # Whitespace changes the source identity even when all partition records agree.
+    raw = folder.parent / "all.jsonl"
+    raw.write_bytes(b"\n" + raw.read_bytes())
+    other = tmp_path / "other"
+    new_split = split_token_documents(raw, other, split=split.split, vocabulary_size=61)
+    assert new_split.outputs == split.outputs and new_split.sha256 != split.sha256
+    failed = tmp_path / "failed"
+    with pytest.raises(ValueError, match="Manifest SHA"):
+        run(other, failed)
+    with pytest.raises(ValueError, match="profile and requested"):
+        run(other, failed, expected_split_sha256=new_split.sha256)
+    assert not failed.exists()

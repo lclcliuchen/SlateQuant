@@ -25,7 +25,7 @@ from .causal import _window_sizes, iter_causal_windows
 from .checkpoint import _DEFAULT_TENSOR_LIMIT
 from .generation import _configuration
 from .model_calibration import LayerCalibrationOptions, _positive_integer
-from .profile_selection import _profile_choices
+from .profile_selection import _profile_choices, _profile_pin
 from .split_validation import open_token_split
 from .stock_blocks import StockBlockPlan
 from .stock_calibration import _DEFAULT_SAMPLE_BYTES, _backbone, _inputs, _stock_prefix
@@ -282,7 +282,9 @@ def plan_stock_budget(
             checked = stack.enter_context(
                 open_token_split(
                     token_split,
-                    expected_manifest_sha256=expected_split_sha256,
+                    expected_manifest_sha256=_profile_pin(
+                        profile_info, expected_split_sha256
+                    ),
                     vocabulary_size=geometry.vocabulary,
                     max_output_bytes=max_split_bytes,
                     max_record_bytes=max_line_bytes,

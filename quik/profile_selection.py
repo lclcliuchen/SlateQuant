@@ -14,6 +14,14 @@ from .model_calibration import (
 from .profiles import _PROFILE_METRICS, _profile_order, _profile_set
 
 
+def _profile_pin(summary, expected):
+    """Preserve a stored partition identity when reusing input statistics."""
+    digest = summary.get("token_split_sha256") if summary else None
+    if digest is not None and expected is not None and digest != expected:
+        raise ValueError("Input profile and requested token split digests differ")
+    return digest or expected
+
+
 @torch.no_grad()
 def _profile_choices(model, groups, profiles, metric):
     if profiles is None:
@@ -62,7 +70,11 @@ def _profile_choices(model, groups, profiles, metric):
         raise ValueError(
             "Input profiles require at least one automatically selected residual column"
         )
-    return updated, {"metric": metric, "layers": source}
+    origin = next(iter(checked.values())).origin
+    report = {"metric": metric, "layers": source}
+    if origin is not None:
+        report.update(origin.as_dict())
+    return updated, report
 
 
 def _profile_layers(model, layers, profiles, metric):
