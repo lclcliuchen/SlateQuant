@@ -148,12 +148,6 @@ class StockBudgetResult:
         }
 
 
-def _fit_batches(documents, size, counts):
-    for batch in _inputs(documents, size, counts):
-        counts["windows"] += 1
-        yield batch
-
-
 def _scoring_batches(documents, size, stride, limit, counts):
     def windows():
         for document in documents:
@@ -312,7 +306,7 @@ def plan_stock_budget(
                 )
             documents = stack.enter_context(closing(records))
             if role == "fit":
-                yield from _fit_batches(documents, context_size, counts[role])
+                yield from _inputs(documents, context_size, counts[role])
             else:
                 yield from _scoring_batches(
                     documents, context_size, stride, max_windows, counts[role]

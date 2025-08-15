@@ -121,7 +121,7 @@ def _capture_stock_profiles(
         profiles = profile_model_inputs(
             model,
             names,
-            _inputs(corpus, context_size, {"documents": 0, "tokens": 0}),
+            _inputs(corpus, context_size, {"documents": 0, "tokens": 0, "windows": 0}),
             max_batches=max_windows,
             max_profile_bytes=max_profile_bytes,
             forward=_backbone,

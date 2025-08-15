@@ -38,17 +38,24 @@ from .transformers_cli import _TEMPLATE_LIMIT
 _DEFAULT_SAMPLE_BYTES = 256 << 20
 
 
-def _inputs(documents, context_size, counts):
+def _inputs(documents, context_size, counts, *, start_window=0):
     # There are no labels during calibration. Disjoint chunks sample every
     # consumed token once without carrying activations across two documents.
     for document in documents:
         tokens = document.tokens
-        if not tokens:
+        first = 0
+        if start_window:
+            available = (len(tokens) + context_size - 1) // context_size
+            skip = min(start_window, available)
+            start_window -= skip
+            first = skip * context_size
+        if first >= len(tokens):
             continue
         counts["documents"] += 1
-        for offset in range(0, len(tokens), context_size):
+        for offset in range(first, len(tokens), context_size):
             part = tokens[offset : offset + context_size]
             counts["tokens"] += len(part)
+            counts["windows"] += 1
             yield torch.tensor([part], dtype=torch.long, device="cpu")
 
 
@@ -195,7 +202,7 @@ def pack_stock_checkpoint(
         model, layers, groups, max_rows, replay_bytes, sample_limit
     )
     dense_bytes = _registered_payload(model)["logical_tensor_bytes"]
-    counts = {"documents": 0, "tokens": 0}
+    counts = {"documents": 0, "tokens": 0, "windows": 0}
     settings = dict(
         max_rows=max_rows,
         max_batches=max_windows,
