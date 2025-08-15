@@ -57,36 +57,6 @@ def profile_stock_inputs(
         max_line_bytes=max_line_bytes,
         max_document_tokens=max_document_tokens,
     )
-    profiles, _ = _capture_stock_profiles(
-        source,
-        inputs,
-        context_size=context_size,
-        layers=layers,
-        blocks=blocks,
-        smoothing_only=smoothing_only,
-        start_window=start_window,
-        max_windows=max_windows,
-        max_profile_bytes=max_profile_bytes,
-        max_template_bytes=max_template_bytes,
-        max_tensor_bytes=max_tensor_bytes,
-    )
-    return profiles
-
-
-def _capture_stock_profiles(
-    source,
-    inputs,
-    *,
-    context_size,
-    layers,
-    blocks,
-    smoothing_only,
-    start_window=0,
-    max_windows,
-    max_profile_bytes,
-    max_template_bytes,
-    max_tensor_bytes,
-):
     from .stock_import import load_stock_model
 
     context_size = _positive_integer(context_size, "Profile context size")
@@ -147,4 +117,4 @@ def _capture_stock_profiles(
         profiles = {
             name: replace(item, origin=origin) for name, item in profiles.items()
         }
-    return profiles, provenance
+    return profiles

@@ -309,3 +309,51 @@ def test_capture_cli_pins_fit_rows_and_reports_the_partition(capture, capsys, tm
     assert report["token_split_role"] == "fit"
     assert report["layers"][_QUERY]["rows"] == 4
     assert load_input_profiles(capture[3])[_QUERY].rows == 4
+
+
+def test_merge_and_inspect_report_actual_fit_windows(tmp_path, decoder, capsys):
+    doc = tmp_path / "records"
+    doc.write_bytes(b"[1,2]\n[12,2]\n[0,2]\n[1,23]\n")
+    folder = tmp_path / "split"
+    split = split_token_documents(
+        doc, folder, split=TokenSplit(fit=9, ranking=0, seed=7), vocabulary_size=61
+    )
+
+    def run(*cmd):
+        assert main(list(map(str, cmd))) == 0
+        return json.loads(capsys.readouterr().out)
+
+    def collect(filename, start, size):
+        report = run(
+            "profile-stock",
+            decoder,
+            tmp_path / filename,
+            "--token-split",
+            folder,
+            "--all-blocks",
+            "--context-size",
+            1,
+            "--start-window",
+            start,
+            "--max-windows",
+            size,
+        )
+        assert report["token_split_sha256"] == split.sha256
+        assert run("inspect-profiles", tmp_path / filename) == report
+        return report
+
+    assert collect("first", 0, 2)["window_ranges"] == [[0, 2]]
+    assert collect("tail", 2, 12)["window_ranges"] == [[2, 4]]
+    full = collect("full", 0, 4)
+    joined = tmp_path / "joined"
+    report = run("merge-profiles", joined, tmp_path / "tail", tmp_path / "first")
+    assert report["window_ranges"] == full["window_ranges"] == [[0, 4]]
+    assert report["token_split_role"] == "fit" and report["context_size"] == 1
+    assert report == run("inspect-profiles", joined)
+    assert report["layers"][_QUERY]["rows"] == 4
+
+    output = tmp_path / "bad"
+    with pytest.raises(SystemExit):
+        main(["merge-profiles", str(output), str(joined), str(tmp_path / "first")])
+    assert "overlap at index 0" in capsys.readouterr().err
+    assert not output.exists()

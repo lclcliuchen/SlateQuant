@@ -3,12 +3,11 @@
 import json
 from pathlib import Path
 
-from ._stock_inputs import StockInput
 from ._token_records import _DEFAULT_DOCUMENT_TOKENS, _DEFAULT_LINE_BYTES
 from .checkpoint import _DEFAULT_TENSOR_LIMIT
 from .profile_archive import load_input_profiles, save_input_profiles
 from .profiles import _DEFAULT_PROFILE_BYTES, _PROFILE_METRICS, merge_input_profiles
-from .stock_profiles import _capture_stock_profiles
+from .stock_profiles import profile_stock_inputs
 from .text_cli import _split_arguments
 from .transformers_cli import _TEMPLATE_LIMIT
 
@@ -80,14 +79,16 @@ def _summary(profiles, top=0):
         if top:
             layers[name]["top_peak"] = _top_features(peaks, top)
             layers[name]["top_rms"] = _top_features(rms, top)
+    origin = next(iter(profiles.values())).origin
     return {
+        **(origin.as_dict() if origin else {}),
         "layers": layers,
         "payload_bytes": sum(item.payload_bytes for item in profiles.values()),
     }
 
 
-def _publish(args, profiles, **provenance):
-    report = json.dumps(_summary(profiles) | provenance, indent=2, allow_nan=False)
+def _publish(args, profiles):
+    report = json.dumps(_summary(profiles), indent=2, allow_nan=False)
     save_input_profiles(
         args.destination, profiles, max_profile_bytes=args.max_profile_bytes
     )
@@ -96,17 +97,15 @@ def _publish(args, profiles, **provenance):
 
 def _capture(args):
     _check_destination(args.destination)
-    inputs = StockInput(
-        documents=args.documents,
+    profiles = profile_stock_inputs(
+        args.source,
+        args.documents,
         token_split=args.token_split,
         expected_split_sha256=args.expect_split_sha256,
         max_split_bytes=args.max_split_bytes,
         max_line_bytes=args.max_line_bytes,
         max_document_tokens=args.max_document_tokens,
-    )
-    profiles, provenance = _capture_stock_profiles(
-        args.source,
-        inputs,
+        start_window=args.start_window,
         context_size=args.context_size,
         layers=args.layer,
         blocks=args.block,
@@ -116,7 +115,7 @@ def _capture(args):
         max_template_bytes=args.max_template_bytes,
         max_tensor_bytes=args.max_tensor_bytes,
     )
-    _publish(args, profiles, **provenance)
+    _publish(args, profiles)
 
 
 def _inspect(args):
@@ -181,6 +180,12 @@ def add_profile_commands(commands):
         help="With --block or --all-blocks, collect only direct normalization consumers.",
     )
     parser.add_argument("--context-size", type=int, required=True)
+    parser.add_argument(
+        "--start-window",
+        type=int,
+        default=0,
+        help="Zero-based index of the first window to profile across all documents.",
+    )
     parser.add_argument("--max-windows", type=int, default=32)
     parser.add_argument("--max-profile-bytes", type=int, default=_DEFAULT_PROFILE_BYTES)
     parser.add_argument("--max-template-bytes", type=int, default=_TEMPLATE_LIMIT)
