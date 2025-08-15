@@ -67,8 +67,11 @@ integer products and widened zero-point corrections, then accumulates scaled
 groups in float64 in input order. Prepared snapshots preserve their
 packed activation bytes. The 2:4 kernel checks the packed masks and
 loads the activation lanes selected by each quartet. It consumes the
-compressed weights directly. Native and Torch output tensors follow
-the same shape, precision, and rounding contract.
+compressed weights directly. On ARM dot-product builds, the kernel processes
+full 64-feature tiles and uses a 32-feature vector tile when eight or more
+complete quartets remain.
+Scalar handling covers any remaining features. Native and Torch output
+tensors follow the same shape, precision, and rounding contract.
 
 On supported ARM builds, symmetric, affine and minimum-offset preparation
 quantize and pack activations in one native call. The kernels write codes,
