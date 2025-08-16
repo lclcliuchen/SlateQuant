@@ -11,6 +11,7 @@ records apply different scoring masks to that sequence.
 | `fit` | `profile-stock`, `pack-stock` and `budget-stock` | Every consumed token, including the prompt |
 | `ranking` | `budget-stock` | Selected next-token targets used to rank the candidates |
 | `held_out` | `score-stock` and the final check in `budget-stock` | Selected targets after the precision choice is fixed |
+| `held_out` | `smooth-stock` | Positions used to compare floating-point predictions before dense export |
 
 ## Build a pinned split
 
@@ -77,6 +78,51 @@ assert {key: value["documents"] for key, value in report["outputs"].items()} == 
 }
 ```
 
+## Pool disjoint windows
+
+Collect the first 20 fit windows and the remaining 22 in separate runs.
+Each command checks the full split. Only the requested windows reach
+the decoder. The second command asks for up to 64 windows and records
+where the input actually ends. The ranges refer to the fit file alone.
+
+```sh
+quik profile-stock dense sums-first.ap --token-split parts \
+  --expect-split-sha256 696e8f6eeace48869ec0f047883900b0c73a0f2b579e18da6a1c0f4d4e46e352 \
+  --block 0 --smoothing-only --context-size 32 --max-windows 20 > sums-first.json
+quik profile-stock dense sums-last.ap --token-split parts \
+  --expect-split-sha256 696e8f6eeace48869ec0f047883900b0c73a0f2b579e18da6a1c0f4d4e46e352 \
+  --block 0 --smoothing-only --context-size 32 --start-window 20 \
+  --max-windows 64 > sums-last.json
+quik merge-profiles sums.ap sums-first.ap sums-last.ap > sums-profile.json
+quik inspect-profiles sums.ap > sums-inspected.json
+```
+
+```python
+import json
+from pathlib import Path
+
+import torch
+from quik import load_input_profiles, profile_stock_inputs
+
+def read(name):
+    return json.loads(Path(name).read_bytes())
+
+assert read("sums-first.json")["window_ranges"] == [[0, 20]]
+assert read("sums-last.json")["window_ranges"] == [[20, 42]]
+pooled = read("sums-profile.json")
+assert pooled == read("sums-inspected.json")
+assert pooled["window_ranges"] == [[0, 42]]
+whole = profile_stock_inputs(
+    "dense", token_split="parts", context_size=32, max_windows=64,
+    blocks=[0], smoothing_only=True, expected_split_sha256=pooled["token_split_sha256"],
+)
+for name, item in load_input_profiles("sums.ap").items():
+    assert item.origin == whole[name].origin
+    assert item.origin.windows == item.calls == 42
+    assert torch.equal(item.peaks, whole[name].peaks)
+    torch.testing.assert_close(item.rms, whole[name].rms, rtol=1e-12, atol=0)
+```
+
 ## Choose precision, then measure the saved checkpoint
 
 Measure a single GPT-2 projection, use its profile to keep two columns in
@@ -96,10 +142,6 @@ menu = {
 }
 Path("sums-menu.json").write_text(json.dumps(menu), encoding="utf-8")
 PY
-quik profile-stock dense sums.ap --token-split parts \
-  --expect-split-sha256 696e8f6eeace48869ec0f047883900b0c73a0f2b579e18da6a1c0f4d4e46e352 \
-  --layer transformer.h.0.attn.c_attn --context-size 32 --max-windows 64 \
-  > sums-profile.json
 quik budget-stock dense --token-split parts \
   --expect-split-sha256 696e8f6eeace48869ec0f047883900b0c73a0f2b579e18da6a1c0f4d4e46e352 \
   --menu sums-menu.json --layer transformer.h.0.attn.c_attn \
@@ -126,6 +168,8 @@ score = read("sums-score.json")
 for result in (profile, plan, score):
     assert result["token_split_sha256"] == split["manifest_sha256"]
 assert profile["token_split_role"] == "fit"
+assert plan["input_profiles"]["window_ranges"] == [[0, 42]]
+assert plan["input_profiles"]["token_split_sha256"] == profile["token_split_sha256"]
 assert profile["layers"]["transformer.h.0.attn.c_attn"]["rows"] == 530
 assert plan["status"] == "selected" and plan["checkpoint"]["published"]
 assert plan["search_complete"] and len(plan["trials"]) == 2
@@ -144,6 +188,33 @@ during selection's final check and once after reloading. Tune only on the
 ranking data. If a held-out result changes your design, reserve fresh data
 for the next final measurement.
 
+## Check a separate dense export
+
+The same two profiles cover all direct consumers of the block's normalization
+layers. The following independent [smoothing check](stock-smoothing.md)
+compares all vocabulary entries at each of the 17 held-out target positions.
+The calibration file pins the split automatically. Only the dense source
+and the saved profile enter the channel calculation.
+
+```sh
+quik smooth-stock dense sums.ap sums-balanced --block 0 \
+  --token-split parts --context-size 32 --atol 0.000002 --rtol 0.00002 \
+  > sums-balanced.json
+```
+
+```python
+import json
+from pathlib import Path
+
+report = json.loads(Path("sums-balanced.json").read_bytes())
+fit = report["profile_origin"]
+check = report["validation"]
+assert fit["token_split_role"] == "fit" and fit["window_ranges"] == [[0, 42]]
+assert check["token_split_role"] == "held_out" and check["scored_tokens"] == 17
+assert check["token_split_sha256"] == fit["token_split_sha256"]
+assert report["status"] == "exported" and check["outside_tolerance"] == 0
+```
+
 ## Use your own documents
 
 - Prepare a separate corpus that was excluded from training. Use a tokenizer
@@ -154,9 +225,9 @@ for the next final measurement.
   --all-blocks --context-size 32`. A three-way split also works for packing.
 - Store the resulting `manifest_sha256` with your run settings. Replace the
   digest in these commands whenever the input or split changes intentionally.
-  Keep the `profile-stock` summary alongside the saved statistics. The
-  standalone profile file identifies the layer parameters and statistics
-  and does not embed the partition digest.
+  Profiles collected with `--token-split` embed the digest, context size
+  and fit ranges. A different split is rejected when the profile is used
+  with `--token-split` again. A plain JSONL path carries no manifest.
 - Keep reports and model files **outside** the split directory. The reader
   rejects extra entries. It checks all enabled files, their contents and
   their roles before serving the first window. `--max-split-bytes` limits the
