@@ -1,7 +1,7 @@
 """Fold a common input scale into a decoder normalization and its consumers."""
 
 from contextlib import ExitStack
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import torch
 
@@ -9,6 +9,8 @@ from .checkpoint import _DEFAULT_TENSOR_LIMIT
 from .generation import _configuration
 from .model import _projection_input, _projection_weight, _resolve_targets
 from .model_calibration import _activation_tiles
+from .profile_origin import ProfileOrigin
+from .profile_selection import _profile_pin
 from .profiles import _FEATURE_BYTES, _check_reference, _profile_set
 from .smoothing import (
     _DEFAULT_FACTOR,
@@ -288,6 +290,7 @@ class SmoothedStockModel:
     scale_mode: str
     scales: tuple[StockScale, ...]
     validation: StockLogitReport | None = None
+    profile_origin: ProfileOrigin | None = None
 
 
 class SmoothingValidationError(ValueError):
@@ -345,6 +348,18 @@ def smooth_stock_model(
     if validation is not None and not isinstance(validation, StockLogitCheck):
         raise TypeError("Expected a StockLogitCheck")
     profiles = _profile_set(input_profiles, float("inf"))
+    origin = next(iter(profiles.values())).origin
+    if (
+        origin is not None
+        and validation is not None
+        and validation.token_split is not None
+    ):
+        validation = replace(
+            validation,
+            expected_split_sha256=_profile_pin(
+                origin.as_dict(), validation.expected_split_sha256
+            ),
+        )
     model = load_stock_model(
         source, max_template_bytes=max_template_bytes, max_tensor_bytes=max_tensor_bytes
     )
@@ -372,5 +387,5 @@ def smooth_stock_model(
         if not report.accepted:
             raise SmoothingValidationError(report)
     return SmoothedStockModel(
-        model, plan, alpha, limit, scale_mode, tuple(scales), report
+        model, plan, alpha, limit, scale_mode, tuple(scales), report, origin
     )

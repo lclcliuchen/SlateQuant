@@ -127,6 +127,8 @@ def _smooth(args):
     }
     if result.validation is not None:
         report["validation"] = _validation_report(result.validation)
+    if result.profile_origin is not None:
+        report["profile_origin"] = result.profile_origin.as_dict()
     receipt = save_stock_model(
         path,
         result.model,

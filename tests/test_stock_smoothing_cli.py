@@ -261,7 +261,7 @@ def test_checked_export_reports_the_same_split_as_profile_capture(
     captured = json.loads(capsys.readouterr().out)
     command = ["smooth-stock", str(decoder), archive, str(output), *arguments]
     for flags, message in [
-        (["--expect-split-sha256", "f" * 64], "Manifest SHA"),
+        (["--expect-split-sha256", "f" * 64], "profile and requested"),
         (["--max-split-bytes", "2"], "combined output"),
         (["--validate", str(docs)], "Choose either"),
     ]:
@@ -270,7 +270,14 @@ def test_checked_export_reports_the_same_split_as_profile_capture(
         assert message in capsys.readouterr().err
         assert not output.exists()
     assert main([*command, *pin]) == 0
-    report = json.loads(capsys.readouterr().out)["validation"]
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["profile_origin"] == {
+        "token_split_sha256": split.sha256,
+        "token_split_role": "fit",
+        "context_size": 4,
+        "window_ranges": [[0, 2]],
+    }
+    report = summary["validation"]
     assert report["scored_tokens"] == 2
     assert (
         report["token_split_sha256"] == split.sha256 == captured["token_split_sha256"]
@@ -292,3 +299,50 @@ def test_check_options_must_be_enforced_before_export(
         main([*smooth_args, *flags])
     assert "require --token-split" in capsys.readouterr().err
     assert not (tmp_path / "folded").exists()
+
+
+def test_smoothing_cannot_switch_partitions_between_profile_and_validation(
+    decoder, tmp_path, capsys
+):
+    docs = tmp_path / "records"
+    args = ["--all-blocks", "--context-size", "4"]
+    profile = tmp_path / "peaks"
+    output = tmp_path / "out"
+    for name, prefix in (("first", b""), ("second", b"\n")):
+        docs.write_bytes(prefix + b"[1,2]\n[12,2]\n[0,2]\n[1,23]\n")
+        split = split_token_documents(
+            docs,
+            tmp_path / name,
+            split=TokenSplit(fit=9, ranking=0, seed=7),
+            vocabulary_size=61,
+        )
+    main(
+        [
+            "profile-stock",
+            str(decoder),
+            str(profile),
+            "--smoothing-only",
+            "--token-split",
+            str(tmp_path / "first"),
+            *args,
+        ]
+    )
+    assert json.loads(capsys.readouterr().out)["token_split_sha256"] != split.sha256
+    command = [
+        "smooth-stock",
+        str(decoder),
+        str(profile),
+        str(output),
+        "--token-split",
+        str(tmp_path / "second"),
+        *args,
+    ]
+    for flags, reason in (
+        ([], "Manifest SHA"),
+        (["--expect-split-sha256", split.sha256], "profile and requested"),
+    ):
+        with pytest.raises(SystemExit):
+            main([*command, *flags])
+        result = capsys.readouterr()
+        assert reason in result.err and not result.out
+        assert not output.exists()
