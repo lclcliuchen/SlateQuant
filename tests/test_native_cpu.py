@@ -254,7 +254,7 @@ def test_native_min_offset_matches_independent_narrow_rounding(
     included[6::13] = False
     included[width : 2 * width] = False
     values = rng.standard_normal((rows, inputs), dtype=np.float32) * 3
-    values[1].fill(np.float32(0.12))
+    values[1] = np.linspace(1.0001, 1.0003, inputs, dtype=np.float32)
     values[2].fill(np.float32(2**-24))
     values[3].fill(np.float32(-0.0))
     if inputs >= 6:
@@ -326,15 +326,18 @@ def test_native_min_offset_rejects_overflow_without_partial_output(low, high, bf
         np.testing.assert_array_equal(observed, expected)
 
 
-def test_native_min_offset_preserves_signed_zero_fallback_and_checks_aliases():
+@pytest.mark.parametrize(("bfloat", "near_zero"), [(False, 2**-26), (True, 2**-140)])
+def test_native_min_offset_preserves_signed_zero_fallback_and_checks_aliases(
+    bfloat, near_zero
+):
     values = np.ones((2, 17), dtype=np.float32)
-    values[-1, -3:-1] = 2**-26, -(2**-26)
+    values[-1, -3:-1] = near_zero, -near_zero
     included = np.ones(17, dtype=np.bool_)
     codes, scales, zeros = _quantization_outputs(values, 8, 4, True)
     minimums = np.full_like(scales, 23)
     outputs = codes, scales, zeros, minimums
     original = tuple(array.copy() for array in outputs)
-    geometry = 2, 17, 3, 8, 4, False
+    geometry = 2, 17, 3, 8, 4, bfloat
     with pytest.raises(ValueError, match="overlap"):
         native.quantize_min_offset(
             values, included, codes, scales, zeros, scales, *geometry

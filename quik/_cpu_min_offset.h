@@ -59,14 +59,11 @@ inline uint32x4_t active_four(uint16x4_t lanes) {
   return vcgtq_u32(vmovl_u16(lanes), vdupq_n_u32(0));
 }
 
-template <bool BFloat>
 inline void update_range(float32x4_t &lower, float32x4_t &upper,
                          float32x4_t values, uint32x4_t active) {
   constexpr auto inf = std::numeric_limits<float>::infinity();
-  const auto narrowed =
-      narrow_four<BFloat>(vbslq_f32(active, values, vdupq_n_f32(0.0F)));
-  lower = vminq_f32(lower, vbslq_f32(active, narrowed, vdupq_n_f32(inf)));
-  upper = vmaxq_f32(upper, vbslq_f32(active, narrowed, vdupq_n_f32(-inf)));
+  lower = vminq_f32(lower, vbslq_f32(active, values, vdupq_n_f32(inf)));
+  upper = vmaxq_f32(upper, vbslq_f32(active, values, vdupq_n_f32(-inf)));
 }
 
 template <bool BFloat, int Bits>
@@ -95,21 +92,26 @@ inline RowRange narrowed_range(const float *values,
   auto upper = vdupq_n_f32(-inf);
   for (; lane + 8 <= live; lane += 8) {
     const auto mask = vmovl_u8(vld1_u8(included + lane));
-    update_range<BFloat>(lower, upper, vld1q_f32(values + lane),
-                         active_four(vget_low_u16(mask)));
-    update_range<BFloat>(lower, upper, vld1q_f32(values + lane + 4),
-                         active_four(vget_high_u16(mask)));
+    update_range(lower, upper, vld1q_f32(values + lane),
+                 active_four(vget_low_u16(mask)));
+    update_range(lower, upper, vld1q_f32(values + lane + 4),
+                 active_four(vget_high_u16(mask)));
   }
   range = {vminvq_f32(lower), vmaxvq_f32(upper)};
 #endif
   for (; lane < live; ++lane) {
     if (included[lane]) {
-      const auto value = narrow<BFloat>(values[lane]);
+      const auto value = values[lane];
       range.lower = std::min(range.lower, value);
       range.upper = std::max(range.upper, value);
     }
   }
-  return range.lower == inf && range.upper == -inf ? RowRange{} : range;
+  if (range.lower == inf && range.upper == -inf) {
+    return {};
+  }
+  // Narrowing preserves the order of active values. Validate signed zero ties
+  // after both extrema have been converted to the requested precision.
+  return {narrow<BFloat>(range.lower), narrow<BFloat>(range.upper)};
 }
 
 template <bool BFloat>
