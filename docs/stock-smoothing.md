@@ -8,6 +8,12 @@ This guide changes the parameters of an FP32 decoder, verifies its predictions,
 and then fits a separate integer checkpoint. The dense export still uses the
 original layer types.
 
+With a [verified split](token-splits.md#check-a-separate-dense-export),
+replace `--validate heldout.jsonl` with `--token-split parts`. The command
+compares logits on the held-out role and uses the identity embedded in a
+verified profile to check the input manifest. The export report records
+fit window coverage and the identity used by the final logit comparison.
+
 ## Fold and check a byte decoder
 
 Run the [stock decoder example](stock-models.md#run-the-whole-pipeline)

@@ -10,9 +10,10 @@ uses a separate, bounded reservoir of actual examples.
 
 With [verified token splits](token-splits.md), use
 `quik profile-stock dense stats.ap --token-split parts --all-blocks --context-size 64`.
-Only fit rows contribute. Save the printed JSON next to the archive and
-compare its `token_split_sha256` to the calibration run. A profile from
-ranking or held-out examples could bias column selection.
+Only fit rows contribute. The profile carries the manifest digest,
+context size and ranges of the windows that actually reached the model.
+See [pooling disjoint windows](token-splits.md#pool-disjoint-windows)
+to combine separate runs while preserving this information.
 
 ## Profile two token partitions
 
@@ -135,3 +136,30 @@ stay fixed. Set a positive automatic width on at least one candidate.
   by a SHA-256 checksum. Read them with `load_input_profiles`. Publication
   requires a new output path. A checksum detects corruption. It cannot
   identify the publisher or establish how the input data was collected.
+
+## Coverage and file versions
+
+`--start-window 20 --max-windows 8` processes window indices 20 through
+27 if available. Windows are zero-based and never span two documents.
+An empty document contributes no windows. A short tail counts as one.
+The reported stop is exclusive and can be earlier than requested.
+A selection entirely beyond the last window fails without writing output.
+
+| Input mode | File signature | Checks when merging statistics |
+| --- | --- | --- |
+| Plain JSONL or direct model input | `QUIKAP01` | Projection names, aliases, parameters and geometry |
+| Verified fit partition | `QUIKAP02` | All prior checks plus manifest equality, equal context sizes and disjoint window ranges |
+
+The verified header has an additional `origin` entry shared by all layers.
+It records `token_split_sha256`, the `fit` role, `context_size` and
+`window_ranges`. Adjacent ranges coalesce. Gaps remain visible in
+`inspect-profiles` and in `LayerInputProfile.origin.window_ranges`.
+An archive with gaps covers only its listed windows. The two formats
+use the same vector layout and can be read with `load_input_profiles`.
+Merging across versions would discard provenance and is rejected.
+
+The range checks detect double counting the same window. Repeated
+documents at distinct positions in a source still contribute separately.
+An exact manifest digest pins dataset order and input formatting, so
+rewriting whitespace can require fresh statistics. Use stable paths to
+unchanged data across workers.
