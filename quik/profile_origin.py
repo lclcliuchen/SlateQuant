@@ -1,6 +1,6 @@
 """Identify the exact fit windows contributing to decoder input statistics."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from heapq import merge
 
 from ._shards import _valid_hash
@@ -24,6 +24,7 @@ class ProfileOrigin:
     token_split_sha256: str
     context_size: int
     window_ranges: tuple[tuple[int, int], ...]
+    _windows: int = field(init=False, repr=False, compare=False)
 
     def __post_init__(self):
         if not _valid_hash(self.token_split_sha256):
@@ -33,6 +34,7 @@ class ProfileOrigin:
         if not isinstance(self.window_ranges, tuple) or not self.window_ranges:
             raise ValueError("Expected a nonempty tuple of profile window ranges")
         previous = -1
+        total = 0
         for pair in self.window_ranges:
             if not isinstance(pair, tuple) or len(pair) != 2:
                 raise ValueError("Expected a profile window range pair")
@@ -41,11 +43,13 @@ class ProfileOrigin:
             if start <= previous or start >= stop:
                 raise ValueError("Expected sorted, separate, nonempty profile ranges")
             previous = stop
+            total += stop - start
+        object.__setattr__(self, "_windows", total)
 
     @property
     def windows(self):
         """Number of covered windows, excluding any gaps."""
-        return sum(stop - start for start, stop in self.window_ranges)
+        return self._windows
 
     def as_dict(self):
         """Emit JSON-compatible provenance without dataset paths or raw IDs."""

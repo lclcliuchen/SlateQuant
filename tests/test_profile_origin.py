@@ -106,3 +106,20 @@ def test_wire_fields_have_no_aliases_to_the_immutable_ranges():
 def test_origin_wire_rejects_wrong_roles_and_invalid_ranges(fault):
     with pytest.raises(ValueError):
         ProfileOrigin.from_dict(span((1, 3)).as_dict() | fault)
+
+
+def test_window_count_uses_one_scan_even_when_many_layers_share_a_header():
+    class Ranges(tuple):
+        scans = 0
+
+        def __iter__(self):
+            self.scans += 1
+            return super().__iter__()
+
+    intervals = Ranges((2 * i, 2 * i + 1) for i in range(1024))
+    scope = ProfileOrigin(SHA, 16, intervals)
+    for _ in range(256):
+        assert scope.windows == 1024
+    assert intervals.scans == 1
+    changed = replace(scope, window_ranges=((3000, 3012),))
+    assert changed.windows == 12 and scope.windows == 1024
