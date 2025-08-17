@@ -189,7 +189,6 @@ def add_smoothing_commands(commands):
     _split_arguments(
         smooth,
         "Validate held-out logits from a verified token split before export.",
-        max_bytes=None,
     )
     checks = smooth.add_argument_group("held-out next-token checks")
     checks.add_argument(

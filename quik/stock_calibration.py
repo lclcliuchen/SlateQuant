@@ -32,7 +32,6 @@ from .model_calibration import (
 from .profile_selection import _profile_layers, _profile_pin
 from .progressive import _calibrate_stages
 from .stock_blocks import StockBlockPlan
-from .text_preparation import _DEFAULT_OUTPUT_BYTES
 from .transformers_cli import _TEMPLATE_LIMIT
 
 _DEFAULT_SAMPLE_BYTES = 256 << 20
@@ -119,7 +118,7 @@ def pack_stock_checkpoint(
     context_size,
     token_split=None,
     expected_split_sha256=None,
-    max_split_bytes=_DEFAULT_OUTPUT_BYTES,
+    max_split_bytes=None,
     progressive=False,
     input_profiles=None,
     profile_metric=None,

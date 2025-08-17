@@ -10,6 +10,7 @@ from types import MappingProxyType
 
 import torch
 
+from ._stock_inputs import _split_limit
 from ._token_records import (
     _DEFAULT_DOCUMENT_TOKENS,
     _DEFAULT_LINE_BYTES,
@@ -31,7 +32,6 @@ from .stock_blocks import StockBlockPlan
 from .stock_calibration import _DEFAULT_SAMPLE_BYTES, _backbone, _inputs, _stock_prefix
 from .stock_evaluation import stock_causal_forward
 from .stock_import import load_stock_model
-from .text_preparation import _DEFAULT_OUTPUT_BYTES
 from .transformers_cli import _TEMPLATE_LIMIT
 
 
@@ -201,7 +201,7 @@ def plan_stock_budget(
     held_out_documents=None,
     token_split=None,
     expected_split_sha256=None,
-    max_split_bytes=_DEFAULT_OUTPUT_BYTES,
+    max_split_bytes=None,
     max_held_out_mse=None,
     input_profiles=None,
     profile_metric=None,
@@ -237,9 +237,8 @@ def plan_stock_budget(
     The full inventory is verified, including records beyond max_windows.
     Pin its exact manifest with expected_split_sha256.
     """
+    max_split_bytes = _split_limit(token_split, expected_split_sha256, max_split_bytes)
     if token_split is None:
-        if expected_split_sha256 is not None:
-            raise ValueError("A split digest requires a token split directory")
         if fit_documents is None or ranking_documents is None:
             raise ValueError(
                 "Provide separate fit and ranking documents or a token split"

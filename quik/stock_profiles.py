@@ -14,7 +14,6 @@ from .profile_origin import ProfileOrigin, _index
 from .profiles import _DEFAULT_PROFILE_BYTES, profile_model_inputs
 from .stock_blocks import StockBlockPlan
 from .stock_calibration import _backbone, _inputs
-from .text_preparation import _DEFAULT_OUTPUT_BYTES
 from .transformers_cli import _TEMPLATE_LIMIT
 
 
@@ -25,7 +24,7 @@ def profile_stock_inputs(
     context_size,
     token_split=None,
     expected_split_sha256=None,
-    max_split_bytes=_DEFAULT_OUTPUT_BYTES,
+    max_split_bytes=None,
     layers=None,
     blocks=None,
     smoothing_only=False,

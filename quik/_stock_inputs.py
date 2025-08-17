@@ -7,7 +7,21 @@ from os import PathLike
 from ._token_records import _record_limits, iter_stock_token_documents
 from .model_calibration import _positive_integer
 from .split_validation import open_token_split
+from .text_preparation import _DEFAULT_OUTPUT_BYTES
 from .token_split import _check_pin
+
+
+def _split_limit(directory, digest, limit):
+    if directory is None:
+        if digest is not None:
+            raise ValueError("A split digest requires a token split directory")
+        if limit is not None:
+            raise ValueError("A split byte limit requires a token split directory")
+        return None
+    _check_pin("Manifest", digest)
+    if limit is None:
+        return _DEFAULT_OUTPUT_BYTES
+    return _positive_integer(limit, "Token output byte limit")
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -15,7 +29,7 @@ class StockInput:
     documents: str | PathLike | None
     token_split: str | PathLike | None
     expected_split_sha256: str | None
-    max_split_bytes: int
+    max_split_bytes: int | None
     max_line_bytes: int
     max_document_tokens: int
 
@@ -24,11 +38,11 @@ class StockInput:
             raise ValueError(
                 "Specify either token documents or a token split directory"
             )
-        if self.expected_split_sha256 is not None and self.token_split is None:
-            raise ValueError("A split digest requires a token split directory")
         _record_limits(self.max_line_bytes, self.max_document_tokens, None)
-        _check_pin("Manifest", self.expected_split_sha256)
-        _positive_integer(self.max_split_bytes, "Token output byte limit")
+        limit = _split_limit(
+            self.token_split, self.expected_split_sha256, self.max_split_bytes
+        )
+        object.__setattr__(self, "max_split_bytes", limit)
 
     @contextmanager
     def open(self, role, vocabulary_size):

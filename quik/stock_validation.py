@@ -13,7 +13,6 @@ from .evaluation import _tolerance
 from .generation import _configuration
 from .model_calibration import _positive_integer
 from .stock_evaluation import stock_causal_forward
-from .text_preparation import _DEFAULT_OUTPUT_BYTES
 
 _DEFAULT_REFERENCE_BYTES = 64 << 20
 
@@ -39,7 +38,7 @@ class StockLogitCheck:
     require_top1: bool = True
     token_split: str | Path | None = None
     expected_split_sha256: str | None = None
-    max_split_bytes: int = _DEFAULT_OUTPUT_BYTES
+    max_split_bytes: int | None = None
 
     @classmethod
     def from_split(cls, directory, *, context_size, **options):

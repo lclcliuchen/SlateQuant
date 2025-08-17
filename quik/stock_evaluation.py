@@ -28,7 +28,6 @@ from .checkpoint import (
 from .generation import _configuration
 from .model_calibration import _positive_integer
 from .text_cli import _split_arguments
-from .text_preparation import _DEFAULT_OUTPUT_BYTES
 from .transformers_cli import (
     _CONFIG_LIMIT,
     _TEMPLATE_LIMIT,
@@ -135,7 +134,7 @@ def score_stock_checkpoint(
     reference=None,
     token_split=None,
     expected_split_sha256=None,
-    max_split_bytes=_DEFAULT_OUTPUT_BYTES,
+    max_split_bytes=None,
     max_logit_bytes=None,
     max_tensor_bytes=_DEFAULT_TENSOR_LIMIT,
     max_shard_bytes=None,
