@@ -230,6 +230,14 @@ def test_native_quantizer_rejects_lossy_activation_storage():
         np.testing.assert_array_equal(actual, original)
 
 
+def test_native_symmetric_a4_stores_signed_nibbles_and_zero_tail():
+    values = np.array([[-7, -6, -1, 0, 1, 2, 6, 7, -3]], dtype=np.float32)
+    codes, scales, _ = _quantization_outputs(values, 9, 4, False)
+    native.quantize_activations(values, codes, scales, None, 1, 9, 1, 9, 4, False)
+    np.testing.assert_array_equal(codes[0, 0], [0xA9, 0x0F, 0x21, 0x76, 0x0D])
+    assert scales.item() == 1.0
+
+
 def _narrow_float32(values, bfloat):
     source = np.asarray(values, dtype=np.float32)
     if not bfloat:

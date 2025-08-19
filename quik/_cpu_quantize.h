@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 
 #if defined(__aarch64__) && defined(__ARM_NEON)
@@ -119,6 +120,15 @@ inline int16x4_t quantize_four(float32x4_t values, float scale, int zero,
   return vmovn_s32(
       vminq_s32(vmaxq_s32(rounded, vdupq_n_s32(-limit)), vdupq_n_s32(limit)));
 }
+
+inline void store_eight_a4(std::uint8_t *codes, int8x8_t values) {
+  const auto nibbles = vand_u8(vreinterpret_u8_s8(values), vdup_n_u8(15));
+  const auto low = vuzp1_u8(nibbles, nibbles);
+  const auto high = vuzp2_u8(nibbles, nibbles);
+  std::uint8_t bytes[8];
+  vst1_u8(bytes, vorr_u8(low, vshl_n_u8(high, 4)));
+  std::memcpy(codes, bytes, 4);
+}
 #endif
 
 template <bool Affine, bool Packed, int Bits>
@@ -144,6 +154,15 @@ inline void quantize_group(const float *values, int live, int width,
 
   int index = 0;
 #if defined(__aarch64__) && defined(__ARM_NEON)
+  if constexpr (Packed && !Affine) {
+    for (; index + 8 <= live; index += 8) {
+      const auto first = quantize_four<false>(vld1q_f32(values + index), scale,
+                                              zero, shift, limit);
+      const auto second = quantize_four<false>(vld1q_f32(values + index + 4),
+                                               scale, zero, shift, limit);
+      store_eight_a4(codes + index / 2, vmovn_s16(vcombine_s16(first, second)));
+    }
+  }
   for (; index + 4 <= live; index += 4) {
     const auto input = vld1q_f32(values + index);
     std::int16_t lanes[4];

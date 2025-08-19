@@ -150,12 +150,7 @@ inline void write_min_offset_group(const float *values,
         step);
     const auto bytes = vmovn_s16(vcombine_s16(first, second));
     if (packed) {
-      const auto nibble = vand_u8(vreinterpret_u8_s8(bytes), vdup_n_u8(15));
-      const auto pairs = vorr_u8(vuzp1_u8(nibble, nibble),
-                                 vshl_n_u8(vuzp2_u8(nibble, nibble), 4));
-      std::uint8_t result[8];
-      vst1_u8(result, pairs);
-      std::memcpy(codes + lane / 2, result, 4);
+      store_eight_a4(codes + lane / 2, bytes);
     } else {
       vst1_s8(reinterpret_cast<std::int8_t *>(codes + lane), bytes);
     }
