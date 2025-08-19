@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from quik import stock_import
+from quik import inspect_stock_model, stock_import
 from quik.stock_import import load_stock_model
 
 _SINGLE = "model.safetensors"
@@ -503,3 +503,76 @@ def test_source_preflight_tracks_payload_and_header_lengths(
         total = sum(value.stop - value.start for value in file.tensors)
         assert file.data_offset + total == (tmp_path / file.name).stat().st_size
         assert all(source.records[value.name] is value for value in file.tensors)
+
+
+@pytest.mark.parametrize("family", ["gpt2", "llama", "mistral", "opt", "falcon"])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+def test_header_preflight_accounts_for_disk_aliases_and_widening(
+    tmp_path, family, dtype
+):
+    model = _model(family)
+    if family == "mistral":
+        model.config.sliding_window = 8
+    expected = {
+        "parameter_bytes": sum(p.nbytes for p in model.parameters()),
+        "buffer_bytes": sum(b.nbytes for b in model.buffers()),
+    }
+    _save(model.to(dtype), tmp_path, max_shard_size=2048)
+    before = torch.random.get_rng_state()
+    report = inspect_stock_model(tmp_path)
+    assert torch.equal(torch.random.get_rng_state(), before)
+    assert report["model_type"] == family
+    assert report["payload_verified"] is False
+    info = report["safetensors"]
+    files = list(tmp_path.glob("*.safetensors"))
+    headers = []
+    for path in files:
+        with path.open("rb") as stream:
+            headers.append(int.from_bytes(stream.read(8), "little") + 8)
+    assert info["shards"] == len(files) > 1
+    assert info["file_bytes"] == sum(p.stat().st_size for p in files)
+    assert info["largest_file_bytes"] == max(p.stat().st_size for p in files)
+    assert info["header_bytes"] == sum(headers)
+    assert info["tensor_bytes"] == info["file_bytes"] - sum(headers)
+    kind = {torch.float16: "F16", torch.bfloat16: "BF16", torch.float32: "F32"}[dtype]
+    assert info["tensor_bytes_by_dtype"] == {kind: info["tensor_bytes"]}
+    stock = report["template"]
+    assert stock["parameter_bytes"] == expected["parameter_bytes"]
+    assert stock["buffer_bytes"] == expected["buffer_bytes"]
+    assert stock["registered_bytes"] == sum(expected.values())
+    assert stock["state_bytes"] == expected["parameter_bytes"]
+    assert stock["state_names"] == stock["state_objects"] + 1
+    assert len(stock["aliases"]) == 1 and "lm_head.weight" in stock["aliases"][0]
+    geometry = report["geometry"]
+    assert geometry["context_size"] == 24 and geometry["decoder_layers"] == 1
+    heads = {"gpt2": 4, "opt": 4, "falcon": 1, "llama": 2, "mistral": 2}[family]
+    assert geometry["key_value_bytes_per_token"] == 2 * heads * 6 * 4
+    assert geometry["max_retained_key_value_bytes"] == 2 * heads * 6 * 4 * (
+        7 if family == "mistral" else 24
+    )
+    json.dumps(report, allow_nan=False)
+
+
+def test_inspection_separates_header_validation_from_payload_checks(
+    gpt2_checkpoint, monkeypatch
+):
+    path, _ = gpt2_checkpoint
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Unexpected payload access")
+
+    monkeypatch.setattr(stock_import, "_stream_tensor", unexpected)
+    raw = path / _SINGLE
+    with raw.open("r+b") as stream:
+        stream.seek(-4, 2)
+        stream.write(struct.pack("<f", float("nan")))
+    report = inspect_stock_model(path)
+    assert not report["payload_verified"]
+    limits = {
+        "max_template_bytes": report["template"]["registered_bytes"],
+        "max_tensor_bytes": report["safetensors"]["tensor_bytes"],
+    }
+    assert inspect_stock_model(path, **limits) == report
+    for name, bound in limits.items():
+        with pytest.raises(ValueError, match="limit"):
+            inspect_stock_model(path, **{name: bound - 1})

@@ -1,0 +1,97 @@
+"""Preflight local decoder sizes and bindings without allocating CPU weights."""
+
+from collections import Counter, defaultdict
+from hashlib import sha256
+
+import torch
+
+from .checkpoint import _DEFAULT_TENSOR_LIMIT, _metadata
+from .generation import _configuration
+from .model_calibration import _positive_integer
+from .stock_import import _DTYPES, _bindings, _model_directory, _source
+from .transformers_cli import _TEMPLATE_LIMIT, _meta_template, _template_bytes
+
+_NAMES = {dtype: name for name, (dtype, _) in _DTYPES.items()}
+
+
+def _serialized(source):
+    sizes = Counter()
+    for record in source.records.values():
+        sizes[_NAMES[record.dtype]] += record.stop - record.start
+    files = [shard.revision[2] for shard in source.shards]
+    payload = sum(sizes.values())
+    return {
+        "shards": len(files),
+        "file_bytes": sum(files),
+        "header_bytes": sum(files) - payload,
+        "tensor_bytes": payload,
+        "tensor_count": len(source.records),
+        "tensor_bytes_by_dtype": dict(sorted(sizes.items())),
+        "largest_file_bytes": max(files),
+        "largest_tensor_bytes": max(r.stop - r.start for r in source.records.values()),
+    }
+
+
+def _template(model, state):
+    aliases = defaultdict(list)
+    retained = {}
+    for name, value in state.items():
+        aliases[id(value)].append(name)
+        retained[id(value)] = value.nbytes
+    return {
+        "registered_bytes": _template_bytes(model),
+        "parameter_bytes": sum(p.nbytes for p in model.parameters()),
+        "buffer_bytes": sum(b.nbytes for b in model.buffers()),
+        "state_bytes": sum(retained.values()),
+        "state_names": len(state),
+        "state_objects": len(retained),
+        "aliases": sorted(
+            sorted(group) for group in aliases.values() if len(group) > 1
+        ),
+    }
+
+
+def _geometry(model):
+    width = model.get_input_embeddings().weight.element_size()
+    geometry = _configuration(model.config, width)
+    retained = geometry.retained_tokens(geometry.context)
+    return {
+        "vocabulary_size": geometry.vocabulary,
+        "context_size": geometry.context,
+        "decoder_layers": geometry.layers,
+        "key_value_heads": geometry.key_heads,
+        "head_width": geometry.head_width,
+        "key_value_element_bytes": width,
+        "key_value_bytes_per_token": geometry.step_bytes,
+        "max_retained_tokens": retained,
+        "max_retained_key_value_bytes": retained * geometry.step_bytes,
+    }
+
+
+def inspect_stock_model(
+    path, *, max_template_bytes=_TEMPLATE_LIMIT, max_tensor_bytes=_DEFAULT_TENSOR_LIMIT
+):
+    """Inspect a local Safetensors inventory without reading tensor values.
+
+    The same shape, alias, dtype and capacity checks as load_stock_model
+    apply. File sizes cover Safetensors shards including their headers.
+    Registered bytes include nonpersistent buffers. The KV estimate assumes
+    a single sequence at the decoder's native precision.
+    """
+    limit = _positive_integer(max_template_bytes, "Template tensor byte limit")
+    maximum = _positive_integer(max_tensor_bytes, "Checkpoint tensor byte limit")
+    with _model_directory(path) as directory:
+        source = _source(directory, maximum)
+        with torch.inference_mode(False), torch.no_grad():
+            model = _meta_template(source.constructor, source.config, limit)
+            state, _ = _bindings(model, source.records)
+            return {
+                "schema": "quik-stock-inspection/1",
+                "model_type": model.config.model_type,
+                "attention_implementation": model.config._attn_implementation,
+                "config_sha256": sha256(_metadata(source.config_data)).hexdigest(),
+                "payload_verified": False,
+                "safetensors": _serialized(source),
+                "template": _template(model, state),
+                "geometry": _geometry(model),
+            }
