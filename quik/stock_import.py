@@ -6,6 +6,7 @@ import os
 import struct
 import sys
 from collections import Counter
+from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass
 from math import isfinite, prod
@@ -68,6 +69,15 @@ class _Shard:
     revision: tuple[int, ...]
     data_offset: int
     tensors: tuple[_Tensor, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _StockSource:
+    constructor: Callable
+    config: object
+    config_data: dict
+    shards: tuple[_Shard, ...]
+    records: dict[str, _Tensor]
 
 
 def _revision(stream):
@@ -298,6 +308,22 @@ def _check_config_values(data):
             pending.extend(value)
 
 
+def _source(directory, tensor_limit):
+    """Read config, index and shard headers before constructing any decoder."""
+    config_data = _json_file(
+        _LocalFile(directory, "config.json"), _CONFIG_LIMIT, "model configuration"
+    )
+    _check_config_values(config_data)
+    constructor, config = _stock_config(config_data)
+    shards, records = _inventory(directory, tensor_limit)
+    layers = _positive_integer(config.num_hidden_layers, "Model layer count")
+    if layers > len(records):
+        raise ValueError(
+            "Safetensors tensor inventory cannot cover the configured model layers"
+        )
+    return _StockSource(constructor, config, config_data, tuple(shards), records)
+
+
 def _bindings(model, records):
     state = model.state_dict(keep_vars=True)
     extra = records.keys() - state.keys()
@@ -402,26 +428,16 @@ def load_stock_model(
     template_limit = _positive_integer(max_template_bytes, "Template tensor byte limit")
     tensor_limit = _positive_integer(max_tensor_bytes, "Checkpoint tensor byte limit")
     with _model_directory(path) as directory:
-        config_data = _json_file(
-            _LocalFile(directory, "config.json"), _CONFIG_LIMIT, "model configuration"
-        )
-        _check_config_values(config_data)
-        constructor, config = _stock_config(config_data)
-        shards, records = _inventory(directory, tensor_limit)
-        layers = _positive_integer(config.num_hidden_layers, "Model layer count")
-        if layers > len(records):
-            raise ValueError(
-                "Safetensors tensor inventory cannot cover the configured model layers"
-            )
+        source = _source(directory, tensor_limit)
 
         def checked_template(settings):
-            template = constructor(settings)
+            template = source.constructor(settings)
             if next(template.parameters()).is_meta:
-                _bindings(template, records)
+                _bindings(template, source.records)
             return template
 
         with torch.inference_mode(False), torch.no_grad():
-            model = _build_template(checked_template, config, template_limit)
-            state, counts = _bindings(model, records)
-            _load_weights(directory, shards, state, counts)
+            model = _build_template(checked_template, source.config, template_limit)
+            state, counts = _bindings(model, source.records)
+            _load_weights(directory, source.shards, state, counts)
     return model

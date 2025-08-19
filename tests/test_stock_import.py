@@ -481,3 +481,25 @@ def test_meta_template_sizes_match_the_actual_decoder_without_allocating_weights
     assert torch.equal(before, torch.random.get_rng_state())
     with pytest.raises(ValueError, match="template tensor byte limit"):
         _meta_template(type(actual), actual.config, expected - 1)
+
+
+@pytest.mark.parametrize("sharded", [False, True])
+def test_source_preflight_tracks_payload_and_header_lengths(
+    tmp_path, sharded, monkeypatch
+):
+    original = _model("gpt2")
+    _save(original, tmp_path, max_shard_size=1024 if sharded else 1 << 20)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Header inspection read tensor values or built a CPU decoder")
+
+    monkeypatch.setattr(stock_import, "_stream_tensor", unexpected)
+    monkeypatch.setattr(stock_import, "_build_template", unexpected)
+    with stock_import._model_directory(tmp_path) as root:
+        source = stock_import._source(root, 1 << 20)
+    assert source.config_data == json.loads((tmp_path / "config.json").read_bytes())
+    assert len(source.shards) > 1 if sharded else len(source.shards) == 1
+    for file in source.shards:
+        total = sum(value.stop - value.start for value in file.tensors)
+        assert file.data_offset + total == (tmp_path / file.name).stat().st_size
+        assert all(source.records[value.name] is value for value in file.tensors)
