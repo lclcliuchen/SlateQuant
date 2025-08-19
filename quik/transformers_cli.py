@@ -84,7 +84,15 @@ def _stock_config(data):
     return constructor, config
 
 
-def _build_template(constructor, config, limit):
+def _template_bytes(model):
+    """Charge each registered parameter and buffer once, including transient buffers."""
+    return sum(
+        value.numel() * value.element_size()
+        for value in chain(model.parameters(), model.buffers())
+    )
+
+
+def _meta_template(constructor, config, limit):
     geometry = _configuration(config, 4)
     # Reject oversized dimensions before constructing the module hierarchy.
     embedding_width = _positive_integer(
@@ -98,15 +106,18 @@ def _build_template(constructor, config, limit):
     try:
         with torch.device("meta"):
             meta = constructor(config)
-        payload = sum(
-            value.numel() * value.element_size()
-            for value in chain(meta.parameters(), meta.buffers())
-        )
-        del meta
-        if payload > limit:
+        if _template_bytes(meta) > limit:
             raise ValueError(
                 "Stock architecture exceeds the template tensor byte limit"
             )
+        return meta.eval()
+    except (AttributeError, IndexError, KeyError) as error:
+        raise ValueError(f"Invalid stock model configuration ({error})") from error
+
+
+def _build_template(constructor, config, limit):
+    _meta_template(constructor, config, limit)
+    try:
         with torch.device("cpu"):
             return constructor(config).eval()
     except (AttributeError, IndexError, KeyError) as error:

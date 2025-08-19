@@ -456,3 +456,28 @@ def test_export_can_be_loaded_by_stock_transformers_and_local_reader(
     )
     _assert_same(reference, restored)
     _assert_same(reference, load_stock_model(destination))
+
+
+@pytest.mark.parametrize("family", ["gpt2", "llama", "mistral", "opt", "falcon"])
+def test_meta_template_sizes_match_the_actual_decoder_without_allocating_weights(
+    family,
+):
+    from quik.transformers_cli import _meta_template, _template_bytes
+
+    actual = _model(family)
+    expected = sum(t.nbytes for t in actual.parameters()) + sum(
+        t.nbytes for t in actual.buffers()
+    )
+    assert _template_bytes(actual) == expected
+    before = torch.random.get_rng_state()
+    metadata = _meta_template(type(actual), actual.config, expected)
+    assert not metadata.training
+    assert all(p.is_meta for p in metadata.parameters())
+    assert _template_bytes(metadata) == expected
+    assert (
+        metadata.get_input_embeddings().weight
+        is metadata.get_output_embeddings().weight
+    )
+    assert torch.equal(before, torch.random.get_rng_state())
+    with pytest.raises(ValueError, match="template tensor byte limit"):
+        _meta_template(type(actual), actual.config, expected - 1)
