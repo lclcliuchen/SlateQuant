@@ -639,3 +639,65 @@ def test_verified_inventory_streams_without_copying_or_rereading(
 def test_verification_requires_an_explicit_boolean(tmp_path, flag):
     with pytest.raises(ValueError, match="verify_weights"):
         inspect_stock_model(tmp_path, verify_weights=flag)
+
+
+@pytest.mark.parametrize(
+    ("dtype", "code"),
+    [(torch.float32, "F32"), (torch.float16, "F16"), (torch.bfloat16, "BF16")],
+)
+def test_logical_fingerprint_survives_resharding_and_tied_name_storage(
+    tmp_path, dtype, code
+):
+    safetensors = pytest.importorskip("safetensors.torch")
+    model = _model("gpt2").to(dtype)
+    solo, parts = tmp_path / "single", tmp_path / "parts"
+    _save(model, solo)
+    _save(model, parts, max_shard_size=1024)
+    tensors = {name: value.clone() for name, value in model.state_dict().items()}
+
+    def digest(obj):
+        encoded = json.dumps(obj, sort_keys=True, separators=(",", ":")).encode("ascii")
+        return sha256(encoded).hexdigest()
+
+    entries = []
+    for name, value in sorted(tensors.items()):
+        if name == _EMBEDDING:
+            continue
+        wire = value.view(torch.uint8).reshape(-1, value.element_size())
+        if sys.byteorder != "little":
+            wire = wire.flip(1)
+        entries.append(
+            {
+                "names": [_HEAD, _EMBEDDING] if name == _HEAD else [name],
+                "dtype": code,
+                "shape": list(value.shape),
+                "sha256": sha256(wire.numpy().tobytes()).hexdigest(),
+            }
+        )
+    config = json.loads((solo / "config.json").read_bytes())
+    expected = digest(
+        {
+            "schema": "quik-stock-source/1",
+            "config_sha256": digest(config),
+            "tensors": entries,
+        }
+    )
+
+    def read(directory):
+        return inspect_stock_model(directory, verify_weights=True)["model_sha256"]
+
+    assert len(list(parts.glob("*.safetensors"))) > 1
+    assert read(solo) == read(parts) == expected
+    (solo / "config.json").write_text(
+        json.dumps(dict(reversed(config.items()))), encoding="utf-8"
+    )
+    for missing in (None, _HEAD, _EMBEDDING):
+        values = {key: value for key, value in tensors.items() if key != missing}
+        safetensors.save_file(values, solo / _SINGLE, metadata={"origin": "training"})
+        assert read(solo) == expected
+    tensors[_BIAS][0] = -0.0
+    safetensors.save_file(tensors, solo / _SINGLE)
+    assert read(solo) != expected
+    tensors[_BIAS][0] = 0.0
+    safetensors.save_file(tensors, solo / _SINGLE)
+    assert read(solo) == expected
