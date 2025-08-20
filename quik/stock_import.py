@@ -5,7 +5,7 @@ import json
 import os
 import struct
 import sys
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -391,8 +391,36 @@ def _stream_tensor(stream, tensor, target, scratch, checksum):
     return digest.digest() if digest is not None else None
 
 
-def _load_weights(directory, shards, state, counts):
+def _model_fingerprint(source, state, loaded):
+    """Identify logical bindings independent of shard layout and alias repetition."""
+    groups = defaultdict(list)
+    for name, tensor in state.items():
+        groups[id(tensor)].append(name)
+    entries = []
+    for identifier, names in groups.items():
+        # _bindings ensures at least one record and a common dtype and
+        # shape. The streaming pass also checks duplicate values.
+        record = next(source.records[name] for name in names if name in source.records)
+        entries.append(
+            {
+                "names": sorted(names),
+                "dtype": _NAMES[record.dtype],
+                "shape": record.shape,
+                "sha256": loaded[identifier].hex(),
+            }
+        )
+    manifest = {
+        "schema": "quik-stock-source/1",
+        "config_sha256": source.config_sha256,
+        "tensors": sorted(entries, key=lambda entry: entry["names"]),
+    }
+    return hashlib.sha256(_metadata(manifest)).hexdigest()
+
+
+def _load_weights(directory, source, state, counts, *, fingerprint=False):
+    """Stream each record once. Meta destinations receive validation only."""
     loaded = {}
+    shards = source.shards
     largest = max(
         tensor.stop - tensor.start for shard in shards for tensor in shard.tensors
     )
@@ -407,9 +435,9 @@ def _load_weights(directory, shards, state, counts):
                 digest = _stream_tensor(
                     stream,
                     tensor,
-                    target.view(-1) if first else None,
+                    target.view(-1) if first and not target.is_meta else None,
                     scratch,
-                    counts[identifier] > 1,
+                    fingerprint or counts[identifier] > 1,
                 )
                 if first:
                     loaded[identifier] = digest
@@ -417,6 +445,9 @@ def _load_weights(directory, shards, state, counts):
                     raise ValueError(
                         f"Conflicting Safetensors values for tied model tensor {tensor.name!r}"
                     )
+    if fingerprint:
+        return _model_fingerprint(source, state, loaded)
+    return None
 
 
 def load_stock_model(
@@ -445,5 +476,5 @@ def load_stock_model(
         with torch.inference_mode(False), torch.no_grad():
             model = _build_template(checked_template, source.config, template_limit)
             state, counts = _bindings(model, source.records)
-            _load_weights(directory, source.shards, state, counts)
+            _load_weights(directory, source, state, counts)
     return model

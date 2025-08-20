@@ -7,7 +7,7 @@ import torch
 from .checkpoint import _DEFAULT_TENSOR_LIMIT
 from .generation import _configuration
 from .model_calibration import _positive_integer
-from .stock_import import _NAMES, _bindings, _model_directory, _source
+from .stock_import import _NAMES, _bindings, _load_weights, _model_directory, _source
 from .transformers_cli import _TEMPLATE_LIMIT, _meta_template, _template_bytes
 
 
@@ -66,29 +66,43 @@ def _geometry(model):
 
 
 def inspect_stock_model(
-    path, *, max_template_bytes=_TEMPLATE_LIMIT, max_tensor_bytes=_DEFAULT_TENSOR_LIMIT
+    path,
+    *,
+    verify_weights=False,
+    max_template_bytes=_TEMPLATE_LIMIT,
+    max_tensor_bytes=_DEFAULT_TENSOR_LIMIT,
 ):
-    """Inspect a local Safetensors inventory without reading tensor values.
+    """Inspect a local Safetensors inventory without building a CPU decoder.
 
     The same shape, alias, dtype and capacity checks as load_stock_model
     apply. File sizes cover Safetensors shards including their headers.
     Registered bytes include nonpersistent buffers. The KV estimate assumes
     a single sequence at the decoder's native precision.
+
+    Set ``verify_weights=True`` to scan the payload, check finite and tied
+    values and identify the configuration and logical weights together.
     """
+    if type(verify_weights) is not bool:
+        raise ValueError("verify_weights must be a Boolean")
     limit = _positive_integer(max_template_bytes, "Template tensor byte limit")
     maximum = _positive_integer(max_tensor_bytes, "Checkpoint tensor byte limit")
     with _model_directory(path) as directory:
         source = _source(directory, maximum)
         with torch.inference_mode(False), torch.no_grad():
             model = _meta_template(source.constructor, source.config, limit)
-            state, _ = _bindings(model, source.records)
-            return {
+            state, counts = _bindings(model, source.records)
+            report = {
                 "schema": "quik-stock-inspection/1",
                 "model_type": model.config.model_type,
                 "attention_implementation": model.config._attn_implementation,
                 "config_sha256": source.config_sha256,
-                "payload_verified": False,
+                "payload_verified": verify_weights,
                 "safetensors": _serialized(source),
                 "template": _template(model, state),
                 "geometry": _geometry(model),
             }
+            if verify_weights:
+                report["model_sha256"] = _load_weights(
+                    directory, source, state, counts, fingerprint=True
+                )
+            return report

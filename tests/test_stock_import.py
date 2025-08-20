@@ -251,12 +251,15 @@ def test_tied_names_in_two_shards_require_identical_finite_values(
     (path / _INDEX).write_text(json.dumps({"weight_map": weight_map}), encoding="utf-8")
     if problem == "equal":
         _assert_same(reference, load_stock_model(path))
+        assert inspect_stock_model(path, verify_weights=True)["payload_verified"]
     else:
         message = (
             "Conflicting Safetensors values" if problem == "conflict" else "non-finite"
         )
         with pytest.raises(ValueError, match=message):
             load_stock_model(path)
+        with pytest.raises(ValueError, match=message):
+            inspect_stock_model(path, verify_weights=True)
 
 
 @pytest.mark.parametrize("dtype", (torch.float16, torch.bfloat16))
@@ -601,3 +604,38 @@ def test_inspection_binds_original_nested_settings(gpt2_checkpoint, monkeypatch)
     raw["training_record"]["run"] = 3
     config.write_text(json.dumps(raw), encoding="utf-8")
     assert inspect_stock_model(path)["config_sha256"] != expected
+
+
+def test_verified_inventory_streams_without_copying_or_rereading(
+    gpt2_checkpoint, monkeypatch
+):
+    path, _ = gpt2_checkpoint
+    scan = stock_import._stream_tensor
+    seen = {}
+
+    def observe(stream, record, target, scratch, checksum):
+        assert target is None and checksum
+        assert len(scratch) <= 64 and record.name not in seen
+        seen[record.name] = record.stop - record.start
+        return scan(stream, record, target, scratch, checksum)
+
+    def no_cpu(*args):
+        pytest.fail("Verification built a CPU template")
+
+    monkeypatch.setattr(stock_import, "_stream_tensor", observe)
+    monkeypatch.setattr(stock_import, "_build_template", no_cpu)
+    monkeypatch.setattr(stock_import, "_IO_BYTES", 64)
+    header = inspect_stock_model(path)
+    assert not seen and "model_sha256" not in header
+    report = inspect_stock_model(path, verify_weights=True)
+    assert report.pop("payload_verified") and not header.pop("payload_verified")
+    assert len(bytes.fromhex(report.pop("model_sha256"))) == 32
+    assert report == header
+    assert report["safetensors"]["tensor_count"] == len(seen)
+    assert report["safetensors"]["tensor_bytes"] == sum(seen.values())
+
+
+@pytest.mark.parametrize("flag", [0, 1, None, "off", []])
+def test_verification_requires_an_explicit_boolean(tmp_path, flag):
+    with pytest.raises(ValueError, match="verify_weights"):
+        inspect_stock_model(tmp_path, verify_weights=flag)
