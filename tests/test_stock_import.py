@@ -3,6 +3,7 @@ import os
 import struct
 import subprocess
 import sys
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
@@ -497,7 +498,9 @@ def test_source_preflight_tracks_payload_and_header_lengths(
     monkeypatch.setattr(stock_import, "_build_template", unexpected)
     with stock_import._model_directory(tmp_path) as root:
         source = stock_import._source(root, 1 << 20)
-    assert source.config_data == json.loads((tmp_path / "config.json").read_bytes())
+    raw = json.loads((tmp_path / "config.json").read_bytes())
+    encoded = json.dumps(raw, separators=(",", ":"), sort_keys=True).encode()
+    assert source.config_sha256 == sha256(encoded).hexdigest()
     assert len(source.shards) > 1 if sharded else len(source.shards) == 1
     for file in source.shards:
         total = sum(value.stop - value.start for value in file.tensors)
@@ -576,3 +579,25 @@ def test_inspection_separates_header_validation_from_payload_checks(
     for name, bound in limits.items():
         with pytest.raises(ValueError, match="limit"):
             inspect_stock_model(path, **{name: bound - 1})
+
+
+def test_inspection_binds_original_nested_settings(gpt2_checkpoint, monkeypatch):
+    path, _ = gpt2_checkpoint
+    config = path / "config.json"
+    raw = json.loads(config.read_bytes())
+    raw["training_record"] = {"language": "日本語", "run": 1}
+    config.write_text(json.dumps(raw, indent=2, ensure_ascii=False), encoding="utf-8")
+    constructor = stock_import._stock_config
+
+    def normalized(data):
+        data["training_record"]["run"] = 2
+        return constructor(data)
+
+    monkeypatch.setattr(stock_import, "_stock_config", normalized)
+    expected = sha256(
+        json.dumps(raw, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    assert inspect_stock_model(path)["config_sha256"] == expected
+    raw["training_record"]["run"] = 3
+    config.write_text(json.dumps(raw), encoding="utf-8")
+    assert inspect_stock_model(path)["config_sha256"] != expected

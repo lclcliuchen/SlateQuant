@@ -1,17 +1,14 @@
 """Preflight local decoder sizes and bindings without allocating CPU weights."""
 
 from collections import Counter, defaultdict
-from hashlib import sha256
 
 import torch
 
-from .checkpoint import _DEFAULT_TENSOR_LIMIT, _metadata
+from .checkpoint import _DEFAULT_TENSOR_LIMIT
 from .generation import _configuration
 from .model_calibration import _positive_integer
-from .stock_import import _DTYPES, _bindings, _model_directory, _source
+from .stock_import import _NAMES, _bindings, _model_directory, _source
 from .transformers_cli import _TEMPLATE_LIMIT, _meta_template, _template_bytes
-
-_NAMES = {dtype: name for name, (dtype, _) in _DTYPES.items()}
 
 
 def _serialized(source):
@@ -89,7 +86,7 @@ def inspect_stock_model(
                 "schema": "quik-stock-inspection/1",
                 "model_type": model.config.model_type,
                 "attention_implementation": model.config._attn_implementation,
-                "config_sha256": sha256(_metadata(source.config_data)).hexdigest(),
+                "config_sha256": source.config_sha256,
                 "payload_verified": False,
                 "safetensors": _serialized(source),
                 "template": _template(model, state),

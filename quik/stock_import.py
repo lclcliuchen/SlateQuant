@@ -18,7 +18,7 @@ import torch
 from ._members import _open_regular_member
 from ._shards import _MAX_SHARDS
 from .archive import _unique_object
-from .checkpoint import _DEFAULT_TENSOR_LIMIT
+from .checkpoint import _DEFAULT_TENSOR_LIMIT, _metadata
 from .model_calibration import _positive_integer
 from .transformers_cli import (
     _CONFIG_LIMIT,
@@ -47,6 +47,7 @@ _DTYPES = {
     "F32": (torch.float32, 4),
     "F64": (torch.float64, 8),
 }
+_NAMES = {dtype: name for name, (dtype, _) in _DTYPES.items()}
 _FLOAT_WIDENING = {
     torch.float32: {torch.float16, torch.bfloat16},
     torch.float64: {torch.float16, torch.bfloat16, torch.float32},
@@ -75,7 +76,7 @@ class _Shard:
 class _StockSource:
     constructor: Callable
     config: object
-    config_data: dict
+    config_sha256: str
     shards: tuple[_Shard, ...]
     records: dict[str, _Tensor]
 
@@ -314,6 +315,11 @@ def _source(directory, tensor_limit):
         _LocalFile(directory, "config.json"), _CONFIG_LIMIT, "model configuration"
     )
     _check_config_values(config_data)
+    # Config constructors may normalize nested dictionaries in-place.
+    try:
+        config_sha256 = hashlib.sha256(_metadata(config_data)).hexdigest()
+    except RecursionError as error:
+        raise ValueError("Stock configuration exceeds the JSON depth limit") from error
     constructor, config = _stock_config(config_data)
     shards, records = _inventory(directory, tensor_limit)
     layers = _positive_integer(config.num_hidden_layers, "Model layer count")
@@ -321,7 +327,7 @@ def _source(directory, tensor_limit):
         raise ValueError(
             "Safetensors tensor inventory cannot cover the configured model layers"
         )
-    return _StockSource(constructor, config, config_data, tuple(shards), records)
+    return _StockSource(constructor, config, config_sha256, tuple(shards), records)
 
 
 def _bindings(model, records):
