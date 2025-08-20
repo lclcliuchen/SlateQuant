@@ -160,26 +160,18 @@ inline void project_rows(const RowProjection &row) {
   }
 }
 
-template <bool PackedWeight>
+template <bool PackedWeight, std::size_t Rows = 1>
 inline void project_dense_row(const RowProjection &row, int activation_bits) {
   if (activation_bits == 4) {
     if (row.zero_points != nullptr) {
-      project_rows<PackedWeight, true, true>(row);
+      project_rows<PackedWeight, true, true, Rows>(row);
     } else {
-      project_rows<PackedWeight, true, false>(row);
+      project_rows<PackedWeight, true, false, Rows>(row);
     }
   } else if (row.zero_points != nullptr) {
-    project_rows<PackedWeight, false, true>(row);
+    project_rows<PackedWeight, false, true, Rows>(row);
   } else {
-    project_rows<PackedWeight, false, false>(row);
-  }
-}
-
-inline void project_dense_byte_pair(const RowProjection &row) {
-  if (row.zero_points != nullptr) {
-    project_rows<false, false, true, 2>(row);
-  } else {
-    project_rows<false, false, false, 2>(row);
+    project_rows<PackedWeight, false, false, Rows>(row);
   }
 }
 

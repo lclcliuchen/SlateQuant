@@ -191,8 +191,7 @@ PyObject *project_row(PyObject *, PyObject *arguments) {
       return nullptr;
     }
   }
-  const bool can_pair = ArmDotProd && width >= 32 &&
-                        (Sparse || (!PackedWeight && activation_bits == 8));
+  const bool can_pair = ArmDotProd && width >= 32 && rows >= 2;
   for (Py_ssize_t index = 0; index < rows;) {
     auto selected = row;
     const auto group_index = index * groups;
@@ -215,7 +214,7 @@ PyObject *project_row(PyObject *, PyObject *arguments) {
                                                     activation_bits);
       }
     } else if (pair) {
-      quik::cpu::project_dense_byte_pair(selected);
+      quik::cpu::project_dense_row<PackedWeight, 2>(selected, activation_bits);
     } else {
       quik::cpu::project_dense_row<PackedWeight>(selected, activation_bits);
     }
