@@ -701,3 +701,59 @@ def test_logical_fingerprint_survives_resharding_and_tied_name_storage(
     tensors[_BIAS][0] = 0.0
     safetensors.save_file(tensors, solo / _SINGLE)
     assert read(solo) == expected
+
+
+@pytest.mark.parametrize("operation", [load_stock_model, inspect_stock_model])
+@pytest.mark.parametrize(
+    "invalid", ["", False, 1, "f" * 63, "F" * 64, "g" * 64, "0" * 65, ["0" * 64]]
+)
+def test_stock_pin_is_checked_before_path_access(tmp_path, operation, invalid):
+    with pytest.raises(ValueError, match="lowercase stock model SHA-256"):
+        operation(tmp_path / "absent", expected_model_sha256=invalid)
+
+
+@pytest.mark.parametrize("change", ["config", "weight", "dtype"])
+def test_stock_pin_fails_on_settings_or_payload_drift(gpt2_checkpoint, change):
+    path, reference = gpt2_checkpoint
+    inventory = inspect_stock_model(path, verify_weights=True)
+    pin = inventory["model_sha256"]
+    assert inspect_stock_model(path, expected_model_sha256=pin) == inventory
+    _assert_same(reference, load_stock_model(path, expected_model_sha256=pin))
+    if change == "config":
+        config = path / "config.json"
+        data = json.loads(config.read_bytes())
+        data["activation_function"] = "relu"
+        config.write_text(json.dumps(data), encoding="utf-8")
+    else:
+        savers = pytest.importorskip("safetensors.torch")
+        file = path / _SINGLE
+        params = {key: value.clone() for key, value in savers.load_file(file).items()}
+        if change == "weight":
+            params[_BIAS][0] += 1.0
+        else:
+            params[_BIAS] = params[_BIAS].half()
+        savers.save_file(params, file)
+    assert inspect_stock_model(path, verify_weights=True)["model_sha256"] != pin
+    for operation in (inspect_stock_model, load_stock_model):
+        with pytest.raises(ValueError, match="Stock model SHA-256 does not match"):
+            operation(path, expected_model_sha256=pin)
+
+
+def test_pinned_copy_visits_each_stored_record_once(gpt2_checkpoint, monkeypatch):
+    path, reference = gpt2_checkpoint
+    inventory = inspect_stock_model(path, verify_weights=True)
+    visit = stock_import._stream_tensor
+    names = set()
+
+    def wrapped(stream, record, target, scratch, checksum):
+        assert target is not None and not target.is_meta and checksum
+        assert record.name not in names
+        names.add(record.name)
+        return visit(stream, record, target, scratch, checksum)
+
+    monkeypatch.setattr(stock_import, "_stream_tensor", wrapped)
+    _assert_same(
+        reference,
+        load_stock_model(path, expected_model_sha256=inventory["model_sha256"]),
+    )
+    assert len(names) == inventory["safetensors"]["tensor_count"]

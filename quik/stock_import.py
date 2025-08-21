@@ -16,7 +16,7 @@ import numpy as np
 import torch
 
 from ._members import _open_regular_member
-from ._shards import _MAX_SHARDS
+from ._shards import _MAX_SHARDS, _valid_hash
 from .archive import _unique_object
 from .checkpoint import _DEFAULT_TENSOR_LIMIT, _metadata
 from .model_calibration import _positive_integer
@@ -417,7 +417,14 @@ def _model_fingerprint(source, state, loaded):
     return hashlib.sha256(_metadata(manifest)).hexdigest()
 
 
-def _load_weights(directory, source, state, counts, *, fingerprint=False):
+def _check_model_pin(expected):
+    if expected is not None and not _valid_hash(expected):
+        raise ValueError("Expected a lowercase stock model SHA-256")
+
+
+def _load_weights(
+    directory, source, state, counts, *, fingerprint=False, expected=None
+):
     """Stream each record once. Meta destinations receive validation only."""
     loaded = {}
     shards = source.shards
@@ -437,7 +444,7 @@ def _load_weights(directory, source, state, counts, *, fingerprint=False):
                     tensor,
                     target.view(-1) if first and not target.is_meta else None,
                     scratch,
-                    fingerprint or counts[identifier] > 1,
+                    fingerprint or expected is not None or counts[identifier] > 1,
                 )
                 if first:
                     loaded[identifier] = digest
@@ -445,14 +452,18 @@ def _load_weights(directory, source, state, counts, *, fingerprint=False):
                     raise ValueError(
                         f"Conflicting Safetensors values for tied model tensor {tensor.name!r}"
                     )
-    if fingerprint:
-        return _model_fingerprint(source, state, loaded)
+    if fingerprint or expected is not None:
+        actual = _model_fingerprint(source, state, loaded)
+        if expected is not None and actual != expected:
+            raise ValueError("Stock model SHA-256 does not match the expected digest")
+        return actual
     return None
 
 
 def load_stock_model(
     path,
     *,
+    expected_model_sha256=None,
     max_template_bytes=_TEMPLATE_LIMIT,
     max_tensor_bytes=_DEFAULT_TENSOR_LIMIT,
 ):
@@ -461,7 +472,10 @@ def load_stock_model(
     ``max_tensor_bytes`` caps total serialized tensor data across all shards.
     The template retains its native dtype, with lossless floating-point
     widening supported for narrower checkpoint dtypes.
+    Pass the digest from a verified inventory to check the entire model
+    in the same pass that copies its parameters.
     """
+    _check_model_pin(expected_model_sha256)
     template_limit = _positive_integer(max_template_bytes, "Template tensor byte limit")
     tensor_limit = _positive_integer(max_tensor_bytes, "Checkpoint tensor byte limit")
     with _model_directory(path) as directory:
@@ -476,5 +490,7 @@ def load_stock_model(
         with torch.inference_mode(False), torch.no_grad():
             model = _build_template(checked_template, source.config, template_limit)
             state, counts = _bindings(model, source.records)
-            _load_weights(directory, source, state, counts)
+            _load_weights(
+                directory, source, state, counts, expected=expected_model_sha256
+            )
     return model

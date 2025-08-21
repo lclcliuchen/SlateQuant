@@ -7,7 +7,14 @@ import torch
 from .checkpoint import _DEFAULT_TENSOR_LIMIT
 from .generation import _configuration
 from .model_calibration import _positive_integer
-from .stock_import import _NAMES, _bindings, _load_weights, _model_directory, _source
+from .stock_import import (
+    _NAMES,
+    _bindings,
+    _check_model_pin,
+    _load_weights,
+    _model_directory,
+    _source,
+)
 from .transformers_cli import _TEMPLATE_LIMIT, _meta_template, _template_bytes
 
 
@@ -69,6 +76,7 @@ def inspect_stock_model(
     path,
     *,
     verify_weights=False,
+    expected_model_sha256=None,
     max_template_bytes=_TEMPLATE_LIMIT,
     max_tensor_bytes=_DEFAULT_TENSOR_LIMIT,
 ):
@@ -81,9 +89,12 @@ def inspect_stock_model(
 
     Set ``verify_weights=True`` to scan the payload, check finite and tied
     values and identify the configuration and logical weights together.
+    Providing ``expected_model_sha256`` always enables that check.
     """
     if type(verify_weights) is not bool:
         raise ValueError("verify_weights must be a Boolean")
+    _check_model_pin(expected_model_sha256)
+    verify_weights = verify_weights or expected_model_sha256 is not None
     limit = _positive_integer(max_template_bytes, "Template tensor byte limit")
     maximum = _positive_integer(max_tensor_bytes, "Checkpoint tensor byte limit")
     with _model_directory(path) as directory:
@@ -103,6 +114,11 @@ def inspect_stock_model(
             }
             if verify_weights:
                 report["model_sha256"] = _load_weights(
-                    directory, source, state, counts, fingerprint=True
+                    directory,
+                    source,
+                    state,
+                    counts,
+                    fingerprint=True,
+                    expected=expected_model_sha256,
                 )
             return report
