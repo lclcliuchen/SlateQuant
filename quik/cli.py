@@ -26,6 +26,7 @@ from .stock_blocks import StockBlockPlan
 from .stock_budget_cli import add_stock_budget_commands
 from .stock_calibration import _DEFAULT_SAMPLE_BYTES, pack_stock_checkpoint
 from .stock_evaluation import add_stock_evaluation_command
+from .stock_inspection import add_stock_inspection_command
 from .stock_smoothing_cli import add_smoothing_commands
 from .text_cli import _split_arguments, add_text_command
 from .transformers_cli import _TEMPLATE_LIMIT, add_decode_command
@@ -603,6 +604,7 @@ def main(argv=None):
     add_decode_command(commands)
     add_cached_benchmark_command(commands)
     _add_stock_packing(commands)
+    add_stock_inspection_command(commands)
     add_stock_budget_commands(commands)
     add_stock_evaluation_command(commands)
     add_profile_commands(commands)

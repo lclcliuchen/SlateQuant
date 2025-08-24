@@ -1,6 +1,8 @@
 """Preflight local decoder sizes and bindings without allocating CPU weights."""
 
+import json
 from collections import Counter, defaultdict
+from pathlib import Path
 
 import torch
 
@@ -122,3 +124,48 @@ def inspect_stock_model(
                     expected=expected_model_sha256,
                 )
             return report
+
+
+def _inspect(args):
+    summary = inspect_stock_model(
+        args.source,
+        verify_weights=args.verify_weights,
+        expected_model_sha256=args.expect_model_sha256,
+        max_template_bytes=args.max_template_bytes,
+        max_tensor_bytes=args.max_tensor_bytes,
+    )
+    print(json.dumps(summary, indent=2, allow_nan=False))
+
+
+def add_stock_inspection_command(commands):
+    parser = commands.add_parser(
+        "inspect-stock",
+        help="Check a local decoder and estimate weight and cache bytes from headers.",
+    )
+    parser.add_argument(
+        "source",
+        type=Path,
+        help="Directory containing config.json and local Safetensors weights.",
+    )
+    parser.add_argument(
+        "--verify-weights",
+        action="store_true",
+        help="Read and verify every value and return the logical model SHA-256.",
+    )
+    parser.add_argument(
+        "--expect-model-sha256",
+        help="Require this lowercase model digest. Enables full payload verification.",
+    )
+    parser.add_argument(
+        "--max-template-bytes",
+        type=int,
+        default=_TEMPLATE_LIMIT,
+        help="Limit total parameter and buffer bytes of the loaded model.",
+    )
+    parser.add_argument(
+        "--max-tensor-bytes",
+        type=int,
+        default=_DEFAULT_TENSOR_LIMIT,
+        help="Limit total serialized tensor bytes across all weight files.",
+    )
+    parser.set_defaults(handler=_inspect)

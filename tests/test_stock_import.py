@@ -10,6 +10,7 @@ import pytest
 import torch
 
 from quik import inspect_stock_model, stock_import
+from quik.cli import main
 from quik.stock_import import load_stock_model
 
 _SINGLE = "model.safetensors"
@@ -757,3 +758,36 @@ def test_pinned_copy_visits_each_stored_record_once(gpt2_checkpoint, monkeypatch
         load_stock_model(path, expected_model_sha256=inventory["model_sha256"]),
     )
     assert len(names) == inventory["safetensors"]["tensor_count"]
+
+
+def test_stock_inspection_cli_never_prints_partial_reports(gpt2_checkpoint, capsys):
+    path, _ = gpt2_checkpoint
+    args = ["inspect-stock", str(path)]
+    assert main(args) == 0
+    header = json.loads(capsys.readouterr().out)
+    assert header == inspect_stock_model(path)
+    assert main([*args, "--verify-weights"]) == 0
+    verified = json.loads(capsys.readouterr().out)
+    assert verified == inspect_stock_model(path, verify_weights=True)
+    pin = verified["model_sha256"]
+    assert main([*args, "--expect-model-sha256", pin]) == 0
+    assert json.loads(capsys.readouterr().out) == verified
+    for flag, value, diagnostic in (
+        (
+            "--max-template-bytes",
+            header["template"]["registered_bytes"] - 1,
+            "template tensor byte limit",
+        ),
+        (
+            "--max-tensor-bytes",
+            header["safetensors"]["tensor_bytes"] - 1,
+            "tensor payload",
+        ),
+        ("--expect-model-sha256", "0" * 64, "does not match"),
+        ("--expect-model-sha256", "NaN", "lowercase"),
+    ):
+        with pytest.raises(SystemExit) as error:
+            main([*args, flag, str(value)])
+        output = capsys.readouterr()
+        assert error.value.code == 2
+        assert not output.out and diagnostic in output.err
