@@ -538,10 +538,12 @@ def test_native_sparse_rejects_unaligned_quartets_across_groups():
 @pytest.mark.parametrize(
     ("sparse", "weight_bits", "activation_bits", "mode", "width"),
     [
+        (False, 4, 4, "symmetric", 16),
         (False, 4, 4, "affine", 65),
         (False, 4, 4, "min-offset", 48),
         (False, 4, 8, "affine", 48),
         (False, 8, 4, "symmetric", 48),
+        (False, 8, 8, "affine", 17),
         (False, 8, 8, "symmetric", 65),
         (False, 8, 8, "affine", 65),
         (False, 8, 8, "min-offset", 48),

@@ -191,7 +191,7 @@ PyObject *project_row(PyObject *, PyObject *arguments) {
       return nullptr;
     }
   }
-  const bool can_pair = ArmDotProd && width >= 32 && rows >= 2;
+  const bool can_pair = ArmDotProd && width >= (Sparse ? 32 : 16) && rows >= 2;
   for (Py_ssize_t index = 0; index < rows;) {
     auto selected = row;
     const auto group_index = index * groups;
