@@ -49,10 +49,26 @@ inline int8x16x2_t load_pairs(const std::uint8_t *data, int pair) {
     return {{vld1q_s8(lanes), vld1q_s8(lanes + 16)}};
   }
 }
+
+template <bool Packed, bool SplitBytes = true>
+inline int8x8x2_t load_eight_pairs(const std::uint8_t *data, int pair) {
+  if constexpr (Packed) {
+    const auto bytes = vld1_u8(data + pair);
+    const auto low = vreinterpret_s8_u8(vshl_n_u8(bytes, 4));
+    const auto high = vreinterpret_s8_u8(bytes);
+    return {{vshr_n_s8(low, 4), vshr_n_s8(high, 4)}};
+  } else {
+    const auto *lanes = reinterpret_cast<const std::int8_t *>(data) + 2 * pair;
+    if constexpr (SplitBytes) {
+      return vld2_s8(lanes);
+    }
+    return {{vld1_s8(lanes), vld1_s8(lanes + 8)}};
+  }
+}
 #endif
 
 template <bool PackedWeight, bool PackedActivation, bool WeightSum,
-          std::size_t Rows>
+          bool ShortTile, std::size_t Rows>
 inline void row_products(const std::uint8_t *weights,
                          const std::uint8_t *const (&activations)[Rows],
                          int width, std::int64_t (&dots)[Rows],
@@ -82,6 +98,22 @@ inline void row_products(const std::uint8_t *weights,
   // INT32.
   for (std::size_t row = 0; row < Rows; ++row) {
     dots[row] += vaddlvq_s32(products[row]);
+  }
+  if (ShortTile && pair + 8 <= pairs) {
+    const auto weight =
+        load_eight_pairs<PackedWeight, split_bytes>(weights, pair);
+    for (std::size_t r = 0; r < Rows; ++r) {
+      const auto activation =
+          load_eight_pairs<PackedActivation, split_bytes>(activations[r], pair);
+      auto part = vdot_s32(vdup_n_s32(0), weight.val[0], activation.val[0]);
+      part = vdot_s32(part, weight.val[1], activation.val[1]);
+      dots[r] += vaddv_s32(part);
+    }
+    if constexpr (WeightSum) {
+      weight_sum +=
+          int(vaddlv_s8(weight.val[0])) + int(vaddlv_s8(weight.val[1]));
+    }
+    pair += 8;
   }
 #endif
   for (; pair < pairs; ++pair) {
@@ -128,7 +160,7 @@ inline double scale_group(const RowProjection &row, std::size_t index,
 }
 
 template <bool PackedWeight, bool PackedActivation, bool WeightSum,
-          std::size_t Rows = 1>
+          std::size_t Rows, bool ShortTile>
 inline void project_rows(const RowProjection &row) {
   const auto packed_width = std::size_t((row.width + 1) / 2);
   const auto width = std::size_t(row.width);
@@ -146,7 +178,7 @@ inline void project_rows(const RowProjection &row) {
       }
       std::int64_t dots[Rows]{};
       std::int32_t weight_sum = 0;
-      row_products<PackedWeight, PackedActivation, WeightSum>(
+      row_products<PackedWeight, PackedActivation, WeightSum, ShortTile>(
           row.weights + index * weight_stride, activations, lanes, dots,
           weight_sum);
       for (std::size_t r = 0; r < Rows; ++r) {
@@ -160,19 +192,32 @@ inline void project_rows(const RowProjection &row) {
   }
 }
 
-template <bool PackedWeight, std::size_t Rows = 1>
-inline void project_dense_row(const RowProjection &row, int activation_bits) {
+template <bool PackedWeight, std::size_t Rows, bool ShortTile>
+inline void project_dense_rows(const RowProjection &row, int activation_bits) {
   if (activation_bits == 4) {
     if (row.zero_points != nullptr) {
-      project_rows<PackedWeight, true, true, Rows>(row);
+      project_rows<PackedWeight, true, true, Rows, ShortTile>(row);
     } else {
-      project_rows<PackedWeight, true, false, Rows>(row);
+      project_rows<PackedWeight, true, false, Rows, ShortTile>(row);
     }
   } else if (row.zero_points != nullptr) {
-    project_rows<PackedWeight, false, true, Rows>(row);
+    project_rows<PackedWeight, false, true, Rows, ShortTile>(row);
   } else {
-    project_rows<PackedWeight, false, false, Rows>(row);
+    project_rows<PackedWeight, false, false, Rows, ShortTile>(row);
   }
+}
+
+template <bool PackedWeight, std::size_t Rows = 1>
+inline void project_dense_row(const RowProjection &row, int activation_bits) {
+#if defined(__aarch64__) && defined(__ARM_FEATURE_DOTPROD)
+  const auto width = std::size_t(row.width);
+  const auto last = row.inputs - (row.groups - 1) * width;
+  if ((row.groups > 1 && width % 32 >= 16) || last % 32 >= 16) {
+    project_dense_rows<PackedWeight, Rows, true>(row, activation_bits);
+    return;
+  }
+#endif
+  project_dense_rows<PackedWeight, Rows, false>(row, activation_bits);
 }
 
 }  // namespace quik::cpu

@@ -435,7 +435,20 @@ def _reference(args, activations, weights):
     return np.array(expected, dtype=np.float64)
 
 
-@pytest.mark.parametrize(("inputs", "width"), [(1, 1), (33, 33), (97, 32), (131, 65)])
+@pytest.mark.parametrize(
+    ("inputs", "width"),
+    [
+        (1, 1),
+        (15, 15),
+        (16, 16),
+        (17, 17),
+        (33, 33),
+        (48, 48),
+        (81, 64),
+        (97, 32),
+        (131, 65),
+    ],
+)
 @pytest.mark.parametrize("activation_bits", [4, 8])
 @pytest.mark.parametrize("weight_bits", [4, 8])
 @pytest.mark.parametrize("mode", ["symmetric", "affine", "min-offset"])
@@ -523,29 +536,29 @@ def test_native_sparse_rejects_unaligned_quartets_across_groups():
 
 @pytest.mark.parametrize("rows", [2, 3, 16])
 @pytest.mark.parametrize(
-    ("sparse", "weight_bits", "activation_bits", "mode"),
+    ("sparse", "weight_bits", "activation_bits", "mode", "width"),
     [
-        (False, 4, 4, "affine"),
-        (False, 4, 4, "min-offset"),
-        (False, 4, 8, "affine"),
-        (False, 8, 4, "symmetric"),
-        (False, 8, 8, "symmetric"),
-        (False, 8, 8, "affine"),
-        (False, 8, 8, "min-offset"),
-        (True, 4, 4, "min-offset"),
-        (True, 4, 8, "affine"),
-        (True, 8, 4, "symmetric"),
-        (True, 8, 8, "affine"),
+        (False, 4, 4, "affine", 65),
+        (False, 4, 4, "min-offset", 48),
+        (False, 4, 8, "affine", 48),
+        (False, 8, 4, "symmetric", 48),
+        (False, 8, 8, "symmetric", 65),
+        (False, 8, 8, "affine", 65),
+        (False, 8, 8, "min-offset", 48),
+        (True, 4, 4, "min-offset", 64),
+        (True, 4, 8, "affine", 64),
+        (True, 8, 4, "symmetric", 64),
+        (True, 8, 8, "affine", 64),
     ],
 )
 def test_native_batch_uses_each_rows_codes_and_metadata(
-    rows, sparse, weight_bits, activation_bits, mode
+    rows, sparse, weight_bits, activation_bits, mode, width
 ):
     if sparse:
-        args, _ = _sparse_arrays(133, 64, activation_bits, weight_bits, mode)
+        args, _ = _sparse_arrays(133, width, activation_bits, weight_bits, mode)
         prefix = "project_sparse"
     else:
-        args, _, _ = _arrays(133, 65, activation_bits, mode, weight_bits)
+        args, _, _ = _arrays(133, width, activation_bits, mode, weight_bits)
         prefix = "project"
     execute = getattr(native, f"{prefix}_w{weight_bits}_row")
     scales_index = 2 + sparse

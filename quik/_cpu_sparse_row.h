@@ -89,16 +89,6 @@ inline int8x16x2_t activation_half_lanes(const std::uint8_t *activations,
   return {{vld1q_s8(codes), vld1q_s8(codes + 16)}};
 }
 
-template <bool PackedWeight>
-inline int8x8x2_t load_half_weight_pairs(const std::uint8_t *weights,
-                                         int quartet) {
-  if constexpr (PackedWeight) {
-    const auto bytes = vld1_u8(weights + quartet);
-    const auto low = vreinterpret_s8_u8(vshl_n_u8(bytes, 4));
-    return {{vshr_n_s8(low, 4), vshr_n_s8(vreinterpret_s8_u8(bytes), 4)}};
-  }
-  return vld2_s8(reinterpret_cast<const std::int8_t *>(weights) + 2 * quartet);
-}
 #endif
 
 template <bool PackedWeight, bool PackedActivation, bool WeightSum,
@@ -154,7 +144,7 @@ inline void sparse_row_products(const std::uint8_t *weights,
     const auto bytes = vld1_u8(mask_bytes);
     const auto selections =
         vzip_u8(vand_u8(bytes, nibble), vshr_n_u8(bytes, 4)).val[0];
-    const auto weight = load_half_weight_pairs<PackedWeight>(weights, quartet);
+    const auto weight = load_eight_pairs<PackedWeight>(weights, quartet);
     const auto base = vget_low_u8(bases);
     const auto first_indices =
         vadd_u8(base, vqtbl1_u8(first_table, selections));
