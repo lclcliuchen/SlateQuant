@@ -96,6 +96,10 @@ describes the intervals and the differences from free-running generation.
 
 ## Use an existing model
 
+Start with [a header inspection](stock-inspection.md) to check the file layout,
+estimate memory after loading and see how much key and value data the decoder
+retains. A full scan can also check the tensors against a known digest.
+
 Supply a local directory with a `config.json` and either `model.safetensors`
 or a `model.safetensors.index.json` with its listed shards. Keep each shard
 in that directory. The reader validates the tensor names, shape, dtype,

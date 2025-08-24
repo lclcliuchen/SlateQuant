@@ -147,6 +147,7 @@ def main():
         run_workflow(guides["precision-search.md"], folder)
         decoder = run_workflow(guides["stock-models.md"], folder)
         for name in (
+            "stock-inspection.md",
             "text-data.md",
             "token-splits.md",
             "input-profiles.md",

@@ -1,0 +1,87 @@
+# Check a decoder before loading it
+
+Start in `byte-run` after the [offline training example](stock-models.md#run-the-whole-pipeline).
+The same commands work on a local GPT-2, Llama, Mistral, OPT or Falcon
+directory. Replace `dense` with its path. The numerical assertions below
+use the two-layer byte model.
+
+## Size the job from file headers
+
+```sh
+quik inspect-stock dense > inventory.json
+```
+
+The command binds file entries to a model on the PyTorch meta device.
+It checks the index, offsets, dimensions, data types, required keys and
+byte budgets. It creates no CPU copy of the weights. An inventory with
+`payload_verified` set to `false` says nothing about the stored values.
+
+| Field | What it counts |
+| --- | --- |
+| `safetensors.file_bytes` | Local weight files, including their headers. The JSON config and index are separate. |
+| `safetensors.tensor_bytes` | Every tensor in the files, including any repeated copies of tied weights. |
+| `template.state_bytes` | Unique objects in the loaded state. A half-precision file may expand to 32-bit parameters. |
+| `template.registered_bytes` | All parameters and buffers, including nonpersistent attention buffers. |
+| `geometry.key_value_bytes_per_token` | Key and value data for one new token across all layers of one sequence. |
+| `geometry.max_retained_key_value_bytes` | Cache data retained at the context limit, accounting for a sliding window when applicable. |
+
+```python
+import json
+from pathlib import Path
+
+report = json.loads(Path("inventory.json").read_text(encoding="utf-8"))
+disk, memory = report["safetensors"], report["template"]
+assert not report["payload_verified"]
+assert disk["file_bytes"] == disk["tensor_bytes"] + disk["header_bytes"]
+assert memory["registered_bytes"] == memory["parameter_bytes"] + memory["buffer_bytes"]
+assert memory["state_names"] == memory["state_objects"] + 1
+
+geometry = report["geometry"]
+assert geometry["key_value_bytes_per_token"] == 2 * 2 * 4 * 8 * 4
+assert geometry["max_retained_key_value_bytes"] == 64 * 512
+print("Weight files", disk["file_bytes"])
+print("Loaded parameters and buffers", memory["registered_bytes"])
+print("Retained KV data for eight sequences", 8 * geometry["max_retained_key_value_bytes"])
+```
+
+Use `--max-tensor-bytes` for the serialized payload (default 32 GiB)
+and `--max-template-bytes` for registered tensors (default 4 GiB).
+Both limits are inclusive. Neither bounds process memory. Leave room for
+Python, the runtime, temporary activations, cache growth and the outputs
+you plan to retain.
+
+## Verify the weights and reuse the result
+
+```sh
+quik inspect-stock dense --verify-weights --details > verified.json
+```
+
+Verification streams each tensor, checks finite values and compares any
+copies of a shared parameter. `--details` adds one row per logical tensor
+with the names used by the model, its loaded size and each stored location.
+Offsets are in bytes from the beginning of the named file, including the
+eight-byte length prefix and the full header. A header-only detail report
+omits the hashes of the tensor values.
+
+```python
+import json
+from pathlib import Path
+
+from quik import load_stock_model
+
+checked = json.loads(Path("verified.json").read_text(encoding="utf-8"))
+assert checked["payload_verified"]
+model = load_stock_model("dense", expected_model_sha256=checked["model_sha256"])
+rows = checked["tensors"]
+assert sum(item["template_bytes"] for item in rows) == checked["template"]["state_bytes"]
+shared = next(item for item in rows if "lm_head.weight" in item["names"])
+assert shared["names"] == ["lm_head.weight", "transformer.wte.weight"]
+assert model.lm_head.weight is model.transformer.wte.weight
+print("Shared embedding", shared["locations"])
+```
+
+Keep the expected digest separately from the weight directory. On a later
+run, pass it to `--expect-model-sha256` to require a full scan and fail on
+a mismatch. The Python loader checks the same digest while filling the
+CPU model in one pass. Trust depends on where you obtained the expected
+digest. A first scan alone cannot establish who produced the files.
