@@ -791,3 +791,57 @@ def test_stock_inspection_cli_never_prints_partial_reports(gpt2_checkpoint, caps
         output = capsys.readouterr()
         assert error.value.code == 2
         assert not output.out and diagnostic in output.err
+
+
+@pytest.mark.parametrize("layout", ["single", "indexed", "redundant"])
+@pytest.mark.parametrize("verify", [False, True])
+def test_inventory_locates_every_stored_tensor_with_absolute_byte_offsets(
+    tmp_path, layout, verify, capsys
+):
+    model = _model("gpt2").to(torch.bfloat16)
+    _save(model, tmp_path, max_shard_size=1024 if layout == "indexed" else 1 << 20)
+    if layout == "redundant":
+        savers = pytest.importorskip("safetensors.torch")
+        savers.save_file(
+            {name: value.clone() for name, value in model.state_dict().items()},
+            tmp_path / _SINGLE,
+        )
+    options = ["--verify-weights"] if verify else []
+    main(["inspect-stock", str(tmp_path), "--details", *options])
+    result = json.loads(capsys.readouterr().out)
+    assert inspect_stock_model(tmp_path, verify_weights=verify, details=True) == result
+    rows = result.pop("tensors")
+    assert result == inspect_stock_model(tmp_path, verify_weights=verify)
+    assert len(rows) == result["template"]["state_objects"]
+    assert (
+        sum(row["template_bytes"] for row in rows) == result["template"]["state_bytes"]
+    )
+    names = [row["names"] for row in rows]
+    assert names == sorted(names)
+    assert sorted(name for group in names for name in group) == sorted(
+        model.state_dict()
+    )
+    count, total = 0, 0
+    for row in rows:
+        assert row["dtype"] == "BF16" and row["template_dtype"] == "F32"
+        aliases = row["names"]
+        assert len(row["locations"]) == (len(aliases) if layout == "redundant" else 1)
+        for location in row["locations"]:
+            assert location["name"] in aliases
+            assert row["template_bytes"] == 2 * location["bytes"]
+            with (tmp_path / location["file"]).open("rb") as stream:
+                stream.seek(location["offset"])
+                data = stream.read(location["bytes"])
+            if verify:
+                assert sha256(data).hexdigest() == row["sha256"]
+            else:
+                assert "sha256" not in row
+            count += 1
+            total += len(data)
+    assert count == result["safetensors"]["tensor_count"]
+    assert total == result["safetensors"]["tensor_bytes"]
+
+
+def test_inspection_rejects_ambiguous_detail_flag_before_loading(tmp_path):
+    with pytest.raises(ValueError, match="details must be"):
+        inspect_stock_model(tmp_path, details="False")

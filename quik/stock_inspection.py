@@ -16,6 +16,7 @@ from .stock_import import (
     _load_weights,
     _model_directory,
     _source,
+    _tensor_entries,
 )
 from .transformers_cli import _TEMPLATE_LIMIT, _meta_template, _template_bytes
 
@@ -74,10 +75,37 @@ def _geometry(model):
     }
 
 
+def _locations(source, state, entries):
+    by_name = {
+        record.name: {
+            "name": record.name,
+            "file": shard.name,
+            "offset": shard.data_offset + record.start,
+            "bytes": record.stop - record.start,
+        }
+        for shard in source.shards
+        for record in shard.tensors
+    }
+    rows = []
+    for entry in entries:
+        names = entry["names"]
+        target = state[names[0]]
+        rows.append(
+            {
+                **entry,
+                "template_dtype": _NAMES[target.dtype],
+                "template_bytes": target.nbytes,
+                "locations": [by_name[name] for name in names if name in by_name],
+            }
+        )
+    return rows
+
+
 def inspect_stock_model(
     path,
     *,
     verify_weights=False,
+    details=False,
     expected_model_sha256=None,
     max_template_bytes=_TEMPLATE_LIMIT,
     max_tensor_bytes=_DEFAULT_TENSOR_LIMIT,
@@ -92,9 +120,13 @@ def inspect_stock_model(
     Set ``verify_weights=True`` to scan the payload, check finite and tied
     values and identify the configuration and logical weights together.
     Providing ``expected_model_sha256`` always enables that check.
+    Use ``details=True`` to include per-object storage locations and
+    absolute byte offsets. Per-object hashes require payload verification.
     """
     if type(verify_weights) is not bool:
         raise ValueError("verify_weights must be a Boolean")
+    if type(details) is not bool:
+        raise ValueError("details must be a Boolean")
     _check_model_pin(expected_model_sha256)
     verify_weights = verify_weights or expected_model_sha256 is not None
     limit = _positive_integer(max_template_bytes, "Template tensor byte limit")
@@ -114,8 +146,9 @@ def inspect_stock_model(
                 "template": _template(model, state),
                 "geometry": _geometry(model),
             }
+            entries = None
             if verify_weights:
-                report["model_sha256"] = _load_weights(
+                report["model_sha256"], entries = _load_weights(
                     directory,
                     source,
                     state,
@@ -123,12 +156,17 @@ def inspect_stock_model(
                     fingerprint=True,
                     expected=expected_model_sha256,
                 )
+            if details:
+                if entries is None:
+                    entries = _tensor_entries(source, state)
+                report["tensors"] = _locations(source, state, entries)
             return report
 
 
 def _inspect(args):
     summary = inspect_stock_model(
         args.source,
+        details=args.details,
         verify_weights=args.verify_weights,
         expected_model_sha256=args.expect_model_sha256,
         max_template_bytes=args.max_template_bytes,
@@ -146,6 +184,11 @@ def add_stock_inspection_command(commands):
         "source",
         type=Path,
         help="Directory containing config.json and local Safetensors weights.",
+    )
+    parser.add_argument(
+        "--details",
+        action="store_true",
+        help="List logical tensors with tied names, loaded sizes and file locations.",
     )
     parser.add_argument(
         "--verify-weights",

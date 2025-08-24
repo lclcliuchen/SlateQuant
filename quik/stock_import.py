@@ -391,28 +391,32 @@ def _stream_tensor(stream, tensor, target, scratch, checksum):
     return digest.digest() if digest is not None else None
 
 
-def _model_fingerprint(source, state, loaded):
-    """Identify logical bindings independent of shard layout and alias repetition."""
+def _tensor_entries(source, state, loaded=None):
+    """List logical bindings independent of shard layout and alias repetition."""
     groups = defaultdict(list)
     for name, tensor in state.items():
         groups[id(tensor)].append(name)
     entries = []
     for identifier, names in groups.items():
         # _bindings ensures at least one record and a common dtype and
-        # shape. The streaming pass also checks duplicate values.
+        # shape. Duplicate values are checked in the optional streaming pass.
         record = next(source.records[name] for name in names if name in source.records)
-        entries.append(
-            {
-                "names": sorted(names),
-                "dtype": _NAMES[record.dtype],
-                "shape": record.shape,
-                "sha256": loaded[identifier].hex(),
-            }
-        )
+        entry = {
+            "names": sorted(names),
+            "dtype": _NAMES[record.dtype],
+            "shape": list(record.shape),
+        }
+        if loaded is not None:
+            entry["sha256"] = loaded[identifier].hex()
+        entries.append(entry)
+    return sorted(entries, key=lambda entry: entry["names"])
+
+
+def _model_fingerprint(source, entries):
     manifest = {
         "schema": "quik-stock-source/1",
         "config_sha256": source.config_sha256,
-        "tensors": sorted(entries, key=lambda entry: entry["names"]),
+        "tensors": entries,
     }
     return hashlib.sha256(_metadata(manifest)).hexdigest()
 
@@ -453,11 +457,12 @@ def _load_weights(
                         f"Conflicting Safetensors values for tied model tensor {tensor.name!r}"
                     )
     if fingerprint or expected is not None:
-        actual = _model_fingerprint(source, state, loaded)
+        entries = _tensor_entries(source, state, loaded)
+        actual = _model_fingerprint(source, entries)
         if expected is not None and actual != expected:
             raise ValueError("Stock model SHA-256 does not match the expected digest")
-        return actual
-    return None
+        return actual, entries
+    return None, None
 
 
 def load_stock_model(
