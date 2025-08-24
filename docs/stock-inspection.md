@@ -85,3 +85,51 @@ run, pass it to `--expect-model-sha256` to require a full scan and fail on
 a mismatch. The Python loader checks the same digest while filling the
 CPU model in one pass. Trust depends on where you obtained the expected
 digest. A first scan alone cannot establish who produced the files.
+
+## Reproduce a model digest
+
+The identifier covers the complete parsed configuration and one record for
+each logical tensor. Physical file names, header padding, embedded file
+metadata and shard boundaries can change. A repeated tied weight can be
+omitted under one of its names if the other copy is present. The verifier
+requires every stored copy to have the same dtype and bytes.
+
+Both JSON hashes use Python's `json.dumps` with the exact options below.
+The per-tensor digest covers the original little-endian tensor bytes in
+row-major order, before any widening. Stored precision and signed zeros
+therefore matter. Array order is significant. Tensor groups are sorted by
+their sorted list of names. Group names include omitted aliases.
+
+```python
+import hashlib
+import json
+from pathlib import Path
+
+
+def digest(value):
+    encoded = json.dumps(
+        value, ensure_ascii=True, sort_keys=True, separators=(",", ":"), allow_nan=False
+    ).encode("ascii")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+report = json.loads(Path("verified.json").read_bytes())
+config = json.loads(Path("dense/config.json").read_bytes())
+assert report["config_sha256"] == digest(config)
+
+rows = sorted(report["tensors"], key=lambda row: row["names"])
+manifest = {
+    "schema": "quik-stock-source/1",
+    "config_sha256": digest(config),
+    "tensors": [
+        {key: row[key] for key in ("names", "dtype", "shape", "sha256")}
+        for row in rows
+    ],
+}
+assert digest(manifest) == report["model_sha256"]
+```
+
+This calculation reproduces the digest from a verified inventory. To
+detect corruption in the actual files, scan them again with a trusted
+`--expect-model-sha256`. The model digest does not cover the tokenizer,
+the input corpus, package versions or a packed output checkpoint.
