@@ -56,22 +56,22 @@ activation work buffer. Prepared snapshots already contain these groups.
 `run_projections` can use the kernel for a compatible bank on the same
 input rows, including layers with mixed weight precisions or sparsity.
 
-On ARM dot-product builds, the 2:4 kernels and dense W8 kernels with signed
-byte activations share a weight block across pairs of input rows when the
-group width is at least 32. Each row uses its own activation scales and
-offsets and accumulates groups in input order. An unmatched row uses the
-single-row kernel.
+On ARM dot-product builds, dense and 2:4 kernels share a W4 or W8 weight
+block across pairs of input rows. Dense pairing starts at a stored group
+width of 16 features, and 2:4 pairing starts at 32 features. Each row uses
+its own activation scales and offsets and accumulates groups in input order.
+An unmatched row uses the single-row kernel.
 
 The kernel reads signed nibbles for W4 and signed bytes for W8. It forms
 integer products and widened zero-point corrections, then accumulates scaled
 groups in float64 in input order. Prepared snapshots preserve their
 packed activation bytes. The 2:4 kernel checks the packed masks and
 loads the activation lanes selected by each quartet. It consumes the
-compressed weights directly. On ARM dot-product builds, the kernel processes
-full 64-feature tiles and uses a 32-feature vector tile when eight or more
-complete quartets remain.
-Scalar handling covers any remaining features. Native and Torch output
-tensors follow the same shape, precision, and rounding contract.
+compressed weights directly. On ARM dot-product builds, the dense kernel
+uses 32-feature tiles with a 16-feature vector tail. The 2:4 kernel uses
+64-feature tiles with a 32-feature vector tail. Scalar handling covers any
+remaining features. Native and Torch output tensors follow the same shape,
+precision, and rounding contract.
 
 On supported ARM builds, symmetric, affine and minimum-offset preparation
 quantize and pack activations in one native call. The kernels write codes,
