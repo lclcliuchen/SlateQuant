@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from quik import inspect_stock_model, stock_import
+from quik import inspect_stock_model, load_verified_stock_model, stock_import
 from quik.cli import main
 from quik.stock_import import load_stock_model
 
@@ -845,3 +845,44 @@ def test_inventory_locates_every_stored_tensor_with_absolute_byte_offsets(
 def test_inspection_rejects_ambiguous_detail_flag_before_loading(tmp_path):
     with pytest.raises(ValueError, match="details must be"):
         inspect_stock_model(tmp_path, details="False")
+
+
+@pytest.mark.parametrize("family", ["gpt2", "llama", "mistral", "opt", "falcon"])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+def test_loader_returns_the_exact_serialized_identity_in_its_copy_pass(
+    tmp_path, monkeypatch, family, dtype
+):
+    reference = _model(family).to(dtype)
+    _save(reference, tmp_path, max_shard_size=1536)
+    report = inspect_stock_model(tmp_path, verify_weights=True)
+    visit = stock_import._stream_tensor
+    names = []
+
+    def observe(stream, record, target, scratch, checksum):
+        assert checksum
+        names.append(record.name)
+        return visit(stream, record, target, scratch, checksum)
+
+    monkeypatch.setattr(stock_import, "_stream_tensor", observe)
+    actual, digest = load_verified_stock_model(tmp_path)
+    assert digest == report["model_sha256"]
+    assert len(names) == len(set(names)) == report["safetensors"]["tensor_count"]
+    for key, value in actual.state_dict().items():
+        assert torch.equal(value, reference.state_dict()[key].float())
+    assert not actual.training
+    with pytest.raises(ValueError, match="Stock model SHA-256"):
+        load_verified_stock_model(tmp_path, expected_model_sha256="1" * 64)
+
+
+def test_unpinned_load_only_hashes_duplicated_weights(gpt2_checkpoint, monkeypatch):
+    path, _ = gpt2_checkpoint
+    visit = stock_import._stream_tensor
+    checks = []
+
+    def observe(stream, record, target, scratch, checksum):
+        checks.append(checksum)
+        return visit(stream, record, target, scratch, checksum)
+
+    monkeypatch.setattr(stock_import, "_stream_tensor", observe)
+    load_stock_model(path)
+    assert checks and not any(checks)

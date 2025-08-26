@@ -480,6 +480,41 @@ def load_stock_model(
     Pass the digest from a verified inventory to check the entire model
     in the same pass that copies its parameters.
     """
+    model, _ = _read_stock_model(
+        path,
+        expected_model_sha256=expected_model_sha256,
+        max_template_bytes=max_template_bytes,
+        max_tensor_bytes=max_tensor_bytes,
+        fingerprint=False,
+    )
+    return model
+
+
+def load_verified_stock_model(
+    path,
+    *,
+    expected_model_sha256=None,
+    max_template_bytes=_TEMPLATE_LIMIT,
+    max_tensor_bytes=_DEFAULT_TENSOR_LIMIT,
+):
+    """Return an evaluation-mode CPU decoder and the digest of its source.
+
+    Read the weights once. The digest identifies the configuration and
+    serialized values before dtype conversion. Later in-memory edits to
+    the returned model do not change this source identifier.
+    """
+    return _read_stock_model(
+        path,
+        expected_model_sha256=expected_model_sha256,
+        max_template_bytes=max_template_bytes,
+        max_tensor_bytes=max_tensor_bytes,
+        fingerprint=True,
+    )
+
+
+def _read_stock_model(
+    path, *, expected_model_sha256, max_template_bytes, max_tensor_bytes, fingerprint
+):
     _check_model_pin(expected_model_sha256)
     template_limit = _positive_integer(max_template_bytes, "Template tensor byte limit")
     tensor_limit = _positive_integer(max_tensor_bytes, "Checkpoint tensor byte limit")
@@ -495,7 +530,12 @@ def load_stock_model(
         with torch.inference_mode(False), torch.no_grad():
             model = _build_template(checked_template, source.config, template_limit)
             state, counts = _bindings(model, source.records)
-            _load_weights(
-                directory, source, state, counts, expected=expected_model_sha256
+            digest, _ = _load_weights(
+                directory,
+                source,
+                state,
+                counts,
+                expected=expected_model_sha256,
+                fingerprint=fingerprint,
             )
-    return model
+    return model, digest

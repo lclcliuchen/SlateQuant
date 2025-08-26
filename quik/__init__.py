@@ -80,7 +80,7 @@ from .stock_budget import (
 from .stock_calibration import pack_stock_checkpoint
 from .stock_evaluation import iter_stock_token_documents, score_stock_checkpoint
 from .stock_export import StockExport, StockFile, save_stock_model
-from .stock_import import load_stock_model
+from .stock_import import load_stock_model, load_verified_stock_model
 from .stock_inspection import inspect_stock_model
 from .stock_profiles import profile_stock_inputs
 from .stock_smoothing import (
@@ -180,6 +180,7 @@ __all__ = [
     "load_model_checkpoint",
     "load_smoothed_projection",
     "load_stock_model",
+    "load_verified_stock_model",
     "merge_input_profiles",
     "open_token_split",
     "pack_stock_checkpoint",
