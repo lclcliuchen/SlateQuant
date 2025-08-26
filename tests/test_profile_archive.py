@@ -180,3 +180,24 @@ def test_origin_cannot_be_dropped_or_relabelled_by_a_header_mixup(
     path.write_bytes(changed + sha256(changed).digest())
     with pytest.raises(ValueError, match="profile"):
         load_input_profiles(path)
+
+
+def test_decoder_bound_archive_round_trips_without_changing_statistical_payload(
+    tmp_path, profiles
+):
+    scope = ProfileOrigin("a" * 64, 8, ((7, 8),), "d" * 64)
+    values = {name: replace(item, origin=scope) for name, item in profiles.items()}
+    path = tmp_path / "captured"
+    save_input_profiles(path, values)
+    raw = path.read_bytes()
+    assert raw[:8] == b"QUIKAP03"
+    end = 12 + int.from_bytes(raw[8:12], "little")
+    assert json.loads(raw[12:end])["origin"] == scope.as_dict()
+    assert sha256(raw[:-32]).digest() == raw[-32:]
+    restored = load_input_profiles(path)
+    assert restored == values
+    assert restored["0"].origin is restored["1"].origin
+    old = tmp_path / "legacy"
+    save_input_profiles(old, profiles)
+    plain = old.read_bytes()
+    assert raw[end:-32] == plain[12 + int.from_bytes(plain[8:12], "little") : -32]

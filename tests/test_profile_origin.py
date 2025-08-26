@@ -123,3 +123,23 @@ def test_window_count_uses_one_scan_even_when_many_layers_share_a_header():
     assert intervals.scans == 1
     changed = replace(scope, window_ranges=((3000, 3012),))
     assert changed.windows == 12 and scope.windows == 1024
+
+
+@pytest.mark.parametrize("value", ["", "a" * 65, "F" * 64, "x" * 64, True, 0, {}, []])
+def test_profile_rejects_ambiguous_model_identity(value):
+    with pytest.raises(ValueError, match="profile model"):
+        replace(span((0, 2)), model_sha256=value)
+
+
+def test_window_union_preserves_one_common_decoder_and_refuses_partial_identity():
+    left = replace(span((0, 2)), model_sha256="f" * 64)
+    tail = replace(span((2, 6)), model_sha256=left.model_sha256)
+    expected = replace(span((0, 6)), model_sha256=left.model_sha256)
+    assert left.combine(tail) == tail.combine(left) == expected
+    assert ProfileOrigin.from_dict(expected.as_dict()) == expected
+    with pytest.raises(ValueError, match="profile model"):
+        ProfileOrigin.from_dict({**left.as_dict(), "model_sha256": None})
+    for other in (replace(tail, model_sha256="9" * 64), span((2, 6))):
+        for a, b in [(left, other), (other, left)]:
+            with pytest.raises(ValueError, match="source model"):
+                a.combine(b)

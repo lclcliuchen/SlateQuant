@@ -19,16 +19,21 @@ class ProfileOrigin:
     Number windows from zero in document order. Each range includes its
     start and excludes its stop. Empty documents have no windows. The
     final short window of each nonempty document counts as one window.
+    The optional model digest binds every layer in the source decoder,
+    including embeddings and earlier blocks that affect later inputs.
     """
 
     token_split_sha256: str
     context_size: int
     window_ranges: tuple[tuple[int, int], ...]
+    model_sha256: str | None = None
     _windows: int = field(init=False, repr=False, compare=False)
 
     def __post_init__(self):
         if not _valid_hash(self.token_split_sha256):
             raise ValueError("Expected a lowercase token split SHA-256")
+        if self.model_sha256 is not None and not _valid_hash(self.model_sha256):
+            raise ValueError("Expected a lowercase profile model SHA-256")
         if not _index(self.context_size, "context size"):
             raise ValueError("Profile context size must be positive")
         if not isinstance(self.window_ranges, tuple) or not self.window_ranges:
@@ -53,27 +58,32 @@ class ProfileOrigin:
 
     def as_dict(self):
         """Emit JSON-compatible provenance without dataset paths or raw IDs."""
-        return {
+        data = {
             "token_split_sha256": self.token_split_sha256,
             "token_split_role": "fit",
             "context_size": self.context_size,
             "window_ranges": [list(pair) for pair in self.window_ranges],
         }
+        if self.model_sha256 is not None:
+            data["model_sha256"] = self.model_sha256
+        return data
 
     @classmethod
     def from_dict(cls, data):
         """Read only the canonical shape of a fit-window record."""
-        if (
-            not isinstance(data, dict)
-            or set(data)
-            != {
-                "token_split_sha256",
-                "token_split_role",
-                "context_size",
-                "window_ranges",
-            }
-            or data["token_split_role"] != "fit"
-        ):
+        fields = {
+            "token_split_sha256",
+            "token_split_role",
+            "context_size",
+            "window_ranges",
+        }
+        if not isinstance(data, dict):
+            raise ValueError("Invalid fit profile origin")
+        if "model_sha256" in data:
+            fields.add("model_sha256")
+            if data["model_sha256"] is None:
+                raise ValueError("Missing profile model SHA-256")
+        if set(data) != fields or data["token_split_role"] != "fit":
             raise ValueError("Invalid fit profile origin")
         ranges = data["window_ranges"]
         if not isinstance(ranges, list) or any(
@@ -81,7 +91,10 @@ class ProfileOrigin:
         ):
             raise ValueError("Expected an array of profile window ranges")
         return cls(
-            data["token_split_sha256"], data["context_size"], tuple(map(tuple, ranges))
+            data["token_split_sha256"],
+            data["context_size"],
+            tuple(map(tuple, ranges)),
+            data.get("model_sha256"),
         )
 
     def combine(self, other):
@@ -90,6 +103,8 @@ class ProfileOrigin:
             raise TypeError("Expected another ProfileOrigin")
         if self.token_split_sha256 != other.token_split_sha256:
             raise ValueError("Input profiles use different token splits")
+        if self.model_sha256 != other.model_sha256:
+            raise ValueError("Input profiles use different source model identities")
         if self.context_size != other.context_size:
             raise ValueError("Input profiles use different context sizes")
         ranges = []
@@ -100,4 +115,6 @@ class ProfileOrigin:
                 ranges[-1] = (ranges[-1][0], stop)
             else:
                 ranges.append((start, stop))
-        return ProfileOrigin(self.token_split_sha256, self.context_size, tuple(ranges))
+        return ProfileOrigin(
+            self.token_split_sha256, self.context_size, tuple(ranges), self.model_sha256
+        )

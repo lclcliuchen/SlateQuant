@@ -21,6 +21,7 @@ from .profiles import (
 
 _MAGIC = b"QUIKAP01"
 _BOUND_MAGIC = b"QUIKAP02"
+_MODEL_MAGIC = b"QUIKAP03"
 _HEADER = Struct("<8sI")
 _MAX_MANIFEST_BYTES = 4 << 20
 _CHECKSUM_BYTES = sha256().digest_size
@@ -47,9 +48,10 @@ def save_input_profiles(
     ]
     document = {"layers": layers}
     magic = _MAGIC
-    if ordered[0].origin is not None:
-        document["origin"] = ordered[0].origin.as_dict()
-        magic = _BOUND_MAGIC
+    origin = ordered[0].origin
+    if origin is not None:
+        document["origin"] = origin.as_dict()
+        magic = _BOUND_MAGIC if origin.model_sha256 is None else _MODEL_MAGIC
     metadata = json.dumps(
         document, separators=(",", ":"), allow_nan=False, sort_keys=True
     ).encode("ascii")
@@ -74,13 +76,17 @@ def _manifest(metadata, magic):
         data = json.loads(metadata.decode("ascii"), object_pairs_hook=_unique_object)
     except (ValueError, RecursionError) as error:
         raise ValueError("Invalid input profile JSON") from error
-    expected = {"layers", "origin"} if magic == _BOUND_MAGIC else {"layers"}
+    expected = {"layers"} if magic == _MAGIC else {"layers", "origin"}
     if not isinstance(data, dict) or set(data) != expected:
         raise ValueError("Invalid input profile manifest")
     layers = data["layers"]
     if not isinstance(layers, list) or not layers:
         raise ValueError("Expected a nonempty input profile layer list")
-    origin = ProfileOrigin.from_dict(data["origin"]) if magic == _BOUND_MAGIC else None
+    origin = None
+    if magic != _MAGIC:
+        origin = ProfileOrigin.from_dict(data["origin"])
+        if (origin.model_sha256 is not None) != (magic == _MODEL_MAGIC):
+            raise ValueError("Input profile version disagrees with model identity")
     return origin, list(_records(layers))
 
 
@@ -112,7 +118,10 @@ def load_input_profiles(path, *, max_profile_bytes=_DEFAULT_PROFILE_BYTES):
         if len(header) != _HEADER.size:
             raise ValueError("Truncated input profile header")
         magic, size = _HEADER.unpack(header)
-        if magic not in (_MAGIC, _BOUND_MAGIC) or not 0 < size <= _MAX_MANIFEST_BYTES:
+        if (
+            magic not in (_MAGIC, _BOUND_MAGIC, _MODEL_MAGIC)
+            or not 0 < size <= _MAX_MANIFEST_BYTES
+        ):
             raise ValueError("Invalid input profile header")
         metadata = stream.read(size)
         if len(metadata) != size:
