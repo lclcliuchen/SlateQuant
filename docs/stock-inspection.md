@@ -53,7 +53,7 @@ you plan to retain.
 ## Verify the weights and reuse the result
 
 ```sh
-quik inspect-stock dense --verify-weights --details > verified.json
+quik inspect-stock dense --verify-weights --details > stock-verified.json
 ```
 
 Verification streams each tensor, checks finite values and compares any
@@ -69,7 +69,7 @@ from pathlib import Path
 
 from quik import load_stock_model
 
-checked = json.loads(Path("verified.json").read_text(encoding="utf-8"))
+checked = json.loads(Path("stock-verified.json").read_text(encoding="utf-8"))
 assert checked["payload_verified"]
 model = load_stock_model("dense", expected_model_sha256=checked["model_sha256"])
 rows = checked["tensors"]
@@ -113,7 +113,7 @@ def digest(value):
     return hashlib.sha256(encoded).hexdigest()
 
 
-report = json.loads(Path("verified.json").read_bytes())
+report = json.loads(Path("stock-verified.json").read_bytes())
 config = json.loads(Path("dense/config.json").read_bytes())
 assert report["config_sha256"] == digest(config)
 
