@@ -201,3 +201,35 @@ def test_decoder_bound_archive_round_trips_without_changing_statistical_payload(
     save_input_profiles(old, profiles)
     plain = old.read_bytes()
     assert raw[end:-32] == plain[12 + int.from_bytes(plain[8:12], "little") : -32]
+
+
+@pytest.mark.parametrize(
+    "fault", ["missing", "null", "uppercase", "older-tag", "newer-tag", "extra"]
+)
+def test_recomputed_profile_checksum_cannot_relabel_decoder_scope(
+    tmp_path, profiles, fault
+):
+    path = tmp_path / "scoped.ap"
+    origin = ProfileOrigin("9" * 64, 8, ((0, 1),), "d" * 64)
+    save_input_profiles(
+        path, {name: replace(item, origin=origin) for name, item in profiles.items()}
+    )
+    raw = path.read_bytes()
+    end = 12 + int.from_bytes(raw[8:12], "little")
+    metadata = json.loads(raw[12:end])
+    magic = raw[:8]
+    if fault == "older-tag":
+        magic = b"QUIKAP02"
+    elif fault == "newer-tag":
+        magic = b"QUIKAP04"
+    elif fault == "extra":
+        metadata["model_sha256"] = origin.model_sha256
+    elif fault == "missing":
+        del metadata["origin"]["model_sha256"]
+    else:
+        metadata["origin"]["model_sha256"] = None if fault == "null" else "D" * 64
+    encoded = json.dumps(metadata).encode("ascii")
+    forged = magic + len(encoded).to_bytes(4, "little") + encoded + raw[end:-32]
+    path.write_bytes(forged + sha256(forged).digest())
+    with pytest.raises(ValueError, match="profile"):
+        load_input_profiles(path)
