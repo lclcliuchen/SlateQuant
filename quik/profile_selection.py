@@ -12,6 +12,18 @@ from .model_calibration import (
     _packing_options,
 )
 from .profiles import _PROFILE_METRICS, _profile_order, _profile_set
+from .stock_import import _check_model_pin
+
+
+def _profile_source(profiles, expected):
+    """Snapshot a single profile scope before checking its decoder source."""
+    _check_model_pin(expected)
+    checked = _profile_set(profiles, float("inf"))
+    origin = next(iter(checked.values())).origin
+    stored = origin.model_sha256 if origin else None
+    if stored is not None and expected is not None and stored != expected:
+        raise ValueError("Input profile and requested model digests differ")
+    return checked, stored or expected
 
 
 def _profile_pin(summary, expected):

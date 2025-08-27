@@ -29,7 +29,7 @@ from .model_calibration import (
     _sample_capacity,
     calibrate_model,
 )
-from .profile_selection import _profile_layers, _profile_pin
+from .profile_selection import _profile_layers, _profile_pin, _profile_source
 from .progressive import _calibrate_stages
 from .stock_blocks import StockBlockPlan
 from .transformers_cli import _TEMPLATE_LIMIT
@@ -118,6 +118,7 @@ def pack_stock_checkpoint(
     context_size,
     token_split=None,
     expected_split_sha256=None,
+    expected_model_sha256=None,
     max_split_bytes=None,
     progressive=False,
     input_profiles=None,
@@ -144,6 +145,8 @@ def pack_stock_checkpoint(
     An input profile mapping fixes the floating columns using dense model
     statistics before any block is packed. Fitting still uses the supplied
     calibration documents and the current prefix.
+    A stored model digest or expected_model_sha256 checks every source
+    weight, including earlier layers that influence the selected inputs.
     The sample budget covers paired activation reservoirs, peak profiles,
     and retained token batches. Model weights and workspaces are separate.
     """
@@ -179,8 +182,15 @@ def pack_stock_checkpoint(
         raise FileExistsError(f"Checkpoint destination already exists: {destination}")
     if not destination.parent.is_dir():
         raise ValueError("Checkpoint destination needs an existing parent directory")
+    if input_profiles is not None:
+        input_profiles, expected_model_sha256 = _profile_source(
+            input_profiles, expected_model_sha256
+        )
     model = load_stock_model(
-        source, max_template_bytes=max_template_bytes, max_tensor_bytes=max_tensor_bytes
+        source,
+        max_template_bytes=max_template_bytes,
+        max_tensor_bytes=max_tensor_bytes,
+        expected_model_sha256=expected_model_sha256,
     )
     geometry = _configuration(model.config, 4)
     if context_size > geometry.context:

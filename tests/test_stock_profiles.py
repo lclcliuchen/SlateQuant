@@ -11,6 +11,7 @@ from quik import (
     ProfileOrigin,
     StockBlockPlan,
     TokenSplit,
+    inspect_stock_model,
     load_model_checkpoint,
     load_stock_model,
     merge_input_profiles,
@@ -304,3 +305,50 @@ def test_verified_profiles_keep_consumed_window_ranges_through_merging(
 def test_bad_profile_offset_never_loads_model(start):
     with pytest.raises(ValueError, match="window (start|stop)"):
         profile_stock_inputs("missing", "absent", context_size=4, start_window=start)
+
+
+def test_calibration_checks_embedding_changes_outside_the_profiled_projection(
+    decoder, corpus, tmp_path
+):
+    pin = inspect_stock_model(decoder, verify_weights=True)["model_sha256"]
+    stats = profile_stock_inputs(decoder, corpus, context_size=4, layers=[_DOWN])
+    origin = ProfileOrigin("a" * 64, 4, ((0, 3),), pin)
+    captured = {_DOWN: replace(stats[_DOWN], origin=origin)}
+    options = dict(
+        context_size=4, layers={_DOWN: LayerCalibrationOptions(group_size=8, keep=2)}
+    )
+    expected = tmp_path / "original.qmc"
+    packed = pack_stock_checkpoint(
+        decoder,
+        corpus,
+        expected,
+        input_profiles=captured,
+        expected_model_sha256=pin,
+        **options,
+    )
+    assert packed["input_profiles"]["model_sha256"] == pin
+    wrong = tmp_path / "wrong.qmc"
+    with pytest.raises(ValueError, match="profile and requested model"):
+        pack_stock_checkpoint(
+            tmp_path / "absent",
+            corpus,
+            wrong,
+            input_profiles=captured,
+            expected_model_sha256="f" * 64,
+            **options,
+        )
+
+    safetensors = pytest.importorskip("safetensors.torch")
+    source = decoder / "model.safetensors"
+    data = {name: val.clone() for name, val in safetensors.load_file(source).items()}
+    data["model.embed_tokens.weight"][1, 0] += 1
+    safetensors.save_file(data, source)
+    updated = profile_stock_inputs(decoder, corpus, context_size=4, layers=[_DOWN])
+    assert stats[_DOWN].parameter_sha256 == updated[_DOWN].parameter_sha256
+    assert stats[_DOWN].statistics_sha256 != updated[_DOWN].statistics_sha256
+    for params in ({"input_profiles": captured}, {"expected_model_sha256": pin}):
+        with pytest.raises(ValueError, match="Stock model SHA-256"):
+            pack_stock_checkpoint(
+                decoder, tmp_path / "absent", wrong, **params, **options
+            )
+        assert not wrong.exists()
