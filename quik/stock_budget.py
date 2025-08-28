@@ -26,7 +26,7 @@ from .causal import _window_sizes, iter_causal_windows
 from .checkpoint import _DEFAULT_TENSOR_LIMIT
 from .generation import _configuration
 from .model_calibration import LayerCalibrationOptions, _positive_integer
-from .profile_selection import _profile_choices, _profile_pin
+from .profile_selection import _profile_choices, _profile_pin, _profile_source
 from .split_validation import open_token_split
 from .stock_blocks import StockBlockPlan
 from .stock_calibration import _DEFAULT_SAMPLE_BYTES, _backbone, _inputs, _stock_prefix
@@ -80,6 +80,7 @@ def estimate_stock_budget(
     layers,
     input_profiles=None,
     profile_metric=None,
+    expected_model_sha256=None,
     max_rows=128,
     max_template_bytes=_TEMPLATE_LIMIT,
     max_tensor_bytes=_DEFAULT_TENSOR_LIMIT,
@@ -88,10 +89,18 @@ def estimate_stock_budget(
 
     Pass a StockPrecisionPlan or a mapping from layer paths to named choices.
     The loader validates the actual checkpoint, including sharded weights.
+    The requested and profiled model digests must agree with the source.
     No token documents are needed.
     """
+    if input_profiles is not None:
+        input_profiles, expected_model_sha256 = _profile_source(
+            input_profiles, expected_model_sha256
+        )
     model = load_stock_model(
-        source, max_template_bytes=max_template_bytes, max_tensor_bytes=max_tensor_bytes
+        source,
+        max_template_bytes=max_template_bytes,
+        max_tensor_bytes=max_tensor_bytes,
+        expected_model_sha256=expected_model_sha256,
     )
     choices, _ = _profile_choices(
         model, _backbone_choices(model, layers), input_profiles, profile_metric
@@ -201,6 +210,7 @@ def plan_stock_budget(
     held_out_documents=None,
     token_split=None,
     expected_split_sha256=None,
+    expected_model_sha256=None,
     max_split_bytes=None,
     max_held_out_mse=None,
     input_profiles=None,
@@ -236,6 +246,8 @@ def plan_stock_budget(
     Alternatively pass token_split pointing to a published three-way split.
     The full inventory is verified, including records beyond max_windows.
     Pin its exact manifest with expected_split_sha256.
+    Use expected_model_sha256 to require a known source before reading
+    any calibration or evaluation rows. Profile model digests also apply.
     """
     max_split_bytes = _split_limit(token_split, expected_split_sha256, max_split_bytes)
     if token_split is None:
@@ -252,8 +264,15 @@ def plan_stock_budget(
     max_windows = _positive_integer(max_windows, "Window limit")
     max_rows = _positive_integer(max_rows, "Sample capacity")
     limit = _positive_integer(max_sample_bytes, "Precision sample byte limit")
+    if input_profiles is not None:
+        input_profiles, expected_model_sha256 = _profile_source(
+            input_profiles, expected_model_sha256
+        )
     model = load_stock_model(
-        source, max_template_bytes=max_template_bytes, max_tensor_bytes=max_tensor_bytes
+        source,
+        max_template_bytes=max_template_bytes,
+        max_tensor_bytes=max_tensor_bytes,
+        expected_model_sha256=expected_model_sha256,
     )
     geometry = _configuration(model.config, 4)
     if context_size > geometry.context:

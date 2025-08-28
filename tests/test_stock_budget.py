@@ -9,10 +9,12 @@ import torch
 
 from quik import (
     LayerCalibrationOptions,
+    ProfileOrigin,
     StockPrecisionPlan,
     TokenSplit,
     estimate_stock_budget,
     inspect_sharded_model_checkpoint,
+    inspect_stock_model,
     load_model_checkpoint,
     load_stock_model,
     pack_stock_checkpoint,
@@ -875,3 +877,32 @@ def test_verified_profile_requires_same_manifest_during_model_selection(
     with pytest.raises(ValueError, match="profile and requested"):
         run(other, failed, expected_split_sha256=new_split.sha256)
     assert not failed.exists()
+
+
+@pytest.mark.parametrize("operation", [estimate_stock_budget, plan_stock_budget])
+def test_estimate_and_search_check_source_before_pricing_a_profile(
+    decoder, search_inputs, operation
+):
+    pin = inspect_stock_model(decoder, verify_weights=True)["model_sha256"]
+    profile = profile_stock_inputs(
+        decoder, search_inputs["fit_documents"], layers=[_TARGET], context_size=4
+    )
+    scope = ProfileOrigin("e" * 64, 4, ((0, 3),), pin)
+    observed = {_TARGET: replace(profile[_TARGET], origin=scope)}
+    menu = {_TARGET: {"four": LayerCalibrationOptions(group_size=8, keep=2)}}
+    params = search_inputs.copy() if operation is plan_stock_budget else {}
+    params.update(layers=menu)
+    operation(decoder, input_profiles=observed, expected_model_sha256=pin, **params)
+    with pytest.raises(ValueError, match="profile and requested model"):
+        operation(
+            decoder, input_profiles=observed, expected_model_sha256="0" * 64, **params
+        )
+    if operation is plan_stock_budget:
+        search_inputs["fit_documents"].unlink()
+    config = decoder / "config.json"
+    data = json.loads(config.read_bytes())
+    data["rms_norm_eps"] = 0.01
+    config.write_text(json.dumps(data), encoding="utf-8")
+    for safety in ({"input_profiles": observed}, {"expected_model_sha256": pin}):
+        with pytest.raises(ValueError, match="Stock model SHA-256"):
+            operation(decoder, **safety, **params)
