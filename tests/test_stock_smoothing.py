@@ -7,7 +7,9 @@ import pytest
 import torch
 
 from quik import (
+    ProfileOrigin,
     StockBlockPlan,
+    inspect_stock_model,
     inspect_stock_smoothing,
     load_stock_model,
     profile_stock_inputs,
@@ -348,3 +350,38 @@ def test_logit_gate_rejects_a_changed_projection_without_altering_the_source(
     assert report.scored_tokens == 3
     for name, tensor in load_stock_model(decoder).state_dict().items():
         assert torch.equal(tensor, before[name])
+
+
+def test_smoothing_rechecks_the_whole_decoder_before_folding(
+    decoder, tmp_path, monkeypatch
+):
+    import quik.stock_smoothing as smoothing
+
+    pin = inspect_stock_model(decoder, verify_weights=True)["model_sha256"]
+    data = tmp_path / "tokens"
+    data.write_bytes(b"[1,2,3,4]\n")
+    profiles = profile_stock_inputs(decoder, data, context_size=4, smoothing_only=True)
+    scope = ProfileOrigin("f" * 64, 4, ((0, 1),), pin)
+    bound = {k: replace(v, origin=scope) for k, v in profiles.items()}
+    assert inspect_stock_smoothing(
+        decoder, expected_model_sha256=pin
+    ) == inspect_stock_smoothing(decoder)
+    assert (
+        smooth_stock_model(decoder, bound, expected_model_sha256=pin).profile_origin
+        == scope
+    )
+
+    def unexpected(*args):
+        pytest.fail("Stale profiles reached normalization folding")
+
+    monkeypatch.setattr(smoothing, "_fold_group", unexpected)
+    with pytest.raises(ValueError, match="profile and requested model"):
+        smooth_stock_model(decoder, bound, expected_model_sha256="f" * 64)
+    with pytest.raises(ValueError, match="Stock model SHA-256"):
+        inspect_stock_smoothing(decoder, expected_model_sha256="f" * 64)
+    original = load_stock_model(decoder)
+    with torch.no_grad():
+        original.get_input_embeddings().weight[1, 0] += 1
+    original.save_pretrained(decoder, safe_serialization=True)
+    with pytest.raises(ValueError, match="Stock model SHA-256"):
+        smooth_stock_model(decoder, bound)

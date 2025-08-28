@@ -10,8 +10,8 @@ from .generation import _configuration
 from .model import _projection_input, _projection_weight, _resolve_targets
 from .model_calibration import _activation_tiles
 from .profile_origin import ProfileOrigin
-from .profile_selection import _profile_pin
-from .profiles import _FEATURE_BYTES, _check_reference, _profile_set
+from .profile_selection import _profile_pin, _profile_source
+from .profiles import _FEATURE_BYTES, _check_reference
 from .smoothing import (
     _DEFAULT_FACTOR,
     _FACTOR_LIMIT,
@@ -204,12 +204,16 @@ def inspect_stock_smoothing(
     source,
     *,
     blocks=None,
+    expected_model_sha256=None,
     max_template_bytes=_TEMPLATE_LIMIT,
     max_tensor_bytes=_DEFAULT_TENSOR_LIMIT,
 ):
     """Check normalized input routing before reading any calibration documents."""
     model = load_stock_model(
-        source, max_template_bytes=max_template_bytes, max_tensor_bytes=max_tensor_bytes
+        source,
+        max_template_bytes=max_template_bytes,
+        max_tensor_bytes=max_tensor_bytes,
+        expected_model_sha256=expected_model_sha256,
     )
     plan, _ = _checked_plan(model, blocks)
     return plan
@@ -328,6 +332,7 @@ def smooth_stock_model(
     max_factor=_DEFAULT_FACTOR,
     scale_mode="power-of-two",
     validation: StockLogitCheck | None = None,
+    expected_model_sha256=None,
     max_template_bytes=_TEMPLATE_LIMIT,
     max_tensor_bytes=_DEFAULT_TENSOR_LIMIT,
 ):
@@ -347,7 +352,9 @@ def smooth_stock_model(
         raise ValueError("Scale mode must be continuous or power-of-two")
     if validation is not None and not isinstance(validation, StockLogitCheck):
         raise TypeError("Expected a StockLogitCheck")
-    profiles = _profile_set(input_profiles, float("inf"))
+    profiles, expected_model_sha256 = _profile_source(
+        input_profiles, expected_model_sha256
+    )
     origin = next(iter(profiles.values())).origin
     if (
         origin is not None
@@ -361,7 +368,10 @@ def smooth_stock_model(
             ),
         )
     model = load_stock_model(
-        source, max_template_bytes=max_template_bytes, max_tensor_bytes=max_tensor_bytes
+        source,
+        max_template_bytes=max_template_bytes,
+        max_tensor_bytes=max_tensor_bytes,
+        expected_model_sha256=expected_model_sha256,
     )
     plan, targets = _checked_plan(model, blocks)
     scales = []
