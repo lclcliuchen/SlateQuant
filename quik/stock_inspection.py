@@ -163,14 +163,20 @@ def inspect_stock_model(
             return report
 
 
+def _source_options(args):
+    return dict(
+        expected_model_sha256=args.expect_model_sha256,
+        max_template_bytes=args.max_template_bytes,
+        max_tensor_bytes=args.max_tensor_bytes,
+    )
+
+
 def _inspect(args):
     summary = inspect_stock_model(
         args.source,
         details=args.details,
         verify_weights=args.verify_weights,
-        expected_model_sha256=args.expect_model_sha256,
-        max_template_bytes=args.max_template_bytes,
-        max_tensor_bytes=args.max_tensor_bytes,
+        **_source_options(args),
     )
     print(json.dumps(summary, indent=2, allow_nan=False))
 
@@ -195,9 +201,14 @@ def add_stock_inspection_command(commands):
         action="store_true",
         help="Read and verify every value and return the logical model SHA-256.",
     )
+    _source_arguments(parser)
+    parser.set_defaults(handler=_inspect)
+
+
+def _source_arguments(parser):
     parser.add_argument(
         "--expect-model-sha256",
-        help="Require this lowercase model digest. Enables full payload verification.",
+        help="Verify this lowercase model digest from inspect-stock --verify-weights.",
     )
     parser.add_argument(
         "--max-template-bytes",
@@ -211,4 +222,3 @@ def add_stock_inspection_command(commands):
         default=_DEFAULT_TENSOR_LIMIT,
         help="Limit total serialized tensor bytes across all weight files.",
     )
-    parser.set_defaults(handler=_inspect)

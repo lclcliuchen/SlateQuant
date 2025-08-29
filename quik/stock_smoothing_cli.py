@@ -4,11 +4,11 @@ import json
 from dataclasses import asdict
 from pathlib import Path
 
-from .checkpoint import _DEFAULT_TENSOR_LIMIT
 from .profile_archive import load_input_profiles
 from .profiles import _DEFAULT_PROFILE_BYTES
 from .smoothing import _DEFAULT_FACTOR
 from .stock_export import save_stock_model
+from .stock_inspection import _source_arguments, _source_options
 from .stock_smoothing import (
     SmoothingValidationError,
     inspect_stock_smoothing,
@@ -16,14 +16,12 @@ from .stock_smoothing import (
 )
 from .stock_validation import StockLogitCheck
 from .text_cli import _split_arguments
-from .transformers_cli import _TEMPLATE_LIMIT
 
 
 def _limits(args):
     return {
         "blocks": args.block,
-        "max_template_bytes": args.max_template_bytes,
-        "max_tensor_bytes": args.max_tensor_bytes,
+        **_source_options(args),
     }
 
 
@@ -148,8 +146,7 @@ def _model_options(parser):
     selection.add_argument(
         "--all-blocks", action="store_true", help="Select every block."
     )
-    parser.add_argument("--max-template-bytes", type=int, default=_TEMPLATE_LIMIT)
-    parser.add_argument("--max-tensor-bytes", type=int, default=_DEFAULT_TENSOR_LIMIT)
+    _source_arguments(parser)
 
 
 def add_smoothing_commands(commands):

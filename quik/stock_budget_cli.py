@@ -7,7 +7,6 @@ from pathlib import Path
 from ._shards import _shard_limit
 from ._token_records import _DEFAULT_DOCUMENT_TOKENS, _DEFAULT_LINE_BYTES
 from .checkpoint import (
-    _DEFAULT_TENSOR_LIMIT,
     save_model_checkpoint,
     save_sharded_model_checkpoint,
 )
@@ -15,8 +14,9 @@ from .model_calibration import LayerCalibrationOptions
 from .profile_cli import add_profile_selection, profile_arguments
 from .stock_budget import StockPrecisionPlan, estimate_stock_budget, plan_stock_budget
 from .stock_calibration import _DEFAULT_SAMPLE_BYTES
+from .stock_inspection import _source_arguments, _source_options
 from .text_cli import _split_arguments
-from .transformers_cli import _TEMPLATE_LIMIT, _json_file
+from .transformers_cli import _json_file
 
 _MENU_BYTES = 64 << 10
 
@@ -62,8 +62,7 @@ def _plan_args(args):
         layers=layers,
         **profile_arguments(args),
         max_rows=args.max_rows,
-        max_template_bytes=args.max_template_bytes,
-        max_tensor_bytes=args.max_tensor_bytes,
+        **_source_options(args),
     )
 
 
@@ -169,8 +168,7 @@ def _menu_arguments(parser):
     parser.add_argument(
         "--max-rows", type=int, default=128, help="Activation reservoir rows per layer."
     )
-    parser.add_argument("--max-template-bytes", type=int, default=_TEMPLATE_LIMIT)
-    parser.add_argument("--max-tensor-bytes", type=int, default=_DEFAULT_TENSOR_LIMIT)
+    _source_arguments(parser)
 
 
 def add_stock_budget_commands(commands):

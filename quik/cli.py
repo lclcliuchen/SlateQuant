@@ -26,10 +26,14 @@ from .stock_blocks import StockBlockPlan
 from .stock_budget_cli import add_stock_budget_commands
 from .stock_calibration import _DEFAULT_SAMPLE_BYTES, pack_stock_checkpoint
 from .stock_evaluation import add_stock_evaluation_command
-from .stock_inspection import add_stock_inspection_command
+from .stock_inspection import (
+    _source_arguments,
+    _source_options,
+    add_stock_inspection_command,
+)
 from .stock_smoothing_cli import add_smoothing_commands
 from .text_cli import _split_arguments, add_text_command
-from .transformers_cli import _TEMPLATE_LIMIT, add_decode_command
+from .transformers_cli import add_decode_command
 
 # Larger outputs use the existing serial streaming path to bound host workspace.
 _MAX_JOINT_OUTPUT_VALUES = 1 << 20
@@ -413,8 +417,7 @@ def _pack_stock(args):
         max_windows=args.max_windows,
         max_rows=args.max_rows,
         seed=args.seed,
-        max_template_bytes=args.max_template_bytes,
-        max_tensor_bytes=args.max_tensor_bytes,
+        **_source_options(args),
         max_sample_bytes=args.max_sample_bytes,
         max_shard_bytes=args.max_shard_bytes,
         max_line_bytes=args.max_line_bytes,
@@ -482,8 +485,7 @@ def _add_stock_packing(commands):
         "--max-rows", type=int, default=128, help="Rows sampled per target projection."
     )
     parser.add_argument("--seed", type=int, default=0)
-    parser.add_argument("--max-template-bytes", type=int, default=_TEMPLATE_LIMIT)
-    parser.add_argument("--max-tensor-bytes", type=int, default=_DEFAULT_TENSOR_LIMIT)
+    _source_arguments(parser)
     parser.add_argument(
         "--max-sample-bytes",
         type=int,
