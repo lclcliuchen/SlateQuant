@@ -272,6 +272,7 @@ def test_checked_export_reports_the_same_split_as_profile_capture(
     assert main([*command, *pin]) == 0
     summary = json.loads(capsys.readouterr().out)
     assert summary["profile_origin"] == {
+        "model_sha256": captured["model_sha256"],
         "token_split_sha256": split.sha256,
         "token_split_role": "fit",
         "context_size": 4,

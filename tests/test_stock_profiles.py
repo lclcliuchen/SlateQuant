@@ -248,8 +248,9 @@ def test_profiles_replay_only_the_verified_fit_rows(
         decoder, token_split=folder, expected_split_sha256=split.sha256, **opts
     )
     assert {item.rows for item in profiles.values()} == {4}
+    digest = inspect_stock_model(decoder, verify_weights=True)["model_sha256"]
     assert {p.origin for p in profiles.values()} == {
-        ProfileOrigin(split.sha256, 4, ((0, 2),))
+        ProfileOrigin(split.sha256, 4, ((0, 2),), digest)
     }
     unbound = {name: replace(item, origin=None) for name, item in profiles.items()}
     assert unbound == profile_stock_inputs(decoder, folder / "fit.jsonl", **opts)
@@ -279,7 +280,8 @@ def test_verified_profiles_keep_consumed_window_ranges_through_merging(
 
     full = capture(0, 32)
     left, middle, right = capture(0, 1), capture(1, 2), capture(3, 32)
-    assert right[_QUERY].origin == ProfileOrigin(split.sha256, 1, ((3, 4),))
+    digest = inspect_stock_model(decoder, verify_weights=True)["model_sha256"]
+    assert right[_QUERY].origin == ProfileOrigin(split.sha256, 1, ((3, 4),), digest)
     partial = merge_input_profiles([right, left])
     assert partial[_QUERY].origin.window_ranges == ((0, 1), (3, 4))
     merged = merge_input_profiles([partial, middle])
@@ -288,7 +290,7 @@ def test_verified_profiles_keep_consumed_window_ranges_through_merging(
         assert (
             expected.origin
             == merged[key].origin
-            == ProfileOrigin(split.sha256, 1, ((0, 4),))
+            == ProfileOrigin(split.sha256, 1, ((0, 4),), digest)
         )
         assert expected.calls == merged[key].calls == 4
         assert torch.equal(merged[key].peaks, expected.peaks)
@@ -352,3 +354,40 @@ def test_calibration_checks_embedding_changes_outside_the_profiled_projection(
                 decoder, tmp_path / "absent", wrong, **params, **options
             )
         assert not wrong.exists()
+
+
+def test_bound_windows_cannot_merge_after_an_unprofiled_decoder_change(
+    decoder, corpus, tmp_path
+):
+    corpus.write_bytes(b"[1,2]\n[12,2]\n[0,2]\n[1,23]\n")
+    split = tmp_path / "parts"
+    split_token_documents(
+        corpus, split, split=TokenSplit(fit=9, ranking=0, seed=7), vocabulary_size=61
+    )
+
+    def collect(offset, expected=None):
+        return profile_stock_inputs(
+            decoder,
+            token_split=split,
+            context_size=2,
+            start_window=offset,
+            max_windows=1,
+            layers=[_DOWN],
+            expected_model_sha256=expected,
+        )
+
+    pin = inspect_stock_model(decoder, verify_weights=True)["model_sha256"]
+    first = collect(0, pin)
+    original = load_stock_model(decoder)
+    with torch.no_grad():
+        original.model.norm.weight[0].add_(0.5)
+    original.save_pretrained(decoder, safe_serialization=True)
+    second = collect(1)
+    assert second[_DOWN].parameter_sha256 == first[_DOWN].parameter_sha256
+    assert second[_DOWN].origin.model_sha256 != pin
+    with pytest.raises(ValueError, match="different source model"):
+        merge_input_profiles([first, second])
+    with pytest.raises(ValueError, match="Stock model SHA-256"):
+        collect(1, pin)
+    with pytest.raises(ValueError, match="Stock model SHA-256"):
+        profile_stock_inputs(decoder, corpus, context_size=2, expected_model_sha256=pin)

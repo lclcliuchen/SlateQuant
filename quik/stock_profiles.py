@@ -24,6 +24,7 @@ def profile_stock_inputs(
     context_size,
     token_split=None,
     expected_split_sha256=None,
+    expected_model_sha256=None,
     max_split_bytes=None,
     layers=None,
     blocks=None,
@@ -43,7 +44,11 @@ def profile_stock_inputs(
     Pass token_split instead of documents to profile just the verified fit set.
     Skip start_window complete windows across document boundaries and
     collect at most max_windows more. A verified capture records exactly
-    which windows contributed, including any short final windows.
+    which windows contributed, including any short final windows, and
+    binds their statistics to the source configuration and all weights.
+    A caller-supplied expected_model_sha256 is checked on either input
+    path. Plain document captures retain only their per-layer parameter
+    bindings.
     With smoothing_only, check each normalization fan-out and profile just
     its direct consumers in the selected blocks.
     The returned mapping can be saved, merged or ranked directly.
@@ -56,7 +61,7 @@ def profile_stock_inputs(
         max_line_bytes=max_line_bytes,
         max_document_tokens=max_document_tokens,
     )
-    from .stock_import import load_stock_model
+    from .stock_import import _read_stock_model
 
     context_size = _positive_integer(context_size, "Profile context size")
     start_window = _index(start_window, "window start")
@@ -79,8 +84,12 @@ def profile_stock_inputs(
             raise ValueError("Profile layer paths must be distinct")
     else:
         plan = StockBlockPlan(blocks=None if blocks is None else tuple(blocks))
-    model = load_stock_model(
-        source, max_template_bytes=max_template_bytes, max_tensor_bytes=max_tensor_bytes
+    model, model_sha256 = _read_stock_model(
+        source,
+        max_template_bytes=max_template_bytes,
+        max_tensor_bytes=max_tensor_bytes,
+        expected_model_sha256=expected_model_sha256,
+        fingerprint=token_split is not None,
     )
     geometry = _configuration(model.config, 4)
     if context_size > geometry.context:
@@ -112,6 +121,7 @@ def profile_stock_inputs(
             provenance["token_split_sha256"],
             context_size,
             ((start_window, start_window + counts["windows"]),),
+            model_sha256=model_sha256,
         )
         profiles = {
             name: replace(item, origin=origin) for name, item in profiles.items()
