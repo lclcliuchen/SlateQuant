@@ -10,8 +10,8 @@ uses a separate, bounded reservoir of actual examples.
 
 With [verified token splits](token-splits.md), use
 `quik profile-stock dense stats.ap --token-split parts --all-blocks --context-size 64`.
-Only fit rows contribute. The profile carries the manifest digest,
-context size and ranges of the windows that actually reached the model.
+Only fit rows contribute. The profile records both model and data digests,
+context size and the ranges of windows that actually reached the model.
 See [pooling disjoint windows](token-splits.md#pool-disjoint-windows)
 to combine separate runs while preserving this information.
 
@@ -148,15 +148,31 @@ A selection entirely beyond the last window fails without writing output.
 | Input mode | File signature | Checks when merging statistics |
 | --- | --- | --- |
 | Plain JSONL or direct model input | `QUIKAP01` | Projection names, aliases, parameters and geometry |
-| Verified fit partition | `QUIKAP02` | All prior checks plus manifest equality, equal context sizes and disjoint window ranges |
+| Earlier fit partition archives | `QUIKAP02` | The same checks plus manifest equality, equal context sizes and disjoint window ranges |
+| Current verified fit partition | `QUIKAP03` | All previous checks and an equal model digest across every partition |
 
 The verified header has an additional `origin` entry shared by all layers.
 It records `token_split_sha256`, the `fit` role, `context_size` and
 `window_ranges`. Adjacent ranges coalesce. Gaps remain visible in
 `inspect-profiles` and in `LayerInputProfile.origin.window_ranges`.
-An archive with gaps covers only its listed windows. The two formats
+An archive with gaps covers only its listed windows. All three formats
 use the same vector layout and can be read with `load_input_profiles`.
 Merging across versions would discard provenance and is rejected.
+
+The third version adds `model_sha256` to the origin. Consider an embedding
+update that leaves a downstream projection untouched. Its parameter digest
+will still match even though its observed inputs may have changed.
+`estimate-stock`, `budget-stock`, `pack-stock` and `smooth-stock` check the
+full source digest automatically when supplied with a version-three profile.
+An explicit `--expect-model-sha256` must agree with that digest. Capture new
+statistics from the original fit split to upgrade an older archive.
+
+For plain input files, supply an expected digest on each command. The
+archive preserves only per-projection bindings in this mode. The in-memory
+`rank_profile_columns` API checks those bindings on the actual module.
+It has no access to the serialized source. To verify the original weights,
+use [a pinned loader](stock-inspection.md#verify-the-weights-and-reuse-the-result)
+and avoid changing the loaded model before ranking.
 
 The range checks detect double counting the same window. Repeated
 documents at distinct positions in a source still contribute separately.
