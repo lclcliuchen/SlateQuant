@@ -102,7 +102,7 @@ import json
 from pathlib import Path
 
 import torch
-from quik import load_input_profiles, profile_stock_inputs
+from quik import inspect_stock_model, load_input_profiles, profile_stock_inputs
 
 def read(name):
     return json.loads(Path(name).read_bytes())
@@ -112,9 +112,13 @@ assert read("sums-last.json")["window_ranges"] == [[20, 42]]
 pooled = read("sums-profile.json")
 assert pooled == read("sums-inspected.json")
 assert pooled["window_ranges"] == [[0, 42]]
+model_id = inspect_stock_model("dense", verify_weights=True)["model_sha256"]
+assert pooled["model_sha256"] == model_id
+assert Path("sums.ap").read_bytes()[:8] == b"QUIKAP03"
 whole = profile_stock_inputs(
     "dense", token_split="parts", context_size=32, max_windows=64,
     blocks=[0], smoothing_only=True, expected_split_sha256=pooled["token_split_sha256"],
+    expected_model_sha256=model_id,
 )
 for name, item in load_input_profiles("sums.ap").items():
     assert item.origin == whole[name].origin
@@ -170,6 +174,7 @@ for result in (profile, plan, score):
 assert profile["token_split_role"] == "fit"
 assert plan["input_profiles"]["window_ranges"] == [[0, 42]]
 assert plan["input_profiles"]["token_split_sha256"] == profile["token_split_sha256"]
+assert plan["input_profiles"]["model_sha256"] == profile["model_sha256"]
 assert profile["layers"]["transformer.h.0.attn.c_attn"]["rows"] == 530
 assert plan["status"] == "selected" and plan["checkpoint"]["published"]
 assert plan["search_complete"] and len(plan["trials"]) == 2
@@ -193,8 +198,8 @@ for the next final measurement.
 The same two profiles cover all direct consumers of the block's normalization
 layers. The following independent [smoothing check](stock-smoothing.md)
 compares all vocabulary entries at each of the 17 held-out target positions.
-The calibration file pins the split automatically. Only the dense source
-and the saved profile enter the channel calculation.
+The calibration file pins the split and the original decoder automatically.
+Only the dense source and the saved profile enter the channel calculation.
 
 ```sh
 quik smooth-stock dense sums.ap sums-balanced --block 0 \
@@ -209,6 +214,7 @@ from pathlib import Path
 report = json.loads(Path("sums-balanced.json").read_bytes())
 fit = report["profile_origin"]
 check = report["validation"]
+assert fit["model_sha256"] == json.loads(Path("sums-profile.json").read_bytes())["model_sha256"]
 assert fit["token_split_role"] == "fit" and fit["window_ranges"] == [[0, 42]]
 assert check["token_split_role"] == "held_out" and check["scored_tokens"] == 17
 assert check["token_split_sha256"] == fit["token_split_sha256"]
