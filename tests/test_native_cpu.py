@@ -534,7 +534,7 @@ def test_native_sparse_rejects_unaligned_quartets_across_groups():
     np.testing.assert_array_equal(args[7], original)
 
 
-@pytest.mark.parametrize("rows", [2, 3, 16])
+@pytest.mark.parametrize("rows", [2, 3, 5, 16])
 @pytest.mark.parametrize(
     ("sparse", "weight_bits", "activation_bits", "mode", "width"),
     [
@@ -547,10 +547,10 @@ def test_native_sparse_rejects_unaligned_quartets_across_groups():
         (False, 8, 8, "symmetric", 65),
         (False, 8, 8, "affine", 65),
         (False, 8, 8, "min-offset", 48),
-        (True, 4, 4, "min-offset", 64),
-        (True, 4, 8, "affine", 64),
+        (True, 4, 4, "min-offset", 128),
+        (True, 4, 8, "affine", 128),
         (True, 8, 4, "symmetric", 64),
-        (True, 8, 8, "affine", 64),
+        (True, 8, 8, "affine", 128),
     ],
 )
 def test_native_batch_uses_each_rows_codes_and_metadata(
@@ -622,17 +622,24 @@ def test_native_sparse_batch_rejects_metadata_with_missing_rows(field, name):
     np.testing.assert_array_equal(args[7], original)
 
 
-def test_native_sparse_w8_batch_preserves_widened_per_row_corrections():
+@pytest.mark.parametrize("rows", [3, 5])
+def test_native_sparse_w8_batch_preserves_widened_per_row_corrections(rows):
     width = 131072
-    signed = np.array([-128, 127, -12], dtype=np.int8)
+    signed = np.array([-128, 127, -12, -128, 127][:rows], dtype=np.int8)
     activations = np.repeat(signed[:, None, None], width, axis=-1)
     weights = np.full((1, 1, width // 2), 0x80, dtype=np.uint8)
     masks = np.full((1, 1, width // 8), 0x33, dtype=np.uint8)
-    scales = np.array([[0.25], [0.5], [0.125]], dtype=np.float32)
+    scales = np.array(
+        [0.25, 0.5, 0.125, 0.625, 0.375][:rows], dtype=np.float32
+    ).reshape(rows, 1)
     weight_scale = np.array([[0.375]], dtype=np.float32)
-    shifts = np.array([[-(2**31)], [2**31 - 1], [0]], dtype=np.int32)
-    minimums = np.array([[-0.125], [0.625], [-0.25]], dtype=np.float32)
-    result = np.zeros((3, 1), dtype=np.float64)
+    shifts = np.array(
+        [-(2**31), 2**31 - 1, 0, -65536, 65536][:rows], dtype=np.int32
+    ).reshape(rows, 1)
+    minimums = np.array(
+        [-0.125, 0.625, -0.25, 0.0625, -0.375][:rows], dtype=np.float32
+    ).reshape(rows, 1)
+    result = np.zeros((rows, 1), dtype=np.float64)
     native.project_sparse_w8_row(
         activations,
         weights,
@@ -647,7 +654,7 @@ def test_native_sparse_w8_batch_preserves_widened_per_row_corrections():
         1,
         width,
         8,
-        3,
+        rows,
     )
     reduced = -128 * (width // 2)
     expected = [
@@ -656,7 +663,7 @@ def test_native_sparse_w8_batch_preserves_widened_per_row_corrections():
         * float(scales[row, 0])
         * 0.375
         + float(minimums[row, 0]) * reduced * 0.375
-        for row in range(3)
+        for row in range(rows)
     ]
     np.testing.assert_array_equal(result[:, 0], expected)
 
@@ -996,7 +1003,7 @@ def test_native_sparse_and_dense_projections_share_activation_groups(
     [
         (4, "float16", 3, 32, 133),
         (8, "bfloat16", 4, 96, 133),
-        (8, "bfloat16", 3, 128, 161),
+        (8, "bfloat16", 5, 128, 161),
     ],
 )
 def test_native_sparse_min_offset_batches_use_contiguous_slices_with_offsets(
