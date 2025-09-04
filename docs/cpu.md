@@ -58,9 +58,11 @@ input rows, including layers with mixed weight precisions or sparsity.
 
 On ARM dot-product builds, dense and 2:4 kernels share a W4 or W8 weight
 block across pairs of input rows. Dense pairing starts at a stored group
-width of 16 features, and 2:4 pairing starts at 32 features. Each row uses
-its own activation scales and offsets and accumulates groups in input order.
-An unmatched row uses the single-row kernel.
+width of 16 features, and 2:4 pairing starts at 32 features. With 2:4
+weights and a stored group width of at least 128 features, the kernel
+processes blocks of four rows, then handles any remaining rows in pairs or
+individually. Each row uses its own activation scales and offsets and
+accumulates groups in input order.
 
 The kernel reads signed nibbles for W4 and signed bytes for W8. It forms
 integer products and widened zero-point corrections, then accumulates scaled
@@ -109,3 +111,11 @@ activation quantization. Its dense FP32 reference took 208 microseconds
 on the same input. Batch size, group size, precision, CPU, and PyTorch
 build affect these measurements. Retain the input and report JSON when
 comparing runs.
+
+On the same CPU and PyTorch build, an eight-row 2:4 W8/A8 minimum-offset
+projection with 4097 inputs, 1536 outputs, and 128-feature groups took
+1061 microseconds through the four-row kernel for direct execution and
+955 microseconds from prepared activations. The earlier two-row kernel
+took 1262 and 1133 microseconds respectively. A three-row W4/A4 control
+with 2049 inputs and 512 outputs ran in 182 and 185 microseconds across
+the two builds. Both wheels returned identical outputs in these runs.
