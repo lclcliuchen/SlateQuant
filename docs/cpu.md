@@ -20,6 +20,17 @@ extension or PyTorch's NumPy buffer adapter is unavailable.
 QUIK_PURE_PYTHON=1 python -m pip wheel --no-deps --no-cache-dir --wheel-dir dist .
 ```
 
+To build a macOS universal2 wheel, use the Xcode command-line tools and an
+environment with the project's build requirements installed. `ARCHFLAGS`
+selects the two compiled slices, and the setuptools platform option sets the
+wheel tag. The wheel targets the Python ABI used to build it.
+
+```sh
+ARCHFLAGS="-arch x86_64 -arch arm64" MACOSX_DEPLOYMENT_TARGET=11.0 \
+  uv build --wheel --no-build-isolation \
+  --config-setting=--build-option=--plat-name=macosx_11_0_universal2
+```
+
 ## Execute a packed projection
 
 ```python
