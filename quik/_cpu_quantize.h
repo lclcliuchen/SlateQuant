@@ -28,11 +28,23 @@ struct ActivationQuantization {
 inline bool finite_activations(const float *values, std::size_t count) {
   std::size_t index = 0;
 #if defined(__aarch64__) && defined(__ARM_NEON)
-  const auto exponent = vdupq_n_u32(0x7f800000);
+  // Shifting away the sign orders the bit patterns by magnitude. Both
+  // infinities and NaNs reach the first nonfinite encoding.
+  constexpr std::uint32_t first_nonfinite = 0xff000000U;
+  for (; count - index >= 32;) {
+    const auto end = index + 32;
+    auto largest = vdupq_n_u32(0);
+    for (; index < end; index += 4) {
+      const auto bits = vreinterpretq_u32_f32(vld1q_f32(values + index));
+      largest = vmaxq_u32(largest, vshlq_n_u32(bits, 1));
+    }
+    if (vmaxvq_u32(largest) >= first_nonfinite) {
+      return false;
+    }
+  }
   for (; count - index >= 4; index += 4) {
     const auto bits = vreinterpretq_u32_f32(vld1q_f32(values + index));
-    const auto nonfinite = vceqq_u32(vandq_u32(bits, exponent), exponent);
-    if (vmaxvq_u32(nonfinite)) {
+    if (vmaxvq_u32(vshlq_n_u32(bits, 1)) >= first_nonfinite) {
       return false;
     }
   }

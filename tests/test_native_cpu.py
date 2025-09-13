@@ -7,7 +7,7 @@ from quik import PackedProjection, _cpu, projection, run_projections
 native = pytest.importorskip("quik._native_cpu")
 
 
-@pytest.mark.parametrize("count", [1, 3, 4, 5, 33, 257])
+@pytest.mark.parametrize("count", [1, 3, 4, 5, 31, 32, 33, 65, 257])
 def test_native_finiteness_classifies_float32_bits_without_modification(count):
     words = np.array(
         [0, 0x80000000, 1, 0x80000001, 0x00800000, 0x80800000, 0x7F7FFFFF, 0xFF7FFFFF],
@@ -16,12 +16,14 @@ def test_native_finiteness_classifies_float32_bits_without_modification(count):
     values = np.resize(words, count).view(np.float32)
     values.flags.writeable = False
     assert native.finite_float32(values, count)
-    for word in (0x7F800000, 0xFF800000, 0x7F800001, 0xFFC00000):
-        invalid = values.copy().view(np.uint32)
-        invalid[-1] = word
-        original = invalid.copy()
-        assert not native.finite_float32(invalid.view(np.float32), count)
-        np.testing.assert_array_equal(invalid, original)
+    for index in (0, count // 2, count - 1):
+        for word in (0x7F800000, 0xFF800000, 0x7F800001, 0xFFC00000):
+            invalid = values.copy().view(np.uint32)
+            invalid[index] = word
+            assert not native.finite_float32(invalid.view(np.float32), count)
+            expected = values.copy().view(np.uint32)
+            expected[index] = word
+            np.testing.assert_array_equal(invalid, expected)
 
 
 def test_native_finiteness_rejects_incompatible_buffers():
@@ -170,14 +172,25 @@ def test_native_quantizer_matches_independent_codes_scales_and_rounding(
 
 
 @pytest.mark.parametrize("bad_value", [np.inf, -np.inf, np.nan])
-def test_native_quantizer_rejects_nonfinite_input_before_any_output(bad_value):
+@pytest.mark.parametrize("index", [0, 31, 32, 63, 64, 137])
+def test_native_quantizers_reject_nonfinite_input_before_any_output(bad_value, index):
     values = np.ones((2, 69), dtype=np.float32)
-    values[-1, -1] = bad_value
+    values.flat[index] = bad_value
     codes, scales, zeros = _quantization_outputs(values, 32, 4, True)
-    originals = [array.copy() for array in (codes, scales, zeros)]
-    with pytest.raises(ValueError, match="finite"):
+    minimums = np.full_like(scales, 23.0)
+    buffers = codes, scales, zeros, minimums
+    originals = [array.copy() for array in buffers]
+    message = "^Activations must be finite in float32$"
+    with pytest.raises(ValueError, match=message):
         native.quantize_activations(values, codes, scales, zeros, 2, 69, 3, 32, 4, True)
-    for actual, expected in zip((codes, scales, zeros), originals, strict=True):
+    for actual, expected in zip(buffers, originals, strict=True):
+        np.testing.assert_array_equal(actual, expected)
+
+    included = np.ones(69, dtype=np.bool_)
+    included[index % 69] = False
+    with pytest.raises(ValueError, match=message):
+        native.quantize_min_offset(values, included, *buffers, 2, 69, 3, 32, 4, False)
+    for actual, expected in zip(buffers, originals, strict=True):
         np.testing.assert_array_equal(actual, expected)
 
 
