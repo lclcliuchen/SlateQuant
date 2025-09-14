@@ -1,6 +1,7 @@
 #ifndef QUIK_CPU_MIN_OFFSET_H
 #define QUIK_CPU_MIN_OFFSET_H
 
+#include <array>
 #include <cstring>
 #include <initializer_list>
 
@@ -184,34 +185,53 @@ MinOffsetStatus quantize_min_offset_rows(const ActivationQuantization &input,
   constexpr int limit = 2 * shift - 1;
   const auto width = std::size_t(input.width);
   const auto code_width = packed ? (width + 1) / 2 : width;
+  struct GroupMetadata {
+    float minimum;
+    float scale;
+  };
+  constexpr std::size_t max_cached_groups = 1024;
+  std::array<GroupMetadata, max_cached_groups> cache;
+  const bool use_cache =
+      input.rows != 0 && input.groups <= max_cached_groups / input.rows;
   bool ambiguous = false;
-  // Check every group before writing any outputs.
+  // Check every group before writing any outputs. Reuse the validated metadata
+  // when it fits in the bounded cache.
   for (const bool output : {false, true}) {
     for (std::size_t row = 0; row < input.rows; ++row) {
       for (std::size_t group = 0; group < input.groups; ++group) {
+        const auto index = row * input.groups + group;
         const auto offset = group * width;
         const auto live = int(std::min(width, input.inputs - offset));
         const auto *values = input.values + row * input.inputs + offset;
         const auto *mask = included + offset;
-        const auto range = narrowed_range<BFloat>(values, mask, live);
-        const auto span = range.upper - range.lower;
-        const auto scale = narrow<BFloat>(std::max(span / limit, 1e-6F));
-        if (!output) {
-          if (!std::isfinite(range.lower) || !std::isfinite(range.upper) ||
-              !std::isfinite(scale) ||
-              !std::isfinite(narrow<BFloat>(narrow<BFloat>(span) / scale))) {
-            return MinOffsetStatus::Invalid;
-          }
-          ambiguous |= ambiguous_zero<BFloat>(values, mask, live, range.lower);
+        GroupMetadata group_metadata;
+        if (output && use_cache) {
+          group_metadata = cache[index];
         } else {
-          const auto index = row * input.groups + group;
-          minimums[index] = range.lower;
-          input.scales[index] = scale;
-          input.zero_points[index] = -shift;
-          write_min_offset_group<BFloat, Bits>(
-              values, mask, live, input.width, packed, range.lower, scale,
-              input.codes + index * code_width);
+          const auto range = narrowed_range<BFloat>(values, mask, live);
+          const auto span = range.upper - range.lower;
+          const auto scale = narrow<BFloat>(std::max(span / limit, 1e-6F));
+          group_metadata = {range.lower, scale};
+          if (!output) {
+            if (!std::isfinite(range.lower) || !std::isfinite(range.upper) ||
+                !std::isfinite(scale) ||
+                !std::isfinite(narrow<BFloat>(narrow<BFloat>(span) / scale))) {
+              return MinOffsetStatus::Invalid;
+            }
+            ambiguous |=
+                ambiguous_zero<BFloat>(values, mask, live, range.lower);
+            if (use_cache) {
+              cache[index] = group_metadata;
+            }
+            continue;
+          }
         }
+        minimums[index] = group_metadata.minimum;
+        input.scales[index] = group_metadata.scale;
+        input.zero_points[index] = -shift;
+        write_min_offset_group<BFloat, Bits>(
+            values, mask, live, input.width, packed, group_metadata.minimum,
+            group_metadata.scale, input.codes + index * code_width);
       }
     }
     if (ambiguous) {

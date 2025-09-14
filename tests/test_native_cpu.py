@@ -370,6 +370,46 @@ def test_native_min_offset_preserves_signed_zero_fallback_and_checks_aliases(
         np.testing.assert_array_equal(observed, expected)
 
 
+@pytest.mark.parametrize("rows", [63, 64, 65])
+def test_native_min_offset_metadata_preserves_group_order_and_atomic_validation(rows):
+    # Sixteen groups per row exercise both sides of the 1024-entry cache.
+    inputs, groups, width = 63, 16, 4
+    grid = np.arange(rows)[:, None] + np.arange(groups)
+    expected_scales = (1 + grid % 3).astype(np.float32)
+    expected_minimums = (grid - 4).astype(np.float32)
+    maxima = expected_minimums + 15 * expected_scales
+    values = np.stack((expected_minimums, maxima) * 2, axis=-1).reshape(rows, -1)
+    values = np.ascontiguousarray(values[:, :inputs])
+    included = np.ones(inputs, dtype=np.bool_)
+    included[3::4] = False
+    codes, scales, zeros = _quantization_outputs(values, width, 4, True)
+    minimums = np.full_like(scales, 23.0)
+    outputs = codes, scales, zeros, minimums
+    args = values, included, *outputs, rows, inputs, groups, width, 4, False
+    original = tuple(array.copy() for array in outputs)
+    first_group, last = values[0, :width].copy(), values[-1, -1]
+    values[0, :width] = [-(2**-28), 2**-28, 0.0, 15.0]
+
+    assert not native.quantize_min_offset(*args)
+    for actual, expected in zip(outputs, original, strict=True):
+        np.testing.assert_array_equal(actual, expected)
+
+    values[-1, -1] = 70000.0
+    with pytest.raises(
+        ValueError, match="^Min-offset activations must stay finite in float16$"
+    ):
+        native.quantize_min_offset(*args)
+    for actual, expected in zip(outputs, original, strict=True):
+        np.testing.assert_array_equal(actual, expected)
+
+    values[0, :width], values[-1, -1] = first_group, last
+    assert native.quantize_min_offset(*args)
+    np.testing.assert_array_equal(scales, expected_scales)
+    np.testing.assert_array_equal(minimums, expected_minimums)
+    np.testing.assert_array_equal(zeros, np.full_like(zeros, -8))
+    np.testing.assert_array_equal(codes, np.broadcast_to([0x78, 0x88], codes.shape))
+
+
 def _arrays(inputs, width, activation_bits, mode, weight_bits=4):
     rng = np.random.default_rng(15734)
     outputs = 3
