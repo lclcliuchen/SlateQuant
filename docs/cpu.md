@@ -89,9 +89,14 @@ precision, and rounding contract.
 On supported ARM builds, symmetric, affine and minimum-offset preparation
 quantize and pack activations in one native call. The kernels write codes,
 float32 scales, and the applicable zero points and minimums into their final
-buffers. Minimum-offset preparation excludes residual features and padding
-from the range and applies the configured float16 or bfloat16 rounding at
-each stage. Torch handles groups with ambiguous signed zero extrema.
+buffers. The native validator checks finiteness in blocks of 32 float32
+values. Symmetric quantization writes eight signed codes per vector step,
+using nibbles for packed A4 buffers.
+Minimum-offset preparation excludes residual features and padding from the
+range and applies the configured float16 or bfloat16 rounding at each stage.
+It checks every group before writing the results and reuses the computed
+minimums and scales for inputs with up to 1024 groups across all rows.
+Torch handles groups with ambiguous signed zero extrema.
 Prepared snapshots and direct inputs to dense weight banks store two A4
 codes per byte. For a bank with 2:4 weights, direct inputs store one signed
 byte per quantized activation so the kernel can gather its retained lanes
