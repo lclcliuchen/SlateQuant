@@ -161,12 +161,13 @@ inline double scale_group(const RowProjection &row, std::size_t index,
 
 template <bool PackedWeight, bool PackedActivation, bool WeightSum,
           std::size_t Rows, bool ShortTile>
-inline void project_rows(const RowProjection &row) {
+inline void project_rows(const RowProjection &row,
+                         std::size_t output_start = 0) {
   const auto packed_width = std::size_t((row.width + 1) / 2);
   const auto width = std::size_t(row.width);
   const auto activation_stride = PackedActivation ? packed_width : width;
   const auto weight_stride = PackedWeight ? packed_width : width;
-  for (std::size_t output = 0; output < row.outputs; ++output) {
+  for (std::size_t output = output_start; output < row.outputs; ++output) {
     double accumulated[Rows]{};
     for (std::size_t group = 0; group < row.groups; ++group) {
       const auto index = output * row.groups + group;
@@ -192,6 +193,55 @@ inline void project_rows(const RowProjection &row) {
   }
 }
 
+#if defined(__aarch64__) && defined(__ARM_FEATURE_DOTPROD)
+template <std::size_t Rows>
+inline void project_dense_w4_columns(const RowProjection &row) {
+  constexpr std::size_t columns = 4;
+  const auto width = std::size_t(row.width);
+  const auto bytes = width / 2;
+  const auto column_stride = row.groups * bytes;
+  const auto tiled_outputs = row.outputs - row.outputs % columns;
+  for (std::size_t output = 0; output < tiled_outputs; output += columns) {
+    double accumulated[Rows][columns]{};
+    for (std::size_t group = 0; group < row.groups; ++group) {
+      const auto features = std::min(width, row.inputs - group * width);
+      const auto index = output * row.groups + group;
+      const auto *tile_weights = row.weights + index * bytes;
+      int32x4_t dots[Rows][columns]{};
+      for (int pair = 0; pair < int(features / 2); pair += 16) {
+        int8x16x2_t lanes[Rows];
+        for (std::size_t r = 0; r < Rows; ++r) {
+          lanes[r] = load_pairs<true>(
+              row.activations + (r * row.groups + group) * bytes, pair);
+        }
+        for (std::size_t c = 0; c < columns; ++c) {
+          const auto weight =
+              load_pairs<true>(tile_weights + c * column_stride, pair);
+          for (std::size_t r = 0; r < Rows; ++r) {
+            const auto first =
+                vdotq_s32(dots[r][c], weight.val[0], lanes[r].val[0]);
+            dots[r][c] = vdotq_s32(first, weight.val[1], lanes[r].val[1]);
+          }
+        }
+      }
+      for (std::size_t r = 0; r < Rows; ++r) {
+        for (std::size_t c = 0; c < columns; ++c) {
+          accumulated[r][c] += scale_group<false>(row, index + c * row.groups,
+                                                  r * row.groups + group,
+                                                  vaddlvq_s32(dots[r][c]), 0);
+        }
+      }
+    }
+    for (std::size_t r = 0; r < Rows; ++r) {
+      for (std::size_t c = 0; c < columns; ++c) {
+        row.result[r * row.outputs + output + c] = accumulated[r][c];
+      }
+    }
+  }
+  project_rows<true, true, false, Rows, false>(row, tiled_outputs);
+}
+#endif
+
 template <bool PackedWeight, std::size_t Rows, bool ShortTile>
 inline void project_dense_rows(const RowProjection &row, int activation_bits) {
   if (activation_bits == 4) {
@@ -212,6 +262,14 @@ inline void project_dense_row(const RowProjection &row, int activation_bits) {
 #if defined(__aarch64__) && defined(__ARM_FEATURE_DOTPROD)
   const auto width = std::size_t(row.width);
   const auto last = row.inputs - (row.groups - 1) * width;
+  if constexpr (PackedWeight) {
+    if (activation_bits == 4 && row.zero_points == nullptr &&
+        row.minimums == nullptr && row.outputs >= 32 && width % 32 == 0 &&
+        last % 32 == 0) {
+      project_dense_w4_columns<Rows>(row);
+      return;
+    }
+  }
   if ((row.groups > 1 && width % 32 >= 16) || last % 32 >= 16) {
     project_dense_rows<PackedWeight, Rows, true>(row, activation_bits);
     return;

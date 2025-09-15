@@ -410,29 +410,28 @@ def test_native_min_offset_metadata_preserves_group_order_and_atomic_validation(
     np.testing.assert_array_equal(codes, np.broadcast_to([0x78, 0x88], codes.shape))
 
 
-def _arrays(inputs, width, activation_bits, mode, weight_bits=4):
+def _arrays(inputs, width, activation_bits, mode, weight_bits=4, *, rows=1, outputs=3):
     rng = np.random.default_rng(15734)
-    outputs = 3
     groups = (inputs + width - 1) // width
     bound = 1 << (activation_bits - 1)
     weight_bound = 1 << (weight_bits - 1)
-    activation = rng.integers(-bound, bound, (1, groups, width), dtype=np.int8)
+    activation = rng.integers(-bound, bound, (rows, groups, width), dtype=np.int8)
     weights = rng.integers(
         -weight_bound, weight_bound, (outputs, groups, width), dtype=np.int8
     )
-    activation_scales = rng.uniform(0.25, 2.0, (1, groups)).astype(np.float32)
+    activation_scales = rng.uniform(0.25, 2.0, (rows, groups)).astype(np.float32)
     weight_scales = rng.uniform(0.25, 2.0, (outputs, groups)).astype(np.float32)
     zeros = (
-        rng.integers(-bound, bound, (1, groups), dtype=np.int32)
+        rng.integers(-bound, bound, (rows, groups), dtype=np.int32)
         if mode != "symmetric"
         else None
     )
     minimums = (
-        rng.uniform(-4, 1, (1, groups)).astype(np.float32)
+        rng.uniform(-4, 1, (rows, groups)).astype(np.float32)
         if mode == "min-offset"
         else None
     )
-    result = np.full((1, outputs), 17.0, dtype=np.float64)
+    result = np.full((rows, outputs), 17.0, dtype=np.float64)
     arguments = [
         _pack_nibbles(activation) if activation_bits == 4 else activation,
         _pack_nibbles(weights) if weight_bits == 4 else weights.view(np.uint8),
@@ -518,6 +517,38 @@ def test_native_row_matches_independent_integer_and_float64_oracle(
     execute = native.project_w4_row if weight_bits == 4 else native.project_w8_row
     assert execute(*args) is None
     np.testing.assert_array_equal(args[6][0].view(np.int64), expected.view(np.int64))
+
+
+@pytest.mark.parametrize(
+    ("rows", "inputs", "width", "outputs"),
+    [
+        (1, 32, 32, 32),
+        (2, 224, 64, 33),
+        (3, 352, 128, 35),
+        (8, 256, 64, 65),
+        (2, 320, 160, 36),
+        (2, 353, 128, 35),
+        (2, 256, 64, 31),
+    ],
+)
+def test_native_dense_w4_tiles_preserve_each_row_and_column(
+    rows, inputs, width, outputs
+):
+    args, activations, weights = _arrays(
+        inputs, width, 4, "symmetric", rows=rows, outputs=outputs
+    )
+    for field in (0, 1):
+        packed = args[field]
+        args[field] = np.pad(packed.ravel(), (1, 0))[1:].reshape(packed.shape)
+    expected = []
+    for row in range(rows):
+        single = args.copy()
+        single[2] = args[2][row : row + 1]
+        expected.append(_reference(single, activations[row : row + 1], weights))
+    assert native.project_w4_row(*args, rows) is None
+    np.testing.assert_array_equal(
+        args[6].view(np.int64), np.stack(expected).view(np.int64)
+    )
 
 
 def _sparse_arrays(inputs, width, activation_bits, weight_bits, mode):
