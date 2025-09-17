@@ -315,3 +315,29 @@ def test_native_restore_rejects_trailing_bytes_listed_in_a_valid_single_shard(tm
         ValueError, match="size does not match its declared tensor payload"
     ):
         load_model_checkpoint(target, SharedShards())
+
+
+def test_file_save_reports_the_complete_digest_without_reading_back(
+    tmp_path, monkeypatch
+):
+    model = _packed()
+    destination = tmp_path / "head.qmc"
+    with monkeypatch.context() as patch:
+
+        def unexpected(*args, **kwargs):
+            pytest.fail("The checkpoint was reopened to compute its digest")
+
+        patch.setattr(checkpoint, "open", unexpected, raising=False)
+        patch.setattr(Path, "read_bytes", unexpected)
+        patch.setattr(checkpoint, "_CHUNK_SIZE", 19)
+        identity = save_model_checkpoint(destination, model, overwrite=False)
+    raw = destination.read_bytes()
+    assert sha256(raw[:-32]).digest() == raw[-32:]
+    assert identity == sha256(raw).hexdigest() and identity != raw[-32:].hex()
+    assert save_model_checkpoint(destination, model) == identity
+    model.table.add_(1)
+    replacement = save_model_checkpoint(destination, model)
+    assert (
+        replacement != identity
+        and replacement == sha256(destination.read_bytes()).hexdigest()
+    )

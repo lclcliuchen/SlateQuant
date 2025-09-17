@@ -431,19 +431,26 @@ def _write_checkpoint(stream, packed, inventory, encoded, _payload):
         _write_tensor(stream, tensor, digest)
     for tensor in _packed_tensors(packed):
         _write_tensor(stream, tensor, digest)
-    stream.write(digest.digest())
+    footer = digest.digest()
+    stream.write(footer)
+    digest.update(footer)
+    return digest.hexdigest()
 
 
 @torch.no_grad()
 def save_model_checkpoint(
     path, packed_model, *, max_tensor_bytes=_DEFAULT_TENSOR_LIMIT, overwrite=True
 ):
-    """Save a CPU model atomically. Set overwrite=False to require a new file."""
+    """Save a CPU model atomically and return the full file SHA-256.
+
+    The digest includes the internal checksum. Set overwrite=False to
+    require a new file. No second read of the destination is needed.
+    """
     if not isinstance(overwrite, bool):
         raise TypeError("overwrite must be a Boolean")
     layout = _checkpoint_layout(packed_model, _tensor_limit(max_tensor_bytes))
     with atomic_output(path, overwrite=overwrite) as stream:
-        _write_checkpoint(stream, *layout)
+        return _write_checkpoint(stream, *layout)
 
 
 @torch.no_grad()
