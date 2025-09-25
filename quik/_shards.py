@@ -349,6 +349,7 @@ def _write_shards(path, size, capacity, write):
             os.fsync(stream.fileno())
         _sync_directory(stage)
         _publish_new_directory(stage, destination)
+        return index["sha256"]
 
 
 def inspect_sharded_model_checkpoint(path, *, max_shard_bytes=None):

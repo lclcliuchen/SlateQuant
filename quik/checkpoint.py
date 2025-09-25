@@ -461,9 +461,13 @@ def save_sharded_model_checkpoint(
     max_tensor_bytes=_DEFAULT_TENSOR_LIMIT,
     max_shard_bytes=_DEFAULT_SHARD_BYTES,
 ):
-    """Publish a new directory containing a sharded canonical model checkpoint."""
+    """Publish a shard directory and return the full logical checkpoint SHA-256.
+
+    Part sizes and the index encoding do not affect the digest. It is the
+    same value as a single-file save of the same model.
+    """
     layout = _checkpoint_layout(packed_model, _tensor_limit(max_tensor_bytes))
-    _write_shards(
+    return _write_shards(
         path,
         _checkpoint_size(*layout[2:]),
         max_shard_bytes,
@@ -683,7 +687,7 @@ def shard_model_checkpoint(
     max_tensor_bytes=_DEFAULT_TENSOR_LIMIT,
     max_shard_bytes=_DEFAULT_SHARD_BYTES,
 ):
-    """Stream an existing canonical model checkpoint into a new shard directory."""
+    """Stream a canonical checkpoint to shards and return the source file SHA-256."""
     maximum = _tensor_limit(max_tensor_bytes)
     with open(source, "rb") as original:
         size = os.fstat(original.fileno()).st_size
@@ -711,4 +715,4 @@ def shard_model_checkpoint(
                 raise ValueError("Checkpoint checksum mismatch")
             output.write(footer)
 
-        _write_shards(destination, size, max_shard_bytes, copy_verified)
+        return _write_shards(destination, size, max_shard_bytes, copy_verified)

@@ -74,9 +74,17 @@ def test_direct_and_conversion_shards_are_exact_legacy_bytes_and_keep_aliases(
     direct = tmp_path / "direct"
     converted = tmp_path / "converted"
     monkeypatch.setattr(checkpoint, "_CHUNK_SIZE", 61)
-    save_model_checkpoint(legacy, original)
-    save_sharded_model_checkpoint(direct, original, max_shard_bytes=97)
-    shard_model_checkpoint(legacy, converted, max_shard_bytes=97)
+    identity = save_model_checkpoint(legacy, original)
+    assert (
+        save_sharded_model_checkpoint(direct, original, max_shard_bytes=97) == identity
+    )
+    assert shard_model_checkpoint(legacy, converted, max_shard_bytes=97) == identity
+    other = tmp_path / "other"
+    assert (
+        save_sharded_model_checkpoint(other, original, max_shard_bytes=257) == identity
+    )
+    assert inspect_sharded_model_checkpoint(other)["sha256"] == identity
+    assert _index(other).read_bytes() != _index(direct).read_bytes()
     assert _bytes(direct) == _bytes(converted)
     inventory = inspect_sharded_model_checkpoint(direct, max_shard_bytes=97)
     assert inventory["checkpoint_bytes"] == legacy.stat().st_size
