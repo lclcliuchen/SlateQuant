@@ -531,11 +531,12 @@ def test_native_row_matches_independent_integer_and_float64_oracle(
         (2, 256, 64, 31),
     ],
 )
+@pytest.mark.parametrize("mode", ["symmetric", "affine", "min-offset"])
 def test_native_dense_w4_tiles_preserve_each_row_and_column(
-    rows, inputs, width, outputs
+    rows, inputs, width, outputs, mode
 ):
     args, activations, weights = _arrays(
-        inputs, width, 4, "symmetric", rows=rows, outputs=outputs
+        inputs, width, 4, mode, rows=rows, outputs=outputs
     )
     for field in (0, 1):
         packed = args[field]
@@ -543,12 +544,53 @@ def test_native_dense_w4_tiles_preserve_each_row_and_column(
     expected = []
     for row in range(rows):
         single = args.copy()
-        single[2] = args[2][row : row + 1]
+        for field in (2, 4, 5):
+            if args[field] is not None:
+                single[field] = args[field][row : row + 1]
         expected.append(_reference(single, activations[row : row + 1], weights))
     assert native.project_w4_row(*args, rows) is None
     np.testing.assert_array_equal(
         args[6].view(np.int64), np.stack(expected).view(np.int64)
     )
+
+
+def test_native_dense_w4_column_tiles_widen_zero_point_correction():
+    inputs, outputs, rows = 131072, 33, 2
+    activation_codes = np.array([-8, 7], dtype=np.int64)
+    weight_codes = np.resize(np.array([-8, 7], dtype=np.int64), outputs)
+    activation_bytes = np.broadcast_to(
+        ((activation_codes % 16) * 17).astype(np.uint8)[:, None, None],
+        (rows, 1, inputs // 2),
+    ).copy()
+    weight_bytes = np.broadcast_to(
+        ((weight_codes % 16) * 17).astype(np.uint8)[:, None, None],
+        (outputs, 1, inputs // 2),
+    ).copy()
+    activation_scales = np.array([[0.25], [0.375]], dtype=np.float32)
+    weight_scales = ((1 + np.arange(outputs)) / 8).astype(np.float32)[:, None]
+    zeros = np.array([[-(2**31)], [2**31 - 1]], dtype=np.int32)
+    minimums = np.array([[-0.625], [0.875]], dtype=np.float32)
+    result = np.full((rows, outputs), 17.0, dtype=np.float64)
+    weight_sums = weight_codes[None, :] * inputs
+    corrected = (activation_codes[:, None] - zeros) * weight_sums
+    expected = corrected.astype(np.float64) * activation_scales * weight_scales.T
+    expected += minimums.astype(np.float64) * weight_sums * weight_scales.T
+    native.project_w4_row(
+        activation_bytes,
+        weight_bytes,
+        activation_scales,
+        weight_scales,
+        zeros,
+        minimums,
+        result,
+        inputs,
+        outputs,
+        1,
+        inputs,
+        4,
+        rows,
+    )
+    np.testing.assert_array_equal(result.view(np.int64), expected.view(np.int64))
 
 
 def _sparse_arrays(inputs, width, activation_bits, weight_bits, mode):

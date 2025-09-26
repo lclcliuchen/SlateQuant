@@ -194,7 +194,7 @@ inline void project_rows(const RowProjection &row,
 }
 
 #if defined(__aarch64__) && defined(__ARM_FEATURE_DOTPROD)
-template <std::size_t Rows>
+template <std::size_t Rows, bool WeightSum>
 inline void project_dense_w4_columns(const RowProjection &row) {
   constexpr std::size_t columns = 4;
   const auto width = std::size_t(row.width);
@@ -208,6 +208,7 @@ inline void project_dense_w4_columns(const RowProjection &row) {
       const auto index = output * row.groups + group;
       const auto *tile_weights = row.weights + index * bytes;
       int32x4_t dots[Rows][columns]{};
+      std::int32_t weight_sums[columns]{};
       for (int pair = 0; pair < int(features / 2); pair += 16) {
         int8x16x2_t lanes[Rows];
         for (std::size_t r = 0; r < Rows; ++r) {
@@ -217,6 +218,10 @@ inline void project_dense_w4_columns(const RowProjection &row) {
         for (std::size_t c = 0; c < columns; ++c) {
           const auto weight =
               load_pairs<true>(tile_weights + c * column_stride, pair);
+          if constexpr (WeightSum) {
+            weight_sums[c] +=
+                int(vaddlvq_s8(vaddq_s8(weight.val[0], weight.val[1])));
+          }
           for (std::size_t r = 0; r < Rows; ++r) {
             const auto first =
                 vdotq_s32(dots[r][c], weight.val[0], lanes[r].val[0]);
@@ -226,9 +231,9 @@ inline void project_dense_w4_columns(const RowProjection &row) {
       }
       for (std::size_t r = 0; r < Rows; ++r) {
         for (std::size_t c = 0; c < columns; ++c) {
-          accumulated[r][c] += scale_group<false>(row, index + c * row.groups,
-                                                  r * row.groups + group,
-                                                  vaddlvq_s32(dots[r][c]), 0);
+          accumulated[r][c] += scale_group<WeightSum>(
+              row, index + c * row.groups, r * row.groups + group,
+              vaddlvq_s32(dots[r][c]), weight_sums[c]);
         }
       }
     }
@@ -238,7 +243,7 @@ inline void project_dense_w4_columns(const RowProjection &row) {
       }
     }
   }
-  project_rows<true, true, false, Rows, false>(row, tiled_outputs);
+  project_rows<true, true, WeightSum, Rows, false>(row, tiled_outputs);
 }
 #endif
 
@@ -263,10 +268,13 @@ inline void project_dense_row(const RowProjection &row, int activation_bits) {
   const auto width = std::size_t(row.width);
   const auto last = row.inputs - (row.groups - 1) * width;
   if constexpr (PackedWeight) {
-    if (activation_bits == 4 && row.zero_points == nullptr &&
-        row.minimums == nullptr && row.outputs >= 32 && width % 32 == 0 &&
+    if (activation_bits == 4 && row.outputs >= 32 && width % 32 == 0 &&
         last % 32 == 0) {
-      project_dense_w4_columns<Rows>(row);
+      if (row.zero_points != nullptr) {
+        project_dense_w4_columns<Rows, true>(row);
+      } else {
+        project_dense_w4_columns<Rows, false>(row);
+      }
       return;
     }
   }
