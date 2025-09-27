@@ -75,10 +75,13 @@ processes blocks of four rows, then handles any remaining rows in pairs or
 individually. Each row uses its own activation scales and offsets and
 accumulates groups in input order.
 
-The dense symmetric W4/A4 kernel shares decoded activation vectors across
-four output columns when each stored and live group width is a multiple
-of 32 features and at least 32 output columns are present. It uses the
-regular dot product for remaining output columns.
+The dense W4/A4 kernel shares decoded activation vectors across four
+output columns in symmetric, affine and minimum-offset modes. It uses
+this path when each stored and live group width is a multiple of 32
+features and at least 32 output columns are present. Affine and
+minimum-offset execution sum the signed weight codes for their widened
+zero-point corrections. The regular row kernel handles any remaining
+output columns.
 
 The kernel reads signed nibbles for W4 and signed bytes for W8. It forms
 integer products and widened zero-point corrections, then accumulates scaled
