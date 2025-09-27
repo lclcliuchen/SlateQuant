@@ -385,3 +385,37 @@ def test_restored_digest_identifies_the_consumed_bytes_after_replacement(
     assert restored.projection is restored.alias
     assert restored.head.weight is restored.embed.weight
     assert isinstance(template.projection, nn.Linear) and template.training
+
+
+@pytest.mark.parametrize("api", [load_model_checkpoint, load_verified_model_checkpoint])
+@pytest.mark.parametrize("sharded", [False, True])
+def test_trusted_checkpoint_digest_refuses_another_valid_archive(
+    api, sharded, tmp_path
+):
+    source = _packed()
+    original = save_model_checkpoint(tmp_path / "original.qmc", source)
+    source.table.add_(51)
+    path = tmp_path / "replacement"
+    save = save_sharded_model_checkpoint if sharded else save_model_checkpoint
+    replacement = save(path, source)
+    template = SharedShards()
+    before = {k: v.clone() for k, v in template.state_dict().items()}
+    with pytest.raises(ValueError, match="Checkpoint SHA-256 does not match"):
+        api(path, template, expected_checkpoint_sha256=original)
+    assert isinstance(template.projection, nn.Linear) and template.training
+    assert all(torch.equal(v, before[k]) for k, v in template.state_dict().items())
+    accepted = api(path, template, expected_checkpoint_sha256=replacement)
+    if api is load_verified_model_checkpoint:
+        accepted, actual = accepted
+        assert actual == replacement
+    assert torch.equal(accepted.table, source.table)
+
+
+@pytest.mark.parametrize(
+    "expected", ["", "x" * 64, "B" * 64, "1" * 63, "0" * 65, bytes(64), False]
+)
+def test_invalid_checkpoint_pin_fails_before_filesystem_access(tmp_path, expected):
+    with pytest.raises(ValueError, match="lowercase checkpoint SHA-256"):
+        load_model_checkpoint(
+            tmp_path / "missing", None, expected_checkpoint_sha256=expected
+        )

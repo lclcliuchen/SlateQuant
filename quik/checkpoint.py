@@ -16,7 +16,7 @@ import torch
 from torch import nn
 
 from ._model_copy import _copy_model
-from ._shards import _DEFAULT_SHARD_BYTES, _open_shards, _write_shards
+from ._shards import _DEFAULT_SHARD_BYTES, _open_shards, _valid_hash, _write_shards
 from .archive import (
     _ACTIVATION_BITS_SCHEMA,
     _arrays,
@@ -645,25 +645,44 @@ def _restore_model(stream, manifest, descriptions, digest, template, *, owned):
     return candidate, digest.hexdigest()
 
 
+def _check_checkpoint_pin(expected, actual=None):
+    if expected is not None:
+        if not _valid_hash(expected):
+            raise ValueError("Expected a lowercase checkpoint SHA-256")
+        if actual is not None and not compare_digest(actual, expected):
+            raise ValueError("Checkpoint SHA-256 does not match the expected digest")
+
+
 @torch.no_grad()
-def _load_checkpoint(path, template_or_factory, maximum, max_shard_bytes, *, owned):
+def _load_checkpoint(
+    path, template_or_factory, maximum, max_shard_bytes, *, owned, expected
+):
+    _check_checkpoint_pin(expected)
     with _open_checkpoint(path, max_shard_bytes) as (stream, size):
         manifest, descriptions, digest = _checked_checkpoint_manifest(
             stream, size, maximum
         )
         template = template_or_factory() if owned else template_or_factory
-        return _restore_model(
+        candidate, actual = _restore_model(
             stream, manifest, descriptions, digest, template, owned=owned
         )
+        _check_checkpoint_pin(expected, actual)
+        return candidate, actual
 
 
 def load_model_checkpoint(
-    path, template, *, max_tensor_bytes=_DEFAULT_TENSOR_LIMIT, max_shard_bytes=None
+    path,
+    template,
+    *,
+    expected_checkpoint_sha256=None,
+    max_tensor_bytes=_DEFAULT_TENSOR_LIMIT,
+    max_shard_bytes=None,
 ):
-    """Restore a file or shard directory into a private eval copy of a CPU template."""
+    """Restore a private CPU model, optionally requiring a trusted full digest."""
     candidate, _ = load_verified_model_checkpoint(
         path,
         template,
+        expected_checkpoint_sha256=expected_checkpoint_sha256,
         max_tensor_bytes=max_tensor_bytes,
         max_shard_bytes=max_shard_bytes,
     )
@@ -671,12 +690,19 @@ def load_model_checkpoint(
 
 
 def load_verified_model_checkpoint(
-    path, template, *, max_tensor_bytes=_DEFAULT_TENSOR_LIMIT, max_shard_bytes=None
+    path,
+    template,
+    *,
+    expected_checkpoint_sha256=None,
+    max_tensor_bytes=_DEFAULT_TENSOR_LIMIT,
+    max_shard_bytes=None,
 ):
     """Return a restored private model and the full checkpoint SHA-256.
 
     The digest covers the bytes used to restore the model, including the
     footer. Shard boundaries and index formatting do not enter the digest.
+    Supply expected_checkpoint_sha256 from a trusted publication to reject
+    a different checkpoint even if its internal checksum is valid.
     """
     return _load_checkpoint(
         path,
@@ -684,16 +710,20 @@ def load_verified_model_checkpoint(
         _tensor_limit(max_tensor_bytes),
         max_shard_bytes,
         owned=False,
+        expected=expected_checkpoint_sha256,
     )
 
 
-def _load_owned_model_checkpoint(path, factory, *, max_tensor_bytes, max_shard_bytes):
+def _load_owned_model_checkpoint(
+    path, factory, *, max_tensor_bytes, max_shard_bytes, expected_checkpoint_sha256=None
+):
     candidate, _ = _load_checkpoint(
         path,
         factory,
         _tensor_limit(max_tensor_bytes),
         max_shard_bytes,
         owned=True,
+        expected=expected_checkpoint_sha256,
     )
     return candidate
 
