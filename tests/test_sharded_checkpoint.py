@@ -17,6 +17,7 @@ from quik import (
     checkpoint,
     inspect_sharded_model_checkpoint,
     load_model_checkpoint,
+    load_verified_model_checkpoint,
     plan_projection_bindings,
     save_model_checkpoint,
     save_sharded_model_checkpoint,
@@ -349,3 +350,38 @@ def test_file_save_reports_the_complete_digest_without_reading_back(
         replacement != identity
         and replacement == sha256(destination.read_bytes()).hexdigest()
     )
+
+
+@pytest.mark.parametrize("sharded", [False, True])
+def test_restored_digest_identifies_the_consumed_bytes_after_replacement(
+    sharded, tmp_path, monkeypatch
+):
+    packed = _packed()
+    path = tmp_path / "weights"
+    other = tmp_path / "new"
+    save = save_sharded_model_checkpoint if sharded else save_model_checkpoint
+    identity = save(path, packed)
+    replacement = _packed()
+    replacement.table.add_(51)
+    different = save(other, replacement)
+    assert identity != different
+    original = checkpoint._restore_model
+    completed = []
+
+    def replace_after_restoration(*args, **kwargs):
+        result = original(*args, **kwargs)
+        path.rename(tmp_path / "old")
+        other.rename(path)
+        completed.append(True)
+        return result
+
+    template = SharedShards()
+    with monkeypatch.context() as patch:
+        patch.setattr(checkpoint, "_restore_model", replace_after_restoration)
+        restored, observed = load_verified_model_checkpoint(path, template)
+    assert completed == [True] and observed == identity
+    assert torch.equal(restored.table, packed.table)
+    assert load_verified_model_checkpoint(path, template)[1] == different
+    assert restored.projection is restored.alias
+    assert restored.head.weight is restored.embed.weight
+    assert isinstance(template.projection, nn.Linear) and template.training

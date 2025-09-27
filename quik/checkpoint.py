@@ -638,11 +638,11 @@ def _restore_model(stream, manifest, descriptions, digest, template, *, owned):
         projection.eval()
         for owner, child in replacements:
             owner._modules[child] = projection
-    if not compare_digest(stream.read(_CHECKSUM_SIZE), digest.digest()) or stream.read(
-        1
-    ):
+    footer = stream.read(_CHECKSUM_SIZE)
+    if not compare_digest(footer, digest.digest()) or stream.read(1):
         raise ValueError("Checkpoint checksum mismatch")
-    return candidate
+    digest.update(footer)
+    return candidate, digest.hexdigest()
 
 
 @torch.no_grad()
@@ -661,6 +661,23 @@ def load_model_checkpoint(
     path, template, *, max_tensor_bytes=_DEFAULT_TENSOR_LIMIT, max_shard_bytes=None
 ):
     """Restore a file or shard directory into a private eval copy of a CPU template."""
+    candidate, _ = load_verified_model_checkpoint(
+        path,
+        template,
+        max_tensor_bytes=max_tensor_bytes,
+        max_shard_bytes=max_shard_bytes,
+    )
+    return candidate
+
+
+def load_verified_model_checkpoint(
+    path, template, *, max_tensor_bytes=_DEFAULT_TENSOR_LIMIT, max_shard_bytes=None
+):
+    """Return a restored private model and the full checkpoint SHA-256.
+
+    The digest covers the bytes used to restore the model, including the
+    footer. Shard boundaries and index formatting do not enter the digest.
+    """
     return _load_checkpoint(
         path,
         template,
@@ -671,13 +688,14 @@ def load_model_checkpoint(
 
 
 def _load_owned_model_checkpoint(path, factory, *, max_tensor_bytes, max_shard_bytes):
-    return _load_checkpoint(
+    candidate, _ = _load_checkpoint(
         path,
         factory,
         _tensor_limit(max_tensor_bytes),
         max_shard_bytes,
         owned=True,
     )
+    return candidate
 
 
 def shard_model_checkpoint(

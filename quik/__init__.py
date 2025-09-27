@@ -23,6 +23,7 @@ from .causal import (
 )
 from .checkpoint import (
     load_model_checkpoint,
+    load_verified_model_checkpoint,
     save_model_checkpoint,
     save_sharded_model_checkpoint,
     shard_model_checkpoint,
@@ -178,6 +179,7 @@ __all__ = [
     "load_bundle",
     "load_input_profiles",
     "load_model_checkpoint",
+    "load_verified_model_checkpoint",
     "load_smoothed_projection",
     "load_stock_model",
     "load_verified_stock_model",
