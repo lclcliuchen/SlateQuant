@@ -419,3 +419,27 @@ def test_invalid_checkpoint_pin_fails_before_filesystem_access(tmp_path, expecte
         load_model_checkpoint(
             tmp_path / "missing", None, expected_checkpoint_sha256=expected
         )
+
+
+def test_shard_digest_mismatch_discards_all_temporary_parts(tmp_path, capsys):
+    original = tmp_path / "in.qmc"
+    digest = save_model_checkpoint(original, _packed())
+    destination = tmp_path / "shards"
+    args = [
+        "shard-checkpoint",
+        str(original),
+        str(destination),
+        "--max-shard-bytes",
+        "127",
+        "--expect-checkpoint-sha256",
+    ]
+    for invalid in ("!", original.read_bytes()[-32:].hex()):
+        with pytest.raises(SystemExit) as failure:
+            main([*args, invalid])
+        assert failure.value.code == 2
+        captured = capsys.readouterr()
+        assert "SHA-256" in captured.err and not captured.out
+        assert list(tmp_path.iterdir()) == [original]
+        assert sha256(original.read_bytes()).hexdigest() == digest
+    assert main([*args, digest]) == 0
+    assert inspect_sharded_model_checkpoint(destination)["sha256"] == digest

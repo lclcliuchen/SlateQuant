@@ -732,10 +732,15 @@ def shard_model_checkpoint(
     source,
     destination,
     *,
+    expected_checkpoint_sha256=None,
     max_tensor_bytes=_DEFAULT_TENSOR_LIMIT,
     max_shard_bytes=_DEFAULT_SHARD_BYTES,
 ):
-    """Stream a canonical checkpoint to shards and return the source file SHA-256."""
+    """Stream a canonical checkpoint to shards and return the source file SHA-256.
+
+    A supplied digest must match before the new directory becomes visible.
+    """
+    _check_checkpoint_pin(expected_checkpoint_sha256)
     maximum = _tensor_limit(max_tensor_bytes)
     with open(source, "rb") as original:
         size = os.fstat(original.fileno()).st_size
@@ -761,6 +766,8 @@ def shard_model_checkpoint(
             footer = original.read(_CHECKSUM_SIZE)
             if not compare_digest(footer, digest.digest()) or original.read(1):
                 raise ValueError("Checkpoint checksum mismatch")
+            digest.update(footer)
+            _check_checkpoint_pin(expected_checkpoint_sha256, digest.hexdigest())
             output.write(footer)
 
         return _write_shards(destination, size, max_shard_bytes, copy_verified)

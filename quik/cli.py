@@ -261,6 +261,7 @@ def _shard_checkpoint(args):
     shard_model_checkpoint(
         args.checkpoint,
         args.directory,
+        expected_checkpoint_sha256=args.expect_checkpoint_sha256,
         max_shard_bytes=args.max_shard_bytes,
         max_tensor_bytes=args.max_tensor_bytes,
     )
@@ -600,6 +601,10 @@ def main(argv=None):
     )
     shard.add_argument("checkpoint", type=Path)
     shard.add_argument("directory", type=Path)
+    shard.add_argument(
+        "--expect-checkpoint-sha256",
+        help="Require this full checkpoint digest before publishing any shards.",
+    )
     shard.add_argument("--max-shard-bytes", type=int, default=_DEFAULT_SHARD_BYTES)
     shard.add_argument("--max-tensor-bytes", type=int, default=_DEFAULT_TENSOR_LIMIT)
     shard.set_defaults(handler=_shard_checkpoint)
