@@ -147,10 +147,12 @@ def pack_stock_checkpoint(
     calibration documents and the current prefix.
     A stored model digest or expected_model_sha256 checks every source
     weight, including earlier layers that influence the selected inputs.
+    The report identifies both the original stock model and the published
+    checkpoint. Sharding does not change either digest.
     The sample budget covers paired activation reservoirs, peak profiles,
     and retained token batches. Model weights and workspaces are separate.
     """
-    from .stock_import import load_stock_model
+    from .stock_import import load_verified_stock_model
 
     if destination is None:
         raise ValueError("Choose a checkpoint destination")
@@ -186,7 +188,7 @@ def pack_stock_checkpoint(
         input_profiles, expected_model_sha256 = _profile_source(
             input_profiles, expected_model_sha256
         )
-    model = load_stock_model(
+    model, model_sha256 = load_verified_stock_model(
         source,
         max_template_bytes=max_template_bytes,
         max_tensor_bytes=max_tensor_bytes,
@@ -256,11 +258,11 @@ def pack_stock_checkpoint(
         summaries[name] = record
     packed_bytes = _registered_payload(model)["logical_tensor_bytes"]
     if max_shard_bytes is None:
-        save_model_checkpoint(
+        checkpoint_sha256 = save_model_checkpoint(
             destination, model, max_tensor_bytes=max_tensor_bytes, overwrite=False
         )
     else:
-        save_sharded_model_checkpoint(
+        checkpoint_sha256 = save_sharded_model_checkpoint(
             destination,
             model,
             max_tensor_bytes=max_tensor_bytes,
@@ -268,6 +270,8 @@ def pack_stock_checkpoint(
         )
     return {
         "model_type": model.config.model_type,
+        "model_sha256": model_sha256,
+        "checkpoint_sha256": checkpoint_sha256,
         "attention_implementation": model.config._attn_implementation,
         "storage": {
             "format": "single" if max_shard_bytes is None else "sharded",

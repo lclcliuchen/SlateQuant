@@ -3,6 +3,7 @@
 import json
 import math
 from copy import deepcopy
+from hashlib import sha256
 
 import pytest
 import torch
@@ -15,6 +16,8 @@ from quik import (
     TokenSplit,
     calibrate_model_progressively,
     estimate_stock_budget,
+    inspect_sharded_model_checkpoint,
+    inspect_stock_model,
     iter_cached_scores,
     load_model_checkpoint,
     load_stock_model,
@@ -166,7 +169,17 @@ def test_stock_files_to_calibrated_checkpoint_and_paired_score(
     assert report["layers"][name]["sampled_rows"] == 7
     assert report["storage"]["sample_capacity_bytes"] == 4 * 16 * (7 + 1)
     assert output.is_dir() == sharded
-    restored = load_model_checkpoint(output, source)
+    identity = (
+        inspect_sharded_model_checkpoint(output)["sha256"]
+        if sharded
+        else sha256(output.read_bytes()).hexdigest()
+    )
+    assert report["checkpoint_sha256"] == identity
+    original = inspect_stock_model(directory, verify_weights=True)
+    assert report["model_sha256"] == original["model_sha256"]
+    restored = load_model_checkpoint(
+        output, source, expected_checkpoint_sha256=identity
+    )
     assert isinstance(restored.get_submodule(name), PackedProjection)
     assert (
         restored.get_input_embeddings().weight
