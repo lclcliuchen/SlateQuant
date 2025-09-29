@@ -194,11 +194,11 @@ inline void project_rows(const RowProjection &row,
 }
 
 #if defined(__aarch64__) && defined(__ARM_FEATURE_DOTPROD)
-template <std::size_t Rows, bool WeightSum>
+template <std::size_t Rows, bool WeightSum, bool Tail>
 inline void project_dense_w4_columns(const RowProjection &row) {
   constexpr std::size_t columns = 4;
   const auto width = std::size_t(row.width);
-  const auto bytes = width / 2;
+  const auto bytes = (width + std::size_t(Tail)) / 2;
   const auto column_stride = row.groups * bytes;
   const auto tiled_outputs = row.outputs - row.outputs % columns;
   for (std::size_t output = 0; output < tiled_outputs; output += columns) {
@@ -209,7 +209,9 @@ inline void project_dense_w4_columns(const RowProjection &row) {
       const auto *tile_weights = row.weights + index * bytes;
       int32x4_t dots[Rows][columns]{};
       std::int32_t weight_sums[columns]{};
-      for (int pair = 0; pair < int(features / 2); pair += 16) {
+      const auto vector_pairs =
+          Tail ? int(features / 32) * 16 : int(features / 2);
+      for (int pair = 0; pair < vector_pairs; pair += 16) {
         int8x16x2_t lanes[Rows];
         for (std::size_t r = 0; r < Rows; ++r) {
           lanes[r] = load_pairs<true>(
@@ -229,11 +231,32 @@ inline void project_dense_w4_columns(const RowProjection &row) {
           }
         }
       }
+      std::int64_t tail_dots[Rows][columns]{};
+      if constexpr (Tail) {
+        const auto live = int(features) - 2 * vector_pairs;
+        if (live > 0) {
+          const std::uint8_t *tail_activations[Rows];
+          for (std::size_t r = 0; r < Rows; ++r) {
+            tail_activations[r] = row.activations +
+                                  (r * row.groups + group) * bytes +
+                                  vector_pairs;
+          }
+          for (std::size_t c = 0; c < columns; ++c) {
+            std::int64_t suffix[Rows]{};
+            row_products<true, true, WeightSum, true>(
+                tile_weights + c * column_stride + vector_pairs,
+                tail_activations, live, suffix, weight_sums[c]);
+            for (std::size_t r = 0; r < Rows; ++r) {
+              tail_dots[r][c] = suffix[r];
+            }
+          }
+        }
+      }
       for (std::size_t r = 0; r < Rows; ++r) {
         for (std::size_t c = 0; c < columns; ++c) {
           accumulated[r][c] += scale_group<WeightSum>(
               row, index + c * row.groups, r * row.groups + group,
-              vaddlvq_s32(dots[r][c]), weight_sums[c]);
+              vaddlvq_s32(dots[r][c]) + tail_dots[r][c], weight_sums[c]);
         }
       }
     }
@@ -243,7 +266,7 @@ inline void project_dense_w4_columns(const RowProjection &row) {
       }
     }
   }
-  project_rows<true, true, WeightSum, Rows, false>(row, tiled_outputs);
+  project_rows<true, true, WeightSum, Rows, Tail>(row, tiled_outputs);
 }
 #endif
 
@@ -268,12 +291,17 @@ inline void project_dense_row(const RowProjection &row, int activation_bits) {
   const auto width = std::size_t(row.width);
   const auto last = row.inputs - (row.groups - 1) * width;
   if constexpr (PackedWeight) {
-    if (activation_bits == 4 && row.outputs >= 32 && width % 32 == 0 &&
-        last % 32 == 0) {
-      if (row.zero_points != nullptr) {
-        project_dense_w4_columns<Rows, true>(row);
+    if (activation_bits == 4 && row.outputs >= 32 && width >= 32) {
+      if (width % 32 == 0 && last % 32 == 0) {
+        if (row.zero_points != nullptr) {
+          project_dense_w4_columns<Rows, true, false>(row);
+        } else {
+          project_dense_w4_columns<Rows, false, false>(row);
+        }
+      } else if (row.zero_points != nullptr) {
+        project_dense_w4_columns<Rows, true, true>(row);
       } else {
-        project_dense_w4_columns<Rows, false>(row);
+        project_dense_w4_columns<Rows, false, true>(row);
       }
       return;
     }
