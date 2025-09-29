@@ -177,6 +177,9 @@ def test_stock_search_matches_independent_masked_logit_comparison(
 ):
     result = plan_stock_budget(decoder, **search_inputs)
     plan = result.plan
+    identity = inspect_stock_model(decoder, verify_weights=True)["model_sha256"]
+    assert result.model_sha256 == result.report()["model_sha256"] == identity
+    assert "model_sha256" not in replace(result, model_sha256=None).report()
     assert plan.status == "selected" and plan.search_complete
     assert len(plan.trials) == 2
     assert result.streams == {
@@ -387,6 +390,8 @@ def test_search_cli_distinguishes_resource_and_quality_limits(
     assert main(args + flags) == 1
     report = json.loads(capsys.readouterr().out)
     assert report["status"] == status
+    source = inspect_stock_model(decoder, verify_weights=True)
+    assert report["model_sha256"] == source["model_sha256"]
     if status != "held_out_rejected":
         assert report["streams"]["held_out"]["windows"] == 0
     else:

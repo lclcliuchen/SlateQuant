@@ -31,7 +31,7 @@ from .split_validation import open_token_split
 from .stock_blocks import StockBlockPlan
 from .stock_calibration import _DEFAULT_SAMPLE_BYTES, _backbone, _inputs, _stock_prefix
 from .stock_evaluation import stock_causal_forward
-from .stock_import import load_stock_model
+from .stock_import import load_stock_model, load_verified_stock_model
 from .transformers_cli import _TEMPLATE_LIMIT
 
 
@@ -127,6 +127,7 @@ class StockBudgetResult:
     profile_info: dict | None = None
     attention_implementation: str | None = None
     token_split_sha256: str | None = None
+    model_sha256: str | None = None
 
     def report(self):
         """Return serializable measurements for the allocation and its inputs."""
@@ -138,6 +139,7 @@ class StockBudgetResult:
                 else {}
             ),
             "model_type": self.model_type,
+            **({"model_sha256": self.model_sha256} if self.model_sha256 else {}),
             "attention_implementation": self.attention_implementation,
             **(
                 {"token_split_sha256": self.token_split_sha256}
@@ -268,7 +270,7 @@ def plan_stock_budget(
         input_profiles, expected_model_sha256 = _profile_source(
             input_profiles, expected_model_sha256
         )
-    model = load_stock_model(
+    model, model_sha256 = load_verified_stock_model(
         source,
         max_template_bytes=max_template_bytes,
         max_tensor_bytes=max_tensor_bytes,
@@ -357,6 +359,7 @@ def plan_stock_budget(
         )
     return StockBudgetResult(
         plan=result,
+        model_sha256=model_sha256,
         token_split_sha256=checked.report.sha256 if checked is not None else None,
         model_type=model.config.model_type,
         attention_implementation=model.config._attn_implementation,
