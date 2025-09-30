@@ -2,6 +2,7 @@
 
 import json
 from dataclasses import asdict, replace
+from hashlib import sha256
 from types import SimpleNamespace
 
 import pytest
@@ -410,6 +411,7 @@ def test_output_publishes_the_ranked_model_with_exact_checkpoint_size(
     expected = plan_stock_budget(decoder, require_checkpoint=True, **search_inputs).plan
     assert expected.allocation == report["allocation"]
     assert report["checkpoint"] == {"format": "single", "published": True}
+    assert report["checkpoint_sha256"] == sha256(path.read_bytes()).hexdigest()
     assert report["measured_checkpoint_bytes"] == path.stat().st_size
     assert path.stat().st_size == expected.measured_checkpoint_bytes
     restored = load_model_checkpoint(path, load_stock_model(decoder))
@@ -440,6 +442,7 @@ def test_output_gate_failure_creates_no_file_or_staging_artifact(
     assert main(args + ["--output", str(tmp_path / "rejected.quik"), *flags]) == 1
     report = json.loads(capsys.readouterr().out)
     assert report["checkpoint"] == {"format": "single", "published": False}
+    assert "checkpoint_sha256" not in report
     assert set(tmp_path.iterdir()) == before
 
 
@@ -490,6 +493,7 @@ def test_sharded_output_preserves_the_budgeted_checkpoint_stream(
     assert sharded["allocation"] == first["allocation"]
     assert sharded["checkpoint"] == {"format": "sharded", "published": True}
     index = inspect_sharded_model_checkpoint(directory, max_shard_bytes=977)
+    assert index["sha256"] == sharded["checkpoint_sha256"] == first["checkpoint_sha256"]
     assert index["checkpoint_bytes"] == size
     assert index["directory_file_bytes"] == size + index["index_bytes"] > size
     parts = [directory / entry["name"] for entry in index["shards"]]

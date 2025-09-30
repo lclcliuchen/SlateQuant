@@ -125,19 +125,21 @@ def _search(args):
     encoded = json.dumps(report, indent=2, allow_nan=False)
     if destination is not None and accepted:
         if args.max_shard_bytes is None:
-            save_model_checkpoint(
+            identity = save_model_checkpoint(
                 destination,
                 result.plan.model,
                 max_tensor_bytes=args.max_tensor_bytes,
                 overwrite=False,
             )
         else:
-            save_sharded_model_checkpoint(
+            identity = save_sharded_model_checkpoint(
                 destination,
                 result.plan.model,
                 max_tensor_bytes=args.max_tensor_bytes,
                 max_shard_bytes=args.max_shard_bytes,
             )
+        report["checkpoint_sha256"] = identity
+        encoded = json.dumps(report, indent=2, allow_nan=False)
     print(encoded)
     return 0 if accepted else 1
 
