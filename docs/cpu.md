@@ -77,8 +77,9 @@ accumulates groups in input order.
 
 The dense W4/A4 kernel shares decoded activation vectors across four
 output columns in symmetric, affine and minimum-offset modes. It uses
-this path when each stored and live group width is a multiple of 32
-features and at least 32 output columns are present. Affine and
+this path for stored groups of at least 32 features and at least 32
+output columns. The short-vector and scalar dot products handle any
+features after the last full 32-feature tile in each group. Affine and
 minimum-offset execution sum the signed weight codes for their widened
 zero-point corrections. The regular row kernel handles any remaining
 output columns.
