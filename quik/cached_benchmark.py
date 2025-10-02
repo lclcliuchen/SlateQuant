@@ -200,7 +200,7 @@ def _run_cached_benchmark(args):
     if args.max_targets is not None:
         count = min(count, _positive_integer(args.max_targets, "Target limit"))
     context = width + count
-    packed, reference, geometry = _load_score_pair(
+    packed, reference, geometry, identities = _load_score_pair(
         args.checkpoint,
         args.config,
         args.reference,
@@ -223,6 +223,7 @@ def _run_cached_benchmark(args):
         warmup=args.warmup,
         repeats=args.repeats,
     )
+    report.update(identities)
     print(dumps(report, indent=2, allow_nan=False))
 
 

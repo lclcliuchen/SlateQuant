@@ -717,7 +717,8 @@ def load_verified_model_checkpoint(
 def _load_owned_model_checkpoint(
     path, factory, *, max_tensor_bytes, max_shard_bytes, expected_checkpoint_sha256=None
 ):
-    candidate, _ = _load_checkpoint(
+    """Restore into a fresh template and return the model and checkpoint digest."""
+    return _load_checkpoint(
         path,
         factory,
         _tensor_limit(max_tensor_bytes),
@@ -725,7 +726,6 @@ def _load_owned_model_checkpoint(
         owned=True,
         expected=expected_checkpoint_sha256,
     )
-    return candidate
 
 
 def shard_model_checkpoint(

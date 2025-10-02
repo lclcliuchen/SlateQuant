@@ -105,7 +105,7 @@ def _load_score_pair(
         raise ValueError(
             f"Context size exceeds the model context limit of {geometry.context}"
         )
-    packed = _load_owned_model_checkpoint(
+    packed, checkpoint_sha256 = _load_owned_model_checkpoint(
         checkpoint,
         lambda: _build_template(model_class, model_config, template_limit),
         max_tensor_bytes=tensor_limit,
@@ -119,7 +119,7 @@ def _load_score_pair(
         )
     else:
         dense = None
-    return packed, dense, geometry
+    return packed, dense, geometry, {"checkpoint_sha256": checkpoint_sha256}
 
 
 def score_stock_checkpoint(
@@ -165,7 +165,7 @@ def score_stock_checkpoint(
         raise ValueError("Workload must be a nonempty name")
     if max_windows is not None:
         max_windows = _positive_integer(max_windows, "Window limit")
-    packed, dense, geometry = _load_score_pair(
+    packed, dense, geometry, identities = _load_score_pair(
         checkpoint,
         config,
         reference,
@@ -197,6 +197,7 @@ def score_stock_checkpoint(
     report["model_type"] = packed.config.model_type
     report["attention_implementation"] = packed.config._attn_implementation
     report.update(provenance)
+    report.update(identities)
     if scorer is not None:
         report["logit_blocks"] = scorer.report()
     return report

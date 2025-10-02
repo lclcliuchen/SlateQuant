@@ -199,6 +199,7 @@ def test_stock_files_to_calibrated_checkpoint_and_paired_score(
         ]
     )
     metrics = json.loads(capsys.readouterr().out)
+    assert metrics["checkpoint_sha256"] == identity
     assert metrics["scored_tokens"] == 4
     assert metrics["attention_implementation"] == report["attention_implementation"]
     tokens = torch.tensor([[5, 8, 13, 21, 34]])
@@ -685,7 +686,7 @@ def test_cli_reports_fixed_token_timings_from_packed_shards_and_stock_files(
 ):
     _, source, docs = _source(tmp_path, "llama", split=True)
     output = tmp_path / "shards"
-    pack_stock_checkpoint(
+    built = pack_stock_checkpoint(
         source,
         docs,
         output,
@@ -715,6 +716,7 @@ def test_cli_reports_fixed_token_timings_from_packed_shards_and_stock_files(
     ]
     assert main(command + ["--reference", str(source)]) == 0
     paired = json.loads(capsys.readouterr().out)
+    assert paired["checkpoint_sha256"] == built["checkpoint_sha256"]
     assert paired["scored_tokens"] == 4
     assert paired["context_size"] == 7
     assert paired["comparison"]["top1_agreement_count"] <= 4
@@ -724,6 +726,7 @@ def test_cli_reports_fixed_token_timings_from_packed_shards_and_stock_files(
     )
     assert main(command) == 0
     single = json.loads(capsys.readouterr().out)
+    assert single["checkpoint_sha256"] == paired["checkpoint_sha256"]
     assert single["token_sha256"] == paired["token_sha256"]
     assert "reference" not in single
     assert (

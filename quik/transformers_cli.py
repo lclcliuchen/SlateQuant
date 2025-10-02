@@ -136,7 +136,7 @@ def _decode(args):
     if not isinstance(prompt, list):
         raise ValueError("Prompt token JSON must contain an array")
     model_class, config = _stock_config(config_data)
-    model = _load_owned_model_checkpoint(
+    model, _ = _load_owned_model_checkpoint(
         args.checkpoint,
         lambda: _build_template(model_class, config, template_limit),
         max_tensor_bytes=archive_limit,
