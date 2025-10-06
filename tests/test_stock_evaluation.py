@@ -13,6 +13,7 @@ from quik import (
     TokenSplit,
     _stock_inputs,
     _token_records,
+    inspect_stock_model,
     plan_projection_bindings,
     save_model_checkpoint,
     save_sharded_model_checkpoint,
@@ -93,21 +94,24 @@ def _stock_loader(monkeypatch, model, path):
     from quik import stock_import
 
     save_stock_model(path, model)
-    original = stock_import.load_stock_model
+    original = stock_import.load_verified_stock_model
     calls = []
 
-    def load(directory, *, max_template_bytes, max_tensor_bytes):
+    def load(
+        directory, *, max_template_bytes, max_tensor_bytes, expected_model_sha256=None
+    ):
         calls.append((directory, max_template_bytes, max_tensor_bytes))
         assert directory == path
-        restored = original(
+        restored, identity = original(
             directory,
             max_template_bytes=max_template_bytes,
             max_tensor_bytes=max_tensor_bytes,
+            expected_model_sha256=expected_model_sha256,
         )
         assert restored is not model
-        return restored
+        return restored, identity
 
-    monkeypatch.setattr(stock_import, "load_stock_model", load)
+    monkeypatch.setattr(stock_import, "load_verified_stock_model", load)
     return calls
 
 
@@ -584,4 +588,52 @@ def test_split_constraints_are_checked_before_loading_weights(options, message):
             workload="bounds",
             context_size=16,
             **options,
+        )
+
+
+@pytest.mark.parametrize("storage", ["file", "shards"])
+def test_paired_scores_reject_valid_but_unexpected_sources_before_reading_tokens(
+    tmp_path, storage
+):
+    dense, _, paths = _files(tmp_path, "gpt2", storage)
+    reference = tmp_path / "origin"
+    save_stock_model(reference, dense)
+    options = dict(workload="validation", context_size=5, reference=reference)
+    initial = score_stock_checkpoint(*paths, **options)
+    identity = inspect_stock_model(reference, verify_weights=True)["model_sha256"]
+    assert identity == initial["reference_sha256"]
+    required = dict(
+        expected_checkpoint_sha256=initial["checkpoint_sha256"],
+        expected_reference_sha256=identity,
+    )
+    assert score_stock_checkpoint(*paths, **options, **required) == initial
+
+    paths[2].unlink()
+    with pytest.raises(ValueError, match="Checkpoint SHA-256"):
+        score_stock_checkpoint(*paths, **options, expected_checkpoint_sha256="0" * 64)
+    changed = tmp_path / "changed"
+    with torch.no_grad():
+        dense.get_input_embeddings().weight[0].add_(1)
+    save_stock_model(changed, dense)
+    with pytest.raises(ValueError, match="Stock model SHA-256"):
+        score_stock_checkpoint(
+            *paths, workload="validation", context_size=5, reference=changed, **required
+        )
+
+
+@pytest.mark.parametrize(
+    "options,message",
+    [
+        ({"expected_checkpoint_sha256": "0" * 63}, "lowercase checkpoint"),
+        ({"expected_reference_sha256": "1" * 64}, "requires a reference"),
+        (
+            {"expected_reference_sha256": "A" * 64, "reference": "missing"},
+            "lowercase stock model",
+        ),
+    ],
+)
+def test_score_weight_constraints_precede_configuration_io(options, message):
+    with pytest.raises(ValueError, match=message):
+        score_stock_checkpoint(
+            "missing", "missing", "missing", workload="check", context_size=4, **options
         )

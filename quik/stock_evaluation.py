@@ -21,6 +21,7 @@ from .causal import (
 )
 from .checkpoint import (
     _DEFAULT_TENSOR_LIMIT,
+    _check_checkpoint_pin,
     _load_owned_model_checkpoint,
     _metadata,
     _model_architecture,
@@ -89,8 +90,16 @@ def _load_score_pair(
     max_template_bytes,
     max_tensor_bytes,
     max_shard_bytes,
+    expected_checkpoint_sha256=None,
+    expected_reference_sha256=None,
 ):
     """Check the requested context before allocating a matching reference model."""
+    from .stock_import import _check_model_pin, load_verified_stock_model
+
+    _check_checkpoint_pin(expected_checkpoint_sha256)
+    if expected_reference_sha256 is not None and reference is None:
+        raise ValueError("A reference digest requires a reference model directory")
+    _check_model_pin(expected_reference_sha256)
     template_limit = _positive_integer(max_template_bytes, "Template tensor byte limit")
     tensor_limit = _positive_integer(max_tensor_bytes, "Checkpoint tensor byte limit")
     if max_shard_bytes is not None:
@@ -108,18 +117,20 @@ def _load_score_pair(
     packed, checkpoint_sha256 = _load_owned_model_checkpoint(
         checkpoint,
         lambda: _build_template(model_class, model_config, template_limit),
+        expected_checkpoint_sha256=expected_checkpoint_sha256,
         max_tensor_bytes=tensor_limit,
         max_shard_bytes=max_shard_bytes,
     )
+    identities = {"checkpoint_sha256": checkpoint_sha256}
+    dense = None
     if reference is not None:
-        from .stock_import import load_stock_model
-
-        dense = load_stock_model(
-            reference, max_template_bytes=template_limit, max_tensor_bytes=tensor_limit
+        dense, identities["reference_sha256"] = load_verified_stock_model(
+            reference,
+            max_template_bytes=template_limit,
+            max_tensor_bytes=tensor_limit,
+            expected_model_sha256=expected_reference_sha256,
         )
-    else:
-        dense = None
-    return packed, dense, geometry, {"checkpoint_sha256": checkpoint_sha256}
+    return packed, dense, geometry, identities
 
 
 def score_stock_checkpoint(
@@ -132,6 +143,8 @@ def score_stock_checkpoint(
     stride=None,
     max_windows=None,
     reference=None,
+    expected_checkpoint_sha256=None,
+    expected_reference_sha256=None,
     token_split=None,
     expected_split_sha256=None,
     max_split_bytes=None,
@@ -143,6 +156,10 @@ def score_stock_checkpoint(
     max_document_tokens=_DEFAULT_DOCUMENT_TOKENS,
 ):
     """Score an on-disk checkpoint, optionally paired with a local dense model.
+
+    Use expected_checkpoint_sha256 for the complete QUIK checkpoint and
+    expected_reference_sha256 for the original stock model. Both refer to
+    the data used during restoration. Weight checks precede corpus access.
 
     Set max_logit_bytes to bound the two concurrent scoring matrices (FP32
     head output and FP64 reduction block). This excludes model parameters,
@@ -170,6 +187,8 @@ def score_stock_checkpoint(
         config,
         reference,
         context_size,
+        expected_checkpoint_sha256=expected_checkpoint_sha256,
+        expected_reference_sha256=expected_reference_sha256,
         max_template_bytes=max_template_bytes,
         max_tensor_bytes=max_tensor_bytes,
         max_shard_bytes=max_shard_bytes,
