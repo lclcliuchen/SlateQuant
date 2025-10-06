@@ -10,6 +10,7 @@ import torch
 from .archive import _unique_object
 from .checkpoint import (
     _DEFAULT_TENSOR_LIMIT,
+    _check_checkpoint_pin,
     _load_owned_model_checkpoint,
 )
 from .generation import (
@@ -125,6 +126,7 @@ def _build_template(constructor, config, limit):
 
 
 def _decode(args):
+    _check_checkpoint_pin(args.expect_checkpoint_sha256)
     template_limit = _positive_integer(
         args.max_template_bytes, "Template tensor byte limit"
     )
@@ -139,6 +141,7 @@ def _decode(args):
     model, _ = _load_owned_model_checkpoint(
         args.checkpoint,
         lambda: _build_template(model_class, config, template_limit),
+        expected_checkpoint_sha256=args.expect_checkpoint_sha256,
         max_tensor_bytes=archive_limit,
         max_shard_bytes=args.max_shard_bytes,
     )
@@ -156,12 +159,20 @@ def _decode(args):
         print(json.dumps(entry), flush=True)
 
 
+def _checkpoint_digest_argument(parser):
+    parser.add_argument(
+        "--expect-checkpoint-sha256",
+        help="Require the SHA-256 of the complete checkpoint, including its checksum.",
+    )
+
+
 def add_decode_command(commands):
     parser = commands.add_parser(
         "decode",
         help=f"Stream cached greedy tokens from a local {_STOCK_LABELS} checkpoint.",
     )
     parser.add_argument("checkpoint", type=Path)
+    _checkpoint_digest_argument(parser)
     parser.add_argument("config", type=Path, help="Local Transformers config JSON.")
     parser.add_argument("tokens", type=Path, help="JSON array of prompt token IDs.")
     parser.add_argument("--max-new-tokens", required=True, type=int)

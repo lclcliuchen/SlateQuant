@@ -212,6 +212,13 @@ def test_decode_cli_streams_local_checkpoint_and_rejects_bad_input(tmp_path, cap
     assert [step["cached_tokens"] for step in emitted] == [5, 6, 7]
 
     with pytest.raises(SystemExit) as caught:
+        main(arguments + ["--expect-checkpoint-sha256", "0" * 64])
+    output = capsys.readouterr()
+    assert (
+        caught.value.code == 2 and not output.out and "Checkpoint SHA-256" in output.err
+    )
+
+    with pytest.raises(SystemExit) as caught:
         main(arguments + ["--max-template-bytes", "1"])
     assert caught.value.code == 2
     output = capsys.readouterr()
@@ -235,7 +242,7 @@ def test_decode_cli_uses_fresh_sharded_template_without_copy(
     archive, config, tokens = [
         tmp_path / leaf for leaf in ("shards", "config.json", "prompt.json")
     ]
-    save_sharded_model_checkpoint(archive, packed, max_shard_bytes=257)
+    identity = save_sharded_model_checkpoint(archive, packed, max_shard_bytes=257)
     model.config.to_json_file(config)
     prompt = [3, 4, 5, 2]
     tokens.write_text(json.dumps(prompt))
@@ -248,6 +255,8 @@ def test_decode_cli_uses_fresh_sharded_template_without_copy(
         "2",
         "--max-shard-bytes",
         "257",
+        "--expect-checkpoint-sha256",
+        identity,
     ]
 
     def unexpected_copy(*args, **kwargs):

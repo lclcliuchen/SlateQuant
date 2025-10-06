@@ -33,7 +33,7 @@ from .stock_inspection import (
 )
 from .stock_smoothing_cli import add_smoothing_commands
 from .text_cli import _split_arguments, add_text_command
-from .transformers_cli import add_decode_command
+from .transformers_cli import _checkpoint_digest_argument, add_decode_command
 
 # Larger outputs use the existing serial streaming path to bound host workspace.
 _MAX_JOINT_OUTPUT_VALUES = 1 << 20
@@ -601,10 +601,7 @@ def main(argv=None):
     )
     shard.add_argument("checkpoint", type=Path)
     shard.add_argument("directory", type=Path)
-    shard.add_argument(
-        "--expect-checkpoint-sha256",
-        help="Require this full checkpoint digest before publishing any shards.",
-    )
+    _checkpoint_digest_argument(shard)
     shard.add_argument("--max-shard-bytes", type=int, default=_DEFAULT_SHARD_BYTES)
     shard.add_argument("--max-tensor-bytes", type=int, default=_DEFAULT_TENSOR_LIMIT)
     shard.set_defaults(handler=_shard_checkpoint)
