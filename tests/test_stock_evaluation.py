@@ -1,10 +1,8 @@
 import argparse
 import io
 import json
-import sys
 from copy import deepcopy
 from math import exp, fsum, log
-from types import ModuleType
 
 import pytest
 import torch
@@ -18,6 +16,7 @@ from quik import (
     plan_projection_bindings,
     save_model_checkpoint,
     save_sharded_model_checkpoint,
+    save_stock_model,
     split_token_documents,
 )
 from quik.causal import CausalDocument, compare_causal_lm
@@ -91,16 +90,24 @@ def _files(tmp_path, family="gpt2", storage="file"):
 
 
 def _stock_loader(monkeypatch, model, path):
+    from quik import stock_import
+
+    save_stock_model(path, model)
+    original = stock_import.load_stock_model
     calls = []
-    replacement = ModuleType("quik.stock_import")
 
     def load(directory, *, max_template_bytes, max_tensor_bytes):
         calls.append((directory, max_template_bytes, max_tensor_bytes))
         assert directory == path
-        return model
+        restored = original(
+            directory,
+            max_template_bytes=max_template_bytes,
+            max_tensor_bytes=max_tensor_bytes,
+        )
+        assert restored is not model
+        return restored
 
-    replacement.load_stock_model = load
-    monkeypatch.setitem(sys.modules, "quik.stock_import", replacement)
+    monkeypatch.setattr(stock_import, "load_stock_model", load)
     return calls
 
 
