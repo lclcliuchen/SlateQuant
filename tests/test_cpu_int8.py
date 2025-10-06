@@ -158,6 +158,9 @@ def test_dense_integer_tiles_bound_decoding_and_dots_at_odd_group_tails(
     )
     prepared = layer.prepare_activations(values)
     expected = layer(values)
+    # Keep the default dispatch as the oracle. The instrumented calls below
+    # must reach the portable tiler even on builds supporting 13 native rows.
+    monkeypatch.setattr(_cpu, "_NATIVE_ROW_LIMIT", 1)
     decoded_width = layer.codes.shape[-1] * (8 // bits)
     weight_limit = 33 * decoded_width - 1
     dot_limit = 160

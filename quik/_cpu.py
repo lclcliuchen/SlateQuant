@@ -28,7 +28,7 @@ else:
     if hasattr(_native_cpu, "project_sparse_w8_row"):
         _NATIVE_SPARSE_ROWS[8] = _native_cpu.project_sparse_w8_row
     _NATIVE_ROW_LIMIT = (
-        min(8, getattr(_native_cpu, "MAX_ROWS", 1))
+        min(16, getattr(_native_cpu, "MAX_ROWS", 1))
         if getattr(_native_cpu, "ARM_DOTPROD", False)
         else 1
     )

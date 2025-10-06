@@ -56,7 +56,7 @@ assert torch.equal(output, layer(snapshot))
 
 The native CPU path accepts dense and 2:4 W4/W8 weights. After flattening
 the leading input dimensions, builds with ARM dot-product support use
-the kernel for one to eight rows. Scalar builds use it for one row.
+the kernel for up to sixteen rows. Scalar builds use it for one row.
 Larger batches take the Torch path. The kernel accepts A4 and A8
 activations in symmetric and affine modes. Minimum-offset mode uses
 matching activation and weight precisions. Residual features and bias

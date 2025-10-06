@@ -1208,15 +1208,12 @@ def test_native_sparse_projection_rejects_a_mutated_mask(monkeypatch, rows):
 
 
 def test_native_batch_limits_respect_compiled_features_and_raw_buffer_size(monkeypatch):
-    assert _cpu._NATIVE_ROW_LIMIT == (
-        min(8, native.MAX_ROWS) if native.ARM_DOTPROD else 1
-    )
+    limit = _cpu._NATIVE_ROW_LIMIT
+    assert limit == (min(16, native.MAX_ROWS) if native.ARM_DOTPROD else 1)
     layer = PackedProjection.from_weight(torch.eye(17), bits=4, group_size=8)
-    values = torch.arange(17.0).repeat(5, 1)
-    prepared = layer.prepare_activations(values[:4])
-    with monkeypatch.context() as fallback:
-        fallback.setattr(_cpu, "_NATIVE_ROW_LIMIT", 1)
-        expected = layer(values)
+    values = torch.arange(17.0).repeat(limit + 1, 1)
+    prepared = layer.prepare_activations(values[:limit])
+    expected = layer(values)
 
     calls = []
     operation = _cpu._NATIVE_ROWS[4]
@@ -1226,18 +1223,19 @@ def test_native_batch_limits_respect_compiled_features_and_raw_buffer_size(monke
         return operation(*args)
 
     monkeypatch.setitem(_cpu._NATIVE_ROWS, 4, record)
-    monkeypatch.setattr(_cpu, "_NATIVE_ROW_LIMIT", 4)
-    monkeypatch.setattr(projection, "_CPU_ACTIVATION_TILE_ELEMENTS", 4 * 3 * 8)
-    torch.testing.assert_close(layer(values[:4]), expected[:4], atol=0, rtol=0)
-    assert calls == [4]
+    groups = layer.shape.groups
+    bound = limit * groups * layer.shape.stored_width
+    monkeypatch.setattr(projection, "_CPU_ACTIVATION_TILE_ELEMENTS", bound)
+    torch.testing.assert_close(layer(values[:limit]), expected[:limit], atol=0, rtol=0)
+    assert calls == [limit]
     calls.clear()
     torch.testing.assert_close(layer(values), expected, atol=0, rtol=0)
     assert not calls
-    monkeypatch.setattr(projection, "_CPU_ACTIVATION_TILE_ELEMENTS", 4 * 3 * 8 - 1)
-    torch.testing.assert_close(layer(values[:4]), expected[:4], atol=0, rtol=0)
+    monkeypatch.setattr(projection, "_CPU_ACTIVATION_TILE_ELEMENTS", bound - 1)
+    torch.testing.assert_close(layer(values[:limit]), expected[:limit], atol=0, rtol=0)
     assert not calls
-    torch.testing.assert_close(layer(prepared), expected[:4], atol=0, rtol=0)
-    assert calls == [4]
+    torch.testing.assert_close(layer(prepared), expected[:limit], atol=0, rtol=0)
+    assert calls == [limit]
 
 
 @pytest.mark.parametrize("key_layout", ["dense", "2:4"])
