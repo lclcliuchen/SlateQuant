@@ -66,6 +66,9 @@ print("Mean change in target loss", score["comparison"]["mean_nll_delta"])
 print("Logical bytes", fit["storage"])
 timing = read("timing.json")
 assert timing["scored_tokens"] == 8
+for report in (score, timing):
+    assert report["checkpoint_sha256"] == fit["checkpoint_sha256"]
+    assert report["reference_sha256"] == fit["model_sha256"]
 backend = fit["attention_implementation"]
 assert backend == score["attention_implementation"] == timing["attention_implementation"]
 print("Attention", backend)
@@ -93,6 +96,47 @@ Here `heldout.jsonl` contains a single JSON array. The benchmark treats
 its first 16 tokens as context and scores the next eight targets, always
 feeding the observed token. The [benchmark protocol](benchmarks.md)
 describes the intervals and the differences from free-running generation.
+
+## Pin the weights for a later evaluation
+
+Save the original fit report separately. On a rerun, pass its two digests
+to check the checkpoint and the dense reference before scoring. For example,
+from the same `byte-run` directory, verify the published file and move the
+same logical checkpoint into 8 KiB shards.
+
+```python
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+fit = json.loads(Path("fit-report.json").read_text(encoding="utf-8"))
+pin = ["--expect-checkpoint-sha256", fit["checkpoint_sha256"]]
+source = ["--expect-reference-sha256", fit["model_sha256"]]
+cli = [sys.executable, "-m", "quik"]
+subprocess.run([
+    *cli, "shard-checkpoint", "packed", "parts", *pin, "--max-shard-bytes", "8192"
+], check=True)
+scored = json.loads(subprocess.check_output([
+    *cli, "score-stock", "parts", "dense/config.json", "heldout.jsonl",
+    "--reference", "dense", *source, *pin, "--workload", "byte-suffix",
+    "--context-size", "64", "--stride", "32",
+]))
+original = json.loads(Path("evaluation.json").read_text(encoding="utf-8"))
+assert scored == original
+```
+
+The checkpoint digest covers every byte including the checksum footer.
+For a directory, the reader verifies each shard and hashes the concatenated
+bytes in manifest order. Changing part sizes preserves that digest. The
+[dense digest](stock-inspection.md#reproduce-a-model-digest) instead covers
+the stock configuration and every named weight. It has a different domain.
+Keep the same trusted configuration, tokenizer and input data for reruns.
+
+Use both options with `benchmark-stock` for paired latency comparisons.
+`decode` accepts the checkpoint option alone and checks it before emitting
+any tokens. A successful `budget-stock --output` also reports the saved
+checkpoint digest. Rejected allocations have no output digest.
 
 ## Use an existing model
 
