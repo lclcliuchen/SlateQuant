@@ -20,7 +20,7 @@ from .generation import (
     iter_cached_scores,
 )
 from .model_calibration import _positive_integer
-from .stock_evaluation import _check_reference, _load_score_pair
+from .stock_evaluation import _check_reference, _comparison_arguments, _load_score_pair
 from .transformers_cli import _PROMPT_LIMIT, _TEMPLATE_LIMIT, _json_file
 
 
@@ -205,6 +205,8 @@ def _run_cached_benchmark(args):
         args.config,
         args.reference,
         context,
+        expected_checkpoint_sha256=args.expect_checkpoint_sha256,
+        expected_reference_sha256=args.expect_reference_sha256,
         max_template_bytes=args.max_template_bytes,
         max_tensor_bytes=args.max_tensor_bytes,
         max_shard_bytes=args.max_shard_bytes,
@@ -237,9 +239,7 @@ def add_cached_benchmark_command(commands):
     parser.add_argument(
         "--workload", required=True, help="Name of the request profile."
     )
-    parser.add_argument(
-        "--reference", type=Path, help="Local dense Safetensors directory."
-    )
+    _comparison_arguments(parser)
     parser.add_argument(
         "--prompt-length",
         required=True,

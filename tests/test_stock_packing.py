@@ -715,7 +715,15 @@ def test_cli_reports_fixed_token_timings_from_packed_shards_and_stock_files(
         "--prefill-chunk-size",
         "2",
     ]
-    assert main(command + ["--reference", str(source)]) == 0
+    comparison = [
+        "--reference",
+        str(source),
+        "--expect-checkpoint-sha256",
+        built["checkpoint_sha256"],
+        "--expect-reference-sha256",
+        built["model_sha256"],
+    ]
+    assert main(command + comparison) == 0
     paired = json.loads(capsys.readouterr().out)
     assert paired["checkpoint_sha256"] == built["checkpoint_sha256"]
     assert paired["reference_sha256"] == built["model_sha256"]
@@ -730,6 +738,13 @@ def test_cli_reports_fixed_token_timings_from_packed_shards_and_stock_files(
     single = json.loads(capsys.readouterr().out)
     assert single["checkpoint_sha256"] == paired["checkpoint_sha256"]
     assert "reference_sha256" not in single
+    for index, reason in ((3, "Checkpoint SHA-256"), (5, "Stock model SHA-256")):
+        rejected = comparison.copy()
+        rejected[index] = "a" * 64
+        with pytest.raises(SystemExit) as error:
+            main([*command, *rejected])
+        message = capsys.readouterr()
+        assert error.value.code == 2 and reason in message.err and not message.out
     assert single["token_sha256"] == paired["token_sha256"]
     assert "reference" not in single
     assert (
