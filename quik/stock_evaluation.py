@@ -33,6 +33,7 @@ from .transformers_cli import (
     _CONFIG_LIMIT,
     _TEMPLATE_LIMIT,
     _build_template,
+    _checkpoint_digest_argument,
     _json_file,
     _stock_config,
 )
@@ -232,6 +233,8 @@ def _score_stock(args):
         stride=args.stride,
         max_windows=args.max_windows,
         reference=args.reference,
+        expected_checkpoint_sha256=args.expect_checkpoint_sha256,
+        expected_reference_sha256=args.expect_reference_sha256,
         token_split=args.token_split,
         expected_split_sha256=args.expect_split_sha256,
         max_split_bytes=args.max_split_bytes,
@@ -243,6 +246,17 @@ def _score_stock(args):
         max_document_tokens=args.max_document_tokens,
     )
     print(json.dumps(report, indent=2, allow_nan=False))
+
+
+def _comparison_arguments(parser):
+    _checkpoint_digest_argument(parser)
+    parser.add_argument(
+        "--reference", type=Path, help="Local original stock Safetensors directory."
+    )
+    parser.add_argument(
+        "--expect-reference-sha256",
+        help="Require this verified stock model digest for the dense reference.",
+    )
 
 
 def add_stock_evaluation_command(commands):
@@ -275,9 +289,7 @@ def add_stock_evaluation_command(commands):
             "matrices in bytes (minimum 12). Excludes the model and attention."
         ),
     )
-    parser.add_argument(
-        "--reference", type=Path, help="Local original stock Safetensors directory."
-    )
+    _comparison_arguments(parser)
     parser.add_argument("--max-tensor-bytes", type=int, default=_DEFAULT_TENSOR_LIMIT)
     parser.add_argument("--max-shard-bytes", type=int)
     parser.add_argument("--max-template-bytes", type=int, default=_TEMPLATE_LIMIT)

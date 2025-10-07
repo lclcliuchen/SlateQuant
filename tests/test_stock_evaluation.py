@@ -637,3 +637,40 @@ def test_score_weight_constraints_precede_configuration_io(options, message):
         score_stock_checkpoint(
             "missing", "missing", "missing", workload="check", context_size=4, **options
         )
+
+
+def test_score_cli_checks_both_weight_pins_before_reporting(tmp_path, capsys):
+    from quik.cli import main
+
+    dense, _, paths = _files(tmp_path, "gpt2", "shards")
+    directory = tmp_path / "stock"
+    save_stock_model(directory, dense)
+    args = [
+        "score-stock",
+        *map(str, paths),
+        "--context-size",
+        "5",
+        "--workload",
+        "paired",
+        "--reference",
+        str(directory),
+        "--max-logit-bytes",
+        "512",
+    ]
+    assert main(args) == 0
+    report = json.loads(capsys.readouterr().out)
+    pins = [
+        "--expect-checkpoint-sha256",
+        report["checkpoint_sha256"],
+        "--expect-reference-sha256",
+        report["reference_sha256"],
+    ]
+    assert main([*args, *pins]) == 0
+    assert json.loads(capsys.readouterr().out) == report
+    for index, label in [(1, "Checkpoint SHA-256"), (3, "Stock model SHA-256")]:
+        bad = pins.copy()
+        bad[index] = "a" * 64
+        with pytest.raises(SystemExit) as error:
+            main([*args, *bad])
+        result = capsys.readouterr()
+        assert error.value.code == 2 and not result.out and label in result.err
