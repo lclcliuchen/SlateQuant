@@ -443,3 +443,25 @@ def test_shard_digest_mismatch_discards_all_temporary_parts(tmp_path, capsys):
         assert sha256(original.read_bytes()).hexdigest() == digest
     assert main([*args, digest]) == 0
     assert inspect_sharded_model_checkpoint(destination)["sha256"] == digest
+
+
+def test_matching_outer_pin_never_overrides_a_bad_internal_checksum(tmp_path):
+    original = tmp_path / "corrupt.qmc"
+    destination = tmp_path / "parts"
+    save_model_checkpoint(original, _packed())
+    raw = bytearray(original.read_bytes())
+    raw[-1] ^= 1
+    original.write_bytes(raw)
+    expected = sha256(raw).hexdigest()
+    with pytest.raises(ValueError, match="Checkpoint checksum mismatch"):
+        load_model_checkpoint(
+            original, SharedShards(), expected_checkpoint_sha256=expected
+        )
+    with pytest.raises(ValueError, match="Checkpoint checksum mismatch"):
+        shard_model_checkpoint(
+            original,
+            destination,
+            max_shard_bytes=97,
+            expected_checkpoint_sha256=expected,
+        )
+    assert list(tmp_path.iterdir()) == [original]

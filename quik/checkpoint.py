@@ -589,6 +589,15 @@ def _checked_checkpoint_manifest(stream, size, maximum):
     return manifest, descriptions, digest
 
 
+def _finish_checkpoint(stream, digest):
+    """Validate the internal footer and account for it in the external digest."""
+    footer = stream.read(_CHECKSUM_SIZE)
+    if not compare_digest(footer, digest.digest()) or stream.read(1):
+        raise ValueError("Checkpoint checksum mismatch")
+    digest.update(footer)
+    return footer, digest.hexdigest()
+
+
 def _restore_model(stream, manifest, descriptions, digest, template, *, owned):
     if manifest["schema"] == _ARCHITECTURE_SCHEMA:
         architecture = _model_architecture(template)
@@ -653,11 +662,8 @@ def _restore_model(stream, manifest, descriptions, digest, template, *, owned):
         projection.eval()
         for owner, child in replacements:
             owner._modules[child] = projection
-    footer = stream.read(_CHECKSUM_SIZE)
-    if not compare_digest(footer, digest.digest()) or stream.read(1):
-        raise ValueError("Checkpoint checksum mismatch")
-    digest.update(footer)
-    return candidate, digest.hexdigest()
+    _, identity = _finish_checkpoint(stream, digest)
+    return candidate, identity
 
 
 def _check_checkpoint_pin(expected, actual=None):
@@ -777,11 +783,8 @@ def shard_model_checkpoint(
                 output.write(block)
                 digest.update(block)
                 remaining -= len(block)
-            footer = original.read(_CHECKSUM_SIZE)
-            if not compare_digest(footer, digest.digest()) or original.read(1):
-                raise ValueError("Checkpoint checksum mismatch")
-            digest.update(footer)
-            _check_checkpoint_pin(expected_checkpoint_sha256, digest.hexdigest())
+            footer, identity = _finish_checkpoint(original, digest)
+            _check_checkpoint_pin(expected_checkpoint_sha256, identity)
             output.write(footer)
 
         return _write_shards(destination, size, max_shard_bytes, copy_verified)
