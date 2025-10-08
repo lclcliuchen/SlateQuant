@@ -102,26 +102,29 @@ describes the intervals and the differences from free-running generation.
 Save the original fit report separately. On a rerun, pass its two digests
 to check the checkpoint and the dense reference before scoring. For example,
 from the same `byte-run` directory, verify the published file and move the
-same logical checkpoint into 8 KiB shards.
+same logical checkpoint into temporary 8 KiB shards.
 
 ```python
 import json
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 fit = json.loads(Path("fit-report.json").read_text(encoding="utf-8"))
 pin = ["--expect-checkpoint-sha256", fit["checkpoint_sha256"]]
 source = ["--expect-reference-sha256", fit["model_sha256"]]
 cli = [sys.executable, "-m", "quik"]
-subprocess.run([
-    *cli, "shard-checkpoint", "packed", "parts", *pin, "--max-shard-bytes", "8192"
-], check=True)
-scored = json.loads(subprocess.check_output([
-    *cli, "score-stock", "parts", "dense/config.json", "heldout.jsonl",
-    "--reference", "dense", *source, *pin, "--workload", "byte-suffix",
-    "--context-size", "64", "--stride", "32",
-]))
+with tempfile.TemporaryDirectory() as work:
+    shards = Path(work) / "checkpoint"
+    subprocess.run([
+        *cli, "shard-checkpoint", "packed", shards, *pin, "--max-shard-bytes", "8192"
+    ], check=True)
+    scored = json.loads(subprocess.check_output([
+        *cli, "score-stock", shards, "dense/config.json", "heldout.jsonl",
+        "--reference", "dense", *source, *pin, "--workload", "byte-suffix",
+        "--context-size", "64", "--stride", "32",
+    ]))
 original = json.loads(Path("evaluation.json").read_text(encoding="utf-8"))
 assert scored == original
 ```
