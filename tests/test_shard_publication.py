@@ -163,3 +163,27 @@ def test_shard_sync_failures_report_whether_directory_was_published(
     restored = checkpoint.load_model_checkpoint(destination, dense)
     sample = torch.linspace(-1, 1, 8).reshape(1, 8)
     torch.testing.assert_close(restored(sample), packed(sample), atol=0, rtol=0)
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="Requires a POSIX named pipe")
+def test_checkpoint_inputs_reject_named_pipes_before_reading_headers(
+    tmp_path, monkeypatch
+):
+    fifo = tmp_path / "stream"
+    destination = tmp_path / "parts"
+    os.mkfifo(fifo)
+    previous = os.open
+    opens = []
+
+    def observe(path, flags, *args, **kwargs):
+        if Path(path) == fifo:
+            assert flags & os.O_NONBLOCK
+            opens.append(flags)
+        return previous(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", observe)
+    with pytest.raises(ValueError, match="regular file"):
+        checkpoint.load_model_checkpoint(fifo, None)
+    with pytest.raises(ValueError, match="regular file"):
+        checkpoint.shard_model_checkpoint(fifo, destination, max_shard_bytes=97)
+    assert len(opens) == 2 and not destination.exists()

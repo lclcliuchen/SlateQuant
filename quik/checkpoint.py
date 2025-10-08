@@ -10,6 +10,7 @@ from hashlib import sha256
 from hmac import compare_digest
 from math import prod
 from pathlib import Path
+from stat import S_ISREG
 
 import numpy as np
 import torch
@@ -551,14 +552,28 @@ def _read_projections(stream, descriptions, digest):
         yield name, PackedProjection(geometry, **tensors)
 
 
+def _open_local(name, flags):
+    return os.open(name, flags | getattr(os, "O_NONBLOCK", 0))
+
+
+@contextmanager
+def _checkpoint_file(path):
+    """Read a sized local file without waiting for a pipe writer."""
+    with open(path, "rb", opener=_open_local) as stream:
+        info = os.fstat(stream.fileno())
+        if not S_ISREG(info.st_mode):
+            raise ValueError("Checkpoint input must be a regular file")
+        yield stream, info.st_size
+
+
 @contextmanager
 def _open_checkpoint(path, max_shard_bytes=None):
     if Path(path).is_dir():
         with _open_shards(path, max_shard_bytes) as (stream, _):
             yield stream, stream.index["checkpoint_bytes"]
     else:
-        with open(path, "rb") as stream:
-            yield stream, os.fstat(stream.fileno()).st_size
+        with _checkpoint_file(path) as source:
+            yield source
 
 
 def _checked_checkpoint_manifest(stream, size, maximum):
@@ -742,8 +757,7 @@ def shard_model_checkpoint(
     """
     _check_checkpoint_pin(expected_checkpoint_sha256)
     maximum = _tensor_limit(max_tensor_bytes)
-    with open(source, "rb") as original:
-        size = os.fstat(original.fileno()).st_size
+    with _checkpoint_file(source) as (original, size):
         _, _, checked_digest = _checked_checkpoint_manifest(original, size, maximum)
         prefix_size = original.tell()
         original.seek(0)
