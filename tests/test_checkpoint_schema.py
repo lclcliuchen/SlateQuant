@@ -77,3 +77,44 @@ def test_bad_modules_rejected_even_with_fresh_internal_checksum(tmp_path, change
     path = _shared(tmp_path)
     _replace(path, lambda data: change(data["modules"]))
     _reject(path, "registered module topology")
+
+
+_LEFT = ["left", "position", "buffer", True]
+_RIGHT = ["right", "position", "buffer", True]
+
+
+@pytest.mark.parametrize(
+    "aliases",
+    [
+        [],
+        [_RIGHT, _LEFT],
+        [_LEFT],
+        [_LEFT, _LEFT, _RIGHT],
+        [[], _RIGHT],
+        [[[], "position", "buffer", True], _RIGHT],
+        [["unregistered", "position", "buffer", True], _RIGHT],
+        [["left.0", "position", "buffer", True], _RIGHT],
+        [["left", "0", "buffer", True], _RIGHT],
+        [["left", "slot.name", "buffer", True], _RIGHT],
+        [["left", "position", "other", True], _RIGHT],
+        [["left", "position", "buffer", 0], _RIGHT],
+        [["left", "position", "buffer", False], _RIGHT],
+        [["left", "position", "parameter", False], _RIGHT],
+    ],
+)
+def test_broken_tensor_aliases_never_reach_template_or_shards(tmp_path, aliases):
+    path = _shared(tmp_path)
+
+    def edit(manifest):
+        tensor = manifest["tensors"][0]
+        assert tensor["aliases"] == [_LEFT, _RIGHT]
+        tensor["aliases"] = aliases
+
+    _replace(path, edit)
+    _reject(path, "registered tensors")
+
+
+def test_reordered_tensors_cannot_reassign_weight_bytes_to_another_binding(tmp_path):
+    path = _shared(tmp_path)
+    _replace(path, lambda manifest: manifest["tensors"].reverse())
+    _reject(path, "alias order")

@@ -16,7 +16,7 @@ import numpy as np
 import torch
 from torch import nn
 
-from ._checkpoint_schema import _module_graph
+from ._checkpoint_schema import _check_bindings
 from ._model_copy import _copy_model
 from ._shards import _DEFAULT_SHARD_BYTES, _open_shards, _valid_hash, _write_shards
 from .archive import (
@@ -587,7 +587,7 @@ def _checked_checkpoint_manifest(stream, size, maximum):
         raise ValueError("Checkpoint tensor payload exceeds the configured byte limit")
     if _wire_size(manifest["tensors"], descriptions) != payload:
         raise ValueError("Checkpoint size does not match its declared tensor payload")
-    _module_graph(manifest["modules"], {name for name, *_ in descriptions})
+    _check_bindings(manifest, {name for name, *_ in descriptions})
     return manifest, descriptions, digest
 
 

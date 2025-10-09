@@ -58,3 +58,50 @@ def _module_graph(records, projections):
     if any(count != len(modules[owner]) for (owner, _), (_, count) in children.items()):
         raise ValueError("Incomplete shared paths in registered module topology")
     return owners, modules
+
+
+def _check_bindings(manifest, projections):
+    """Check that each tensor registration belongs to one complete alias group."""
+    owners, modules = _module_graph(manifest["modules"], projections)
+    by_name = {}
+    occupied = set()
+    previous = None
+    for index, record in enumerate(manifest["tensors"]):
+        aliases = record["aliases"]
+        if not isinstance(aliases, list) or not aliases:
+            raise ValueError("Missing aliases for registered tensors")
+        for alias in aliases:
+            if not isinstance(alias, list) or len(alias) != 4:
+                raise ValueError("Invalid alias record for registered tensors")
+            path, name, kind, persistent = alias
+            if (
+                not isinstance(path, str)
+                or path not in owners
+                or owners[path] in projections
+                or not isinstance(name, str)
+                or not name
+                or "." in name
+                or kind not in ("buffer", "parameter")
+                or type(persistent) is not bool
+                or (kind == "parameter" and not persistent)
+            ):
+                raise ValueError("Invalid binding for registered tensors")
+            child = f"{path}.{name}" if path else name
+            if child in owners or child in occupied:
+                raise ValueError("Duplicate binding for registered tensors")
+            occupied.add(child)
+            key = (owners[path], name)
+            binding = (index, kind, persistent)
+            other, count = by_name.get(key, (binding, 0))
+            if binding != other:
+                raise ValueError("Inconsistent shared binding for registered tensors")
+            by_name[key] = (binding, count + 1)
+        if (
+            aliases != sorted(aliases)
+            or previous is not None
+            and previous >= aliases[0]
+        ):
+            raise ValueError("Invalid alias order for registered tensors")
+        previous = aliases[0]
+    if any(count != len(modules[owner]) for (owner, _), (_, count) in by_name.items()):
+        raise ValueError("Missing shared binding for registered tensors")
