@@ -1,0 +1,93 @@
+"""Read canonical and sharded checkpoint inventories without a model template."""
+
+import json
+from hashlib import sha256
+
+import pytest
+import torch
+from torch import nn
+
+from quik import (
+    PackedProjection,
+    checkpoint,
+    checkpoint_inspection,
+    inspect_model_checkpoint,
+    plan_projection_bindings,
+    save_model_checkpoint,
+    shard_model_checkpoint,
+)
+
+
+def _model():
+    with torch.random.fork_rng(devices=[]):
+        torch.random.default_generator.manual_seed(417)
+        dense = nn.Linear(9, 7)
+        network = nn.Sequential(dense, nn.Linear(7, 9), dense).eval()
+    network.register_buffer("empty", torch.empty(2, 0))
+    network.register_buffer("temperature", torch.tensor(0.5))
+    layer = PackedProjection.from_linear(dense, group_size=4, residual_columns=(2, 8))
+    plan_projection_bindings(network, {"0": layer}).apply()
+    return network
+
+
+def _archives(tmp_path):
+    file, parts = tmp_path / "model.qmc", tmp_path / "parts"
+    identity = save_model_checkpoint(file, _model())
+    assert shard_model_checkpoint(file, parts, max_shard_bytes=59) == identity
+    return file, parts, identity
+
+
+def test_inventory_matches_exact_file_bytes_without_materializing_weights(
+    tmp_path, monkeypatch
+):
+    file, parts, identity = _archives(tmp_path)
+    raw = file.read_bytes()
+    header = 16 + int.from_bytes(raw[8:16], "little")
+    metadata = json.loads(raw[16:header])
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Checkpoint scan tried to materialize a decoder tensor")
+
+    monkeypatch.setattr(torch, "empty", unexpected)
+    monkeypatch.setattr(checkpoint, "_restore_model", unexpected)
+    monkeypatch.setattr(checkpoint_inspection, "_CHUNK_SIZE", 13)
+    for source, storage in ((file, "single"), (parts, "sharded")):
+        report = inspect_model_checkpoint(
+            source,
+            expected_checkpoint_sha256=identity,
+            max_shard_bytes=59,
+            max_tensor_bytes=len(raw) - header - 32,
+        )
+        assert report == {
+            "schema": metadata["schema"],
+            "format": storage,
+            "checkpoint_sha256": sha256(raw).hexdigest(),
+            "checkpoint_bytes": len(raw),
+            "header_bytes": header,
+            "tensor_bytes": len(raw) - header - 32,
+            "checksum_bytes": 32,
+            "modules": 3,
+            "registered_tensors": 4,
+            "projections": 1,
+        }
+        with pytest.raises(ValueError, match="does not match"):
+            inspect_model_checkpoint(source, expected_checkpoint_sha256=raw[-32:].hex())
+        with pytest.raises(ValueError, match="payload exceeds"):
+            inspect_model_checkpoint(
+                source, max_tensor_bytes=report["tensor_bytes"] - 1
+            )
+    with pytest.raises(ValueError, match="shard exceeds"):
+        inspect_model_checkpoint(parts, max_shard_bytes=58)
+
+
+@pytest.mark.parametrize("sharded", [False, True])
+def test_inventory_rejects_late_corruption(tmp_path, sharded):
+    file, parts, _ = _archives(tmp_path)
+    target = sorted(parts.glob("*.qmc"))[-1] if sharded else file
+    raw = bytearray(target.read_bytes())
+    raw[-1] ^= 1
+    target.write_bytes(raw)
+    with pytest.raises(
+        ValueError, match="hash mismatch" if sharded else "checksum mismatch"
+    ):
+        inspect_model_checkpoint(parts if sharded else file)

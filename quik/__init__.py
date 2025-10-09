@@ -28,6 +28,7 @@ from .checkpoint import (
     save_sharded_model_checkpoint,
     shard_model_checkpoint,
 )
+from .checkpoint_inspection import inspect_model_checkpoint
 from .evaluation import evaluate_projection
 from .generation import GreedyToken, ScoredToken, iter_cached_greedy, iter_cached_scores
 from .model import LinearBinding, ProjectionBindingPlan, plan_projection_bindings
@@ -168,6 +169,7 @@ __all__ = [
     "evaluate_causal_lm",
     "evaluate_projection",
     "evaluate_smoothed_projection",
+    "inspect_model_checkpoint",
     "inspect_sharded_model_checkpoint",
     "inspect_stock_model",
     "inspect_stock_smoothing",
