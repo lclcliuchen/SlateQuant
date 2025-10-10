@@ -118,3 +118,54 @@ def test_reordered_tensors_cannot_reassign_weight_bytes_to_another_binding(tmp_p
     path = _shared(tmp_path)
     _replace(path, lambda manifest: manifest["tensors"].reverse())
     _reject(path, "alias order")
+
+
+@pytest.mark.parametrize(
+    "issue",
+    ["unknown", "missing", "extra", "negative", "Boolean", "tying", "nonfinite"],
+)
+def test_stock_signature_validation_precedes_template_creation(tmp_path, issue):
+    pytest.importorskip("transformers")
+    from transformers import GPT2Config, GPT2LMHeadModel
+
+    with torch.random.fork_rng(devices=[]):
+        dense = GPT2LMHeadModel(
+            GPT2Config(n_layer=1, n_embd=8, n_head=1, n_positions=16, vocab_size=23)
+        ).eval()
+    data = checkpoint._model_architecture(dense)
+    checkpoint._validate_architecture(data)
+    if issue == "unknown":
+        data["name"] = []
+    elif issue == "missing":
+        del data["n_inner"]
+    elif issue == "extra":
+        data["undeclared"] = 0
+    elif issue == "negative":
+        data["vocab_size"] = -1
+    elif issue == "Boolean":
+        data["hidden_size"] = True
+    elif issue == "tying":
+        data["tie_word_embeddings"] = 1
+    else:
+        data["layer_norm_epsilon"] = float("inf")
+        with pytest.raises(ValueError, match="architecture metadata"):
+            checkpoint._validate_architecture(data)
+        return
+    path = _shared(tmp_path)
+    _replace(
+        path, lambda manifest: manifest.update(schema="quik-model/2", architecture=data)
+    )
+    _reject(path, "architecture metadata")
+
+
+def test_writer_checks_stock_signature_before_publishing(tmp_path, monkeypatch):
+    destination = _shared(tmp_path)
+    previous = destination.read_bytes()
+    graph = nn.Sequential(nn.Linear(5, 3)).eval()
+    layer = PackedProjection.from_linear(graph[0], group_size=4)
+    plan_projection_bindings(graph, {"0": layer}).apply()
+    monkeypatch.setattr(checkpoint, "_model_architecture", lambda _: {"name": "gpt2"})
+    with pytest.raises(ValueError, match="architecture metadata"):
+        checkpoint.save_model_checkpoint(destination, graph)
+    assert list(tmp_path.iterdir()) == [destination]
+    assert destination.read_bytes() == previous

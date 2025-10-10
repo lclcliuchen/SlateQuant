@@ -407,6 +407,7 @@ def _checkpoint_layout(packed_model, maximum):
     }
     architecture = _model_architecture(packed_model)
     if architecture is not None:
+        _validate_architecture(architecture)
         manifest["schema"] = _ARCHITECTURE_SCHEMA
         manifest["architecture"] = architecture
     encoded = _metadata(manifest)
@@ -481,6 +482,35 @@ def _invalid_constant(value):
     raise ValueError(f"Invalid JSON constant {value}")
 
 
+def _validate_architecture(data):
+    """Check the stock signature without importing a Transformers model."""
+    family = data.get("name") if isinstance(data, dict) else None
+    if not isinstance(family, str) or family not in _FAMILY_FIELDS:
+        raise ValueError("Invalid checkpoint architecture metadata family")
+    dimensions = {
+        "max_position_embeddings",
+        "vocab_size",
+        "num_hidden_layers",
+        "hidden_size",
+        "num_attention_heads",
+        "num_key_value_heads",
+        "head_dim",
+    }
+    fields = dimensions | {"name", "tie_word_embeddings"} | set(_FAMILY_FIELDS[family])
+    if family == "gpt2":
+        fields.add("n_inner")
+    if family == "mistral" and data.keys() == _LEGACY_MISTRAL_FIELDS:
+        dimensions.intersection_update(data)
+    elif data.keys() != fields or type(data["tie_word_embeddings"]) is not bool:
+        raise ValueError("Invalid checkpoint architecture metadata fields")
+    if any(type(data[key]) is not int or data[key] < 1 for key in dimensions):
+        raise ValueError("Invalid checkpoint architecture metadata dimensions")
+    try:
+        _metadata(data)
+    except (ValueError, RecursionError) as error:
+        raise ValueError("Invalid checkpoint architecture metadata") from error
+
+
 def _read_manifest(stream):
     header = stream.read(len(_MAGIC) + _LENGTH.size)
     if len(header) != len(_MAGIC) + _LENGTH.size or not header.startswith(_MAGIC):
@@ -502,8 +532,7 @@ def _read_manifest(stream):
     schema = manifest.get("schema") if isinstance(manifest, dict) else None
     expected = {"schema", "modules", "projections", "tensors"}
     if schema == _ARCHITECTURE_SCHEMA:
-        if not isinstance(manifest.get("architecture"), dict):
-            raise ValueError("Invalid checkpoint architecture metadata")
+        _validate_architecture(manifest.get("architecture"))
         expected.add("architecture")
     if schema not in (_SCHEMA, _ARCHITECTURE_SCHEMA) or manifest.keys() != expected:
         raise ValueError("Unsupported QUIK model checkpoint schema")
@@ -611,10 +640,7 @@ def _restore_model(stream, manifest, descriptions, digest, template, *, owned):
             and manifest["architecture"].keys() == _LEGACY_MISTRAL_FIELDS
         ):
             architecture = {k: architecture[k] for k in _LEGACY_MISTRAL_FIELDS}
-        try:
-            stored = _metadata(manifest["architecture"])
-        except (ValueError, RecursionError) as error:
-            raise ValueError("Invalid checkpoint architecture metadata") from error
+        stored = _metadata(manifest["architecture"])
         if architecture is None or _metadata(architecture) != stored:
             raise ValueError(
                 "Checkpoint architecture metadata does not match the template"
