@@ -91,3 +91,42 @@ def test_inventory_rejects_late_corruption(tmp_path, sharded):
         ValueError, match="hash mismatch" if sharded else "checksum mismatch"
     ):
         inspect_model_checkpoint(parts if sharded else file)
+
+
+def test_checkpoint_field_hashes_match_logical_file_ranges_across_shards(
+    tmp_path, monkeypatch
+):
+    file, parts, identity = _archives(tmp_path)
+    raw = file.read_bytes()
+    monkeypatch.setattr(checkpoint_inspection, "_CHUNK_SIZE", 17)
+    report = inspect_model_checkpoint(parts, details=True)
+    fields = report.pop("fields")
+    assert report == inspect_model_checkpoint(parts)
+    assert fields == inspect_model_checkpoint(file, details=True)["fields"]
+    assert report["checkpoint_sha256"] == identity
+    start = report["header_bytes"]
+    for field in fields:
+        assert field["offset"] == start
+        block = raw[start : start + field["bytes"]]
+        assert field["sha256"] == sha256(block).hexdigest()
+        start += field["bytes"]
+    assert start == len(raw) - 32
+    assert [r["aliases"] for r in fields if r["bytes"] == 0] == [
+        [["", "empty", "buffer", True]]
+    ]
+    assert [r["field"] for r in fields if r["kind"] == "projection"] == [
+        "codes",
+        "scales",
+        "residual_columns",
+        "residual_weight",
+        "bias",
+    ]
+    weights = next(r for r in fields if r.get("field") == "residual_weight")
+    assert weights["module"] == "0" and weights["dtype"] == "float32"
+    assert weights["shape"] == [7, 2] and weights["bytes"] == 56
+    assert json.loads(json.dumps(fields)) == fields
+
+
+def test_details_choice_must_be_explicit_before_io():
+    with pytest.raises(TypeError, match="details"):
+        inspect_model_checkpoint("unread", details=1)

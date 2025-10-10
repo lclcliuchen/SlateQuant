@@ -1,10 +1,15 @@
 """Stream checkpoint metadata and verify content without allocating a decoder."""
 
+from hashlib import sha256
+from math import prod
+
 from ._shards import _shard_limit, _ShardReader
+from .archive import _arrays
 from .checkpoint import (
     _CHECKSUM_SIZE,
     _CHUNK_SIZE,
     _DEFAULT_TENSOR_LIMIT,
+    _DTYPE_BYTES,
     _check_checkpoint_pin,
     _checked_checkpoint_manifest,
     _finish_checkpoint,
@@ -13,19 +18,47 @@ from .checkpoint import (
 )
 
 
-def _consume(stream, digest, scratch, size):
+def _consume(stream, digest, scratch, size, *, local=None):
     """Hash an exact payload range under the caller's byte limit."""
     while size:
         view = scratch[: min(len(scratch), size)]
         if stream.readinto(view) != len(view):
             raise ValueError("Truncated checkpoint tensor payload")
         digest.update(view)
+        if local is not None:
+            local.update(view)
         size -= len(view)
+
+
+def _fields(manifest, descriptions):
+    """Yield the fields in canonical wire order, retaining all tied names."""
+    for tensor in manifest["tensors"]:
+        size = prod(tensor["shape"]) * _DTYPE_BYTES[tensor["dtype"]]
+        yield {"kind": "registered", **tensor, "bytes": size}
+    for name, geometry, count, bias in descriptions:
+        for field, dtype, shape in _arrays(geometry, count, bias):
+            yield {
+                "kind": "projection",
+                "module": name,
+                "field": field,
+                "dtype": dtype.name,
+                "shape": list(shape),
+                "bytes": prod(shape) * dtype.itemsize,
+            }
+
+
+def _inspect_fields(stream, digest, scratch, manifest, descriptions):
+    for record in _fields(manifest, descriptions):
+        local = sha256()
+        offset = stream.tell()
+        _consume(stream, digest, scratch, record["bytes"], local=local)
+        yield {**record, "offset": offset, "sha256": local.hexdigest()}
 
 
 def inspect_model_checkpoint(
     path,
     *,
+    details=False,
     expected_checkpoint_sha256=None,
     max_tensor_bytes=_DEFAULT_TENSOR_LIMIT,
     max_shard_bytes=None,
@@ -35,7 +68,12 @@ def inspect_model_checkpoint(
     Verify all bytes, including shard hashes and the checkpoint footer.
     No PyTorch template is needed for the scan. Use load_model_checkpoint
     to check the actual model bindings and packed tensor values.
+
+    With details=True, include the absolute offset and SHA-256 of each
+    registered tensor and packed field, using the same single scan.
     """
+    if type(details) is not bool:
+        raise TypeError("details must be a Boolean")
     _check_checkpoint_pin(expected_checkpoint_sha256)
     maximum = _tensor_limit(max_tensor_bytes)
     if max_shard_bytes is not None:
@@ -47,7 +85,13 @@ def inspect_model_checkpoint(
         header = stream.tell()
         payload = size - header - _CHECKSUM_SIZE
         scratch = memoryview(bytearray(min(payload, _CHUNK_SIZE)))
-        _consume(stream, digest, scratch, payload)
+        extra = {}
+        if details:
+            extra["fields"] = list(
+                _inspect_fields(stream, digest, scratch, manifest, descriptions)
+            )
+        else:
+            _consume(stream, digest, scratch, payload)
         _, identity = _finish_checkpoint(stream, digest)
         _check_checkpoint_pin(expected_checkpoint_sha256, identity)
         return {
@@ -61,4 +105,5 @@ def inspect_model_checkpoint(
             "modules": len(manifest["modules"]),
             "registered_tensors": len(manifest["tensors"]),
             "projections": len(descriptions),
+            **extra,
         }
