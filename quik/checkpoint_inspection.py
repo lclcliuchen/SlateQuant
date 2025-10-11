@@ -70,7 +70,8 @@ def inspect_model_checkpoint(
     to check the actual model bindings and packed tensor values.
 
     With details=True, include the absolute offset and SHA-256 of each
-    registered tensor and packed field, using the same single scan.
+    registered tensor and packed field, using the same single scan. The
+    layout records all module paths and any declared stock architecture.
     """
     if type(details) is not bool:
         raise TypeError("details must be a Boolean")
@@ -87,6 +88,11 @@ def inspect_model_checkpoint(
         scratch = memoryview(bytearray(min(payload, _CHUNK_SIZE)))
         extra = {}
         if details:
+            extra["layout"] = {
+                "modules": manifest["modules"],
+                "projections": manifest["projections"],
+                "architecture": manifest.get("architecture"),
+            }
             extra["fields"] = list(
                 _inspect_fields(stream, digest, scratch, manifest, descriptions)
             )

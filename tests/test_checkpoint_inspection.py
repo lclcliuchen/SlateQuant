@@ -101,6 +101,12 @@ def test_checkpoint_field_hashes_match_logical_file_ranges_across_shards(
     monkeypatch.setattr(checkpoint_inspection, "_CHUNK_SIZE", 17)
     report = inspect_model_checkpoint(parts, details=True)
     fields = report.pop("fields")
+    layout = report.pop("layout")
+    assert layout["architecture"] is None
+    assert layout["modules"][1]["paths"] == ["0", "2"]
+    assert layout["projections"][0]["name"] == "0"
+    assert layout["projections"][0]["residual_count"] == 2
+    assert layout["projections"][0]["shape"]["inputs"] == 9
     assert report == inspect_model_checkpoint(parts)
     assert fields == inspect_model_checkpoint(file, details=True)["fields"]
     assert report["checkpoint_sha256"] == identity

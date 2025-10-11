@@ -16,6 +16,7 @@ from quik import (
     TokenSplit,
     calibrate_model_progressively,
     estimate_stock_budget,
+    inspect_model_checkpoint,
     inspect_sharded_model_checkpoint,
     inspect_stock_model,
     iter_cached_scores,
@@ -177,6 +178,15 @@ def test_stock_files_to_calibrated_checkpoint_and_paired_score(
     assert report["checkpoint_sha256"] == identity
     original = inspect_stock_model(directory, verify_weights=True)
     assert report["model_sha256"] == original["model_sha256"]
+    archive = inspect_model_checkpoint(
+        output, details=True, expected_checkpoint_sha256=identity
+    )
+    signature = archive["layout"]["architecture"]
+    assert (
+        signature["name"] == family
+        and signature["vocab_size"] == source.config.vocab_size
+    )
+    assert archive["layout"]["projections"][0]["name"] == name
     restored = load_model_checkpoint(
         output, source, expected_checkpoint_sha256=identity
     )
