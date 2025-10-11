@@ -11,12 +11,12 @@
 
 namespace {
 
-constexpr int MaxRows = 16;
 #if defined(__aarch64__) && defined(__ARM_FEATURE_DOTPROD)
 constexpr bool ArmDotProd = true;
 #else
 constexpr bool ArmDotProd = false;
 #endif
+constexpr int MaxRows = ArmDotProd ? 128 : 16;
 
 class Buffer {
  public:

@@ -664,7 +664,7 @@ def test_native_sparse_rejects_unaligned_quartets_across_groups():
     np.testing.assert_array_equal(args[7], original)
 
 
-@pytest.mark.parametrize("rows", [2, 3, 5, 16])
+@pytest.mark.parametrize("rows", sorted({2, 3, 5, 16, native.MAX_ROWS}))
 @pytest.mark.parametrize(
     ("sparse", "weight_bits", "activation_bits", "mode", "width"),
     [
@@ -729,11 +729,20 @@ def test_native_batch_uses_each_rows_codes_and_metadata(
     )
 
 
-@pytest.mark.parametrize("rows", [0, 2, 17])
+@pytest.mark.parametrize("rows", [0, 2])
 def test_native_batch_checks_row_count_before_writing(rows):
     args, _, _ = _arrays(47, 17, 8, "affine", 8)
     original = args[6].copy()
     with pytest.raises(ValueError):
+        native.project_w8_row(*args, rows)
+    np.testing.assert_array_equal(args[6], original)
+
+
+def test_native_batch_rejects_129_rows_with_matching_buffers():
+    rows = 129
+    args, _, _ = _arrays(47, 17, 8, "affine", 8, rows=rows)
+    original = args[6].copy()
+    with pytest.raises(ValueError, match="Packed row geometry is invalid"):
         native.project_w8_row(*args, rows)
     np.testing.assert_array_equal(args[6], original)
 
@@ -1209,7 +1218,7 @@ def test_native_sparse_projection_rejects_a_mutated_mask(monkeypatch, rows):
 
 def test_native_batch_limits_respect_compiled_features_and_raw_buffer_size(monkeypatch):
     limit = _cpu._NATIVE_ROW_LIMIT
-    assert limit == (min(16, native.MAX_ROWS) if native.ARM_DOTPROD else 1)
+    assert limit == (min(128, native.MAX_ROWS) if native.ARM_DOTPROD else 1)
     layer = PackedProjection.from_weight(torch.eye(17), bits=4, group_size=8)
     values = torch.arange(17.0).repeat(limit + 1, 1)
     prepared = layer.prepare_activations(values[:limit])
@@ -1236,6 +1245,66 @@ def test_native_batch_limits_respect_compiled_features_and_raw_buffer_size(monke
     assert not calls
     torch.testing.assert_close(layer(prepared), expected[:limit], atol=0, rtol=0)
     assert calls == [limit]
+
+
+@pytest.mark.skipif(not native.ARM_DOTPROD, reason="ARM dot-product row dispatch")
+@pytest.mark.parametrize(
+    ("inputs", "layouts", "output_widths", "use_native"),
+    [
+        (8, ("dense", "dense"), (16, 16), True),
+        (8, ("dense", "dense"), (32, 32), False),
+        (8, ("dense", "2:4"), (64, 64), True),
+        (16, ("dense", "dense"), (64, 64), True),
+    ],
+)
+def test_large_native_banks_keep_narrow_dense_work_on_the_portable_path(
+    monkeypatch, inputs, layouts, output_widths, use_native
+):
+    rows = 35
+    rng = torch.Generator().manual_seed(6810)
+    values = torch.randn(rows, inputs, generator=rng)
+    bank = {
+        str(index): PackedProjection.from_weight(
+            torch.randn(outputs, inputs, generator=rng),
+            bits=4,
+            activation_bits=4,
+            activation_mode="min-offset",
+            activation_dtype="bfloat16",
+            group_size=inputs,
+            residual_columns=(2,),
+            sparsity=layout,
+        )
+        for index, (layout, outputs) in enumerate(
+            zip(layouts, output_widths, strict=True)
+        )
+    }
+    prepared = bank["0"].prepare_activations(values)
+    with monkeypatch.context() as fallback:
+        fallback.setattr(_cpu, "_NATIVE_ROW_LIMIT", 16)
+        expected = run_projections(bank, values)
+
+    calls = []
+
+    def record(operators, layout):
+        kernel = operators[4]
+
+        def execute(*args):
+            calls.append((layout, args[0].shape[0]))
+            return kernel(*args)
+
+        monkeypatch.setitem(operators, 4, execute)
+
+    record(_cpu._NATIVE_ROWS, "dense")
+    record(_cpu._NATIVE_SPARSE_ROWS, "2:4")
+    for given in (values, prepared):
+        result = run_projections(bank, given)
+        assert tuple(result) == tuple(expected)
+        for name, output in result.items():
+            assert torch.equal(
+                output.view(torch.int32), expected[name].view(torch.int32)
+            )
+        assert calls == ([(layout, rows) for layout in layouts] if use_native else [])
+        calls.clear()
 
 
 @pytest.mark.parametrize("key_layout", ["dense", "2:4"])

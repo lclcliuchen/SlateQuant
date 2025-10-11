@@ -266,6 +266,7 @@ def test_sparse_int8_expands_bounded_tiles_and_keeps_outputs_exact(
         return reference
 
     monkeypatch.setattr(projection, "_SPARSE_TILE_ELEMENTS", 2048)
+    monkeypatch.setattr(_cpu, "_NATIVE_SPARSE_ROWS", {})
     monkeypatch.setattr(_cpu, "_INT8_MM", track_integer_dot)
     monkeypatch.setattr(PackedProjection, "_integer_weights", track_weight_tile)
     for given in (values, prepared):
@@ -300,6 +301,7 @@ def test_sparse_int8_uses_gather_when_budget_cannot_hold_native_width(monkeypatc
         pytest.fail("The dense scratch budget should select the sparse gather path")
 
     monkeypatch.setattr(projection, "_SPARSE_TILE_ELEMENTS", 31 * 64)
+    monkeypatch.setattr(_cpu, "_NATIVE_SPARSE_ROWS", {})
     monkeypatch.setattr(_cpu, "_INT8_MM", unexpected)
     monkeypatch.setattr(PackedProjection, "_integer_weights", unexpected)
     assert torch.equal(layer(values).view(torch.int32), expected.view(torch.int32))

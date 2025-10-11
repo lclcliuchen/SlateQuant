@@ -28,7 +28,7 @@ else:
     if hasattr(_native_cpu, "project_sparse_w8_row"):
         _NATIVE_SPARSE_ROWS[8] = _native_cpu.project_sparse_w8_row
     _NATIVE_ROW_LIMIT = (
-        min(16, getattr(_native_cpu, "MAX_ROWS", 1))
+        min(128, getattr(_native_cpu, "MAX_ROWS", 1))
         if getattr(_native_cpu, "ARM_DOTPROD", False)
         else 1
     )
@@ -117,12 +117,23 @@ def _row_operator(layer):
 
 def use_native_rows(projections, row_count):
     """Check the installed row kernels and the PyTorch buffer adapter."""
-    return (
+    if not (
         1 <= row_count <= _NATIVE_ROW_LIMIT
+        and projections
         and bool(_NATIVE_ROWS or _NATIVE_SPARSE_ROWS)
         and all(_row_operator(layer) is not None for layer in projections)
-        and _numpy_buffers_available()
-    )
+    ):
+        return False
+    if row_count > 16:
+        geometry = projections[0].shape
+        if (
+            geometry.groups == 1
+            and geometry.stored_width < 16
+            and all(layer.masks is None for layer in projections)
+            and sum(layer.shape.outputs for layer in projections) > 32
+        ):
+            return False
+    return _numpy_buffers_available()
 
 
 def _read_buffer(tensor):
