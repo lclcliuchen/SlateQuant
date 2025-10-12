@@ -56,11 +56,13 @@ assert torch.equal(output, layer(snapshot))
 
 The native CPU path accepts dense and 2:4 W4/W8 weights. After flattening
 the leading input dimensions, builds with ARM dot-product support use
-the kernel for up to sixteen rows. Scalar builds use it for one row.
-Larger batches take the Torch path. The kernel accepts A4 and A8
-activations in symmetric and affine modes. Minimum-offset mode uses
-matching activation and weight precisions. Residual features and bias
-use the regular float64 epilogue and return float32.
+the kernel for up to 128 rows in one call. Scalar builds use it for one
+row. Torch handles larger batches. It also handles batches above 16 rows
+for an all-dense bank with a single group shorter than 16 input features
+and more than 32 output columns in total. The native kernel accepts A4
+and A8 activations in symmetric and affine modes. Minimum-offset mode
+uses matching activation and weight precisions. Residual features and
+bias use the regular float64 epilogue and return float32.
 
 For raw inputs, the padded groups across **all rows** must fit the
 activation work buffer. Prepared snapshots already contain these groups.
