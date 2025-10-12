@@ -11,6 +11,7 @@ from quik import (
     PackedProjection,
     checkpoint,
     checkpoint_inspection,
+    cli,
     inspect_model_checkpoint,
     plan_projection_bindings,
     save_model_checkpoint,
@@ -136,3 +137,35 @@ def test_checkpoint_field_hashes_match_logical_file_ranges_across_shards(
 def test_details_choice_must_be_explicit_before_io():
     with pytest.raises(TypeError, match="details"):
         inspect_model_checkpoint("unread", details=1)
+
+
+def test_command_prints_verified_inventory_for_either_layout(tmp_path, capsys):
+    file, parts, identity = _archives(tmp_path)
+    args = ["--expect-checkpoint-sha256", identity, "--max-shard-bytes", "59"]
+    for path in (file, parts):
+        for extra in ([], ["--details"]):
+            assert cli.main(["inspect-checkpoint", str(path), *args, *extra]) == 0
+            assert json.loads(capsys.readouterr().out) == inspect_model_checkpoint(
+                path, details=bool(extra)
+            )
+
+
+@pytest.mark.parametrize(
+    "option,value,reason",
+    [
+        ("--expect-checkpoint-sha256", "0" * 64, "does not match"),
+        ("--max-shard-bytes", "58", "shard exceeds"),
+        ("--max-tensor-bytes", "1", "payload exceeds"),
+        ("--max-tensor-bytes", "0", "positive"),
+    ],
+)
+def test_command_withholds_inventory_on_failure(
+    tmp_path, capsys, option, value, reason
+):
+    _, parts, _ = _archives(tmp_path)
+    with pytest.raises(SystemExit) as error:
+        cli.main(["inspect-checkpoint", str(parts), "--details", option, value])
+    captured = capsys.readouterr()
+    assert error.value.code == 2
+    assert captured.out == ""
+    assert reason in captured.err

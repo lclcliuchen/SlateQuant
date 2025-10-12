@@ -18,6 +18,7 @@ from .benchmark import benchmark_projection
 from .cached_benchmark import add_cached_benchmark_command
 from .calibration import calibrate_projection
 from .checkpoint import _DEFAULT_TENSOR_LIMIT, shard_model_checkpoint
+from .checkpoint_inspection import inspect_model_checkpoint
 from .evaluation import evaluate_projection
 from .model_calibration import LayerCalibrationOptions
 from .profile_cli import add_profile_commands, add_profile_selection, profile_arguments
@@ -255,6 +256,17 @@ def _inspect(args):
         if layer.shape.activation_dtype is not None:
             properties[name]["activation_dtype"] = layer.shape.activation_dtype
     print(json.dumps(properties, indent=2))
+
+
+def _inspect_checkpoint(args):
+    report = inspect_model_checkpoint(
+        args.checkpoint,
+        details=args.details,
+        expected_checkpoint_sha256=args.expect_checkpoint_sha256,
+        max_tensor_bytes=args.max_tensor_bytes,
+        max_shard_bytes=args.max_shard_bytes,
+    )
+    print(json.dumps(report, indent=2, allow_nan=False))
 
 
 def _shard_checkpoint(args):
@@ -552,6 +564,23 @@ def main(argv=None):
     inspect.add_argument("--max-shard-bytes", type=int)
     inspect.add_argument("bundle", type=Path)
     inspect.set_defaults(handler=_inspect)
+
+    inventory = commands.add_parser(
+        "inspect-checkpoint",
+        help="Verify a model file or shard directory and report its storage layout.",
+    )
+    inventory.add_argument("checkpoint", type=Path)
+    _checkpoint_digest_argument(inventory)
+    inventory.add_argument("--max-shard-bytes", type=int)
+    inventory.add_argument(
+        "--max-tensor-bytes", type=int, default=_DEFAULT_TENSOR_LIMIT
+    )
+    inventory.add_argument(
+        "--details",
+        action="store_true",
+        help="Include module bindings, field byte ranges and SHA-256 digests.",
+    )
+    inventory.set_defaults(handler=_inspect_checkpoint)
 
     evaluate = commands.add_parser(
         "evaluate", help="Measure output error and stored tensor bytes."
