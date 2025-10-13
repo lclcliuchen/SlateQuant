@@ -101,6 +101,9 @@ def test_checkpoint_field_hashes_match_logical_file_ranges_across_shards(
     raw = file.read_bytes()
     monkeypatch.setattr(checkpoint_inspection, "_CHUNK_SIZE", 17)
     report = inspect_model_checkpoint(parts, details=True)
+    assert "shards" in report
+    assert "shards" not in inspect_model_checkpoint(file, details=True)
+    del report["shards"]
     fields = report.pop("fields")
     layout = report.pop("layout")
     assert layout["architecture"] is None
@@ -132,6 +135,37 @@ def test_checkpoint_field_hashes_match_logical_file_ranges_across_shards(
     assert weights["module"] == "0" and weights["dtype"] == "float32"
     assert weights["shape"] == [7, 2] and weights["bytes"] == 56
     assert json.loads(json.dumps(fields)) == fields
+
+
+@pytest.mark.parametrize("width", [31, 64, 100_000])
+def test_map_reconstructs_every_field_without_header_or_checksum(tmp_path, width):
+    path, parts = tmp_path / "saved", tmp_path / "parts"
+    save_model_checkpoint(path, _model())
+    shard_model_checkpoint(path, parts, max_shard_bytes=width)
+    report = inspect_model_checkpoint(parts, details=True)
+    expected = path.read_bytes()
+    payloads = [bytearray() for _ in report["fields"]]
+    position = 0
+    for shard in report["shards"]:
+        raw = (parts / shard["name"]).read_bytes()
+        assert shard["offset"] == position
+        assert shard["sha256"] == sha256(raw).hexdigest()
+        assert shard["bytes"] == len(raw)
+        for fragment in shard["fields"]:
+            index = fragment["index"]
+            assert fragment["field_offset"] == len(payloads[index])
+            offset = fragment["offset"]
+            assert position + offset == report["fields"][index]["offset"] + len(
+                payloads[index]
+            )
+            assert 0 < fragment["bytes"] <= len(raw) - offset
+            payloads[index].extend(raw[offset : offset + fragment["bytes"]])
+        position += len(raw)
+    assert position == len(expected)
+    for payload, field in zip(payloads, report["fields"], strict=True):
+        start = field["offset"]
+        assert payload == expected[start : start + field["bytes"]]
+        assert sha256(payload).hexdigest() == field["sha256"]
 
 
 def test_details_choice_must_be_explicit_before_io():

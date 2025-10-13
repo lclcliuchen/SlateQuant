@@ -55,6 +55,30 @@ def _inspect_fields(stream, digest, scratch, manifest, descriptions):
         yield {**record, "offset": offset, "sha256": local.hexdigest()}
 
 
+def _shard_map(index, fields):
+    """Locate each payload fragment within its verified shard and field."""
+    width = index["shard_bytes"]
+    shards = [
+        {**entry, "offset": position * width, "fields": []}
+        for position, entry in enumerate(index["shards"])
+    ]
+    for position, field in enumerate(fields):
+        consumed = 0
+        while consumed < field["bytes"]:
+            shard, offset = divmod(field["offset"] + consumed, width)
+            size = min(width - offset, field["bytes"] - consumed)
+            shards[shard]["fields"].append(
+                {
+                    "index": position,
+                    "offset": offset,
+                    "field_offset": consumed,
+                    "bytes": size,
+                }
+            )
+            consumed += size
+    return shards
+
+
 def inspect_model_checkpoint(
     path,
     *,
@@ -72,6 +96,8 @@ def inspect_model_checkpoint(
     With details=True, include the absolute offset and SHA-256 of each
     registered tensor and packed field, using the same single scan. The
     layout records all module paths and any declared stock architecture.
+    For a directory, shards also maps each physical fragment to its field
+    index and offset. Empty fields consume no shard space.
     """
     if type(details) is not bool:
         raise TypeError("details must be a Boolean")
@@ -100,6 +126,8 @@ def inspect_model_checkpoint(
             _consume(stream, digest, scratch, payload)
         _, identity = _finish_checkpoint(stream, digest)
         _check_checkpoint_pin(expected_checkpoint_sha256, identity)
+        if details and isinstance(stream, _ShardReader):
+            extra["shards"] = _shard_map(stream.index, extra["fields"])
         return {
             "schema": manifest["schema"],
             "format": "sharded" if isinstance(stream, _ShardReader) else "single",
