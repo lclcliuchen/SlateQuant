@@ -28,6 +28,7 @@ from .checkpoint import (
     save_sharded_model_checkpoint,
     shard_model_checkpoint,
 )
+from .checkpoint_comparison import compare_model_checkpoints
 from .checkpoint_inspection import inspect_model_checkpoint
 from .evaluation import evaluate_projection
 from .generation import GreedyToken, ScoredToken, iter_cached_greedy, iter_cached_scores
@@ -162,6 +163,7 @@ __all__ = [
     "calibrate_projection",
     "calibrate_smoothed_projection",
     "compare_causal_lm",
+    "compare_model_checkpoints",
     "estimate_precision_budget",
     "estimate_stock_budget",
     "evaluate_calibrated_causal_lm",
