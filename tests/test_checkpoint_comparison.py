@@ -16,15 +16,23 @@ from quik import (
 )
 
 
-def _write(path, *, scale=0.5, bits=4, tied=True, residual=()):
+def _write(
+    path, *, scale=0.5, bits=4, tied=True, residual=(), activation=8, extra=False
+):
     with torch.random.fork_rng(devices=[]):
         torch.random.default_generator.manual_seed(321)
         network = nn.Sequential(nn.Linear(8, 8), nn.Linear(8, 4)).eval()
     value = torch.tensor(scale)
     network.register_buffer("a", value)
     network.register_buffer("b", value if tied else value.clone())
+    if extra:
+        network.add_module("skip", nn.Identity())
     packed = PackedProjection.from_linear(
-        network[0], bits=bits, group_size=8, residual_columns=residual
+        network[0],
+        bits=bits,
+        group_size=8,
+        residual_columns=residual,
+        activation_bits=activation,
     )
     plan_projection_bindings(network, {"0": packed}).apply()
     return save_model_checkpoint(path, network)
@@ -48,6 +56,7 @@ def test_repartition_is_identical_and_uses_separate_limits(tmp_path):
         "candidate": inspect_model_checkpoint(parts),
         "same_checkpoint": True,
         "layout_changes": [],
+        "layout_details": [],
         "field_changes": [],
         "tensor_byte_delta": 0,
         "checkpoint_byte_delta": 0,
@@ -106,6 +115,28 @@ def test_new_precision_and_residuals_are_local_to_one_projection(tmp_path):
     changes = {record["field"]: record["changes"] for record in report["field_changes"]}
     assert "shape" in changes["codes"]
     assert changes["residual_columns"] == changes["residual_weight"] == ["added"]
+
+
+def test_only_binding_and_activation_metadata_change(tmp_path):
+    reference, candidate = tmp_path / "a", tmp_path / "b"
+    _write(reference)
+    _write(candidate, activation=4, extra=True)
+    report = compare_model_checkpoints(reference, candidate)
+    assert not report["same_checkpoint"]
+    assert report["layout_changes"] == ["modules", "projections"]
+    added, changed = report["layout_details"]
+    assert added["name"] == "skip" and added["change"] == "added"
+    assert added["reference"] is None
+    assert changed["name"] == "0" and changed["change"] == "modified"
+    assert changed["reference"]["shape"]["activation_bits"] == 8
+    assert changed["candidate"]["shape"]["activation_bits"] == 4
+    assert report["field_changes"] == []
+    assert report["tensor_byte_delta"] == 0
+    assert report["checkpoint_byte_delta"] > 0
+    assert (
+        compare_model_checkpoints(candidate, reference)["layout_details"][0]["change"]
+        == "removed"
+    )
 
 
 @pytest.mark.parametrize("side", ["reference", "candidate"])

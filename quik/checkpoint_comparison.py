@@ -46,6 +46,35 @@ def _field_changes(reference, candidate):
         }
 
 
+def _layout_members(section, records):
+    if section == "modules":
+        return {record["paths"][0]: record for record in records}
+    if section == "projections":
+        return {record["name"]: record for record in records}
+    return records or {}
+
+
+def _layout_details(section, reference, candidate):
+    before = _layout_members(section, reference)
+    after = _layout_members(section, candidate)
+    for name in sorted(before.keys() | after.keys()):
+        if name not in before:
+            change = "added"
+        elif name not in after:
+            change = "removed"
+        elif _metadata(before[name]) != _metadata(after[name]):
+            change = "modified"
+        else:
+            continue
+        yield {
+            "section": section,
+            "name": name,
+            "change": change,
+            "reference": before.get(name),
+            "candidate": after.get(name),
+        }
+
+
 def compare_model_checkpoints(
     reference,
     candidate,
@@ -83,14 +112,20 @@ def compare_model_checkpoints(
     layout_before = before.pop("layout")
     layout_after = after.pop("layout")
     fields = list(_field_changes(before.pop("fields"), after.pop("fields")))
+    sections = [
+        key
+        for key in sorted(layout_before)
+        if _metadata(layout_before[key]) != _metadata(layout_after[key])
+    ]
     return {
         "reference": before,
         "candidate": after,
         "same_checkpoint": before["checkpoint_sha256"] == after["checkpoint_sha256"],
-        "layout_changes": [
-            key
-            for key in sorted(layout_before)
-            if _metadata(layout_before[key]) != _metadata(layout_after[key])
+        "layout_changes": sections,
+        "layout_details": [
+            detail
+            for key in sections
+            for detail in _layout_details(key, layout_before[key], layout_after[key])
         ],
         "field_changes": fields,
         "tensor_byte_delta": after["tensor_bytes"] - before["tensor_bytes"],
