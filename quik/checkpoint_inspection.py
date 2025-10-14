@@ -47,8 +47,17 @@ def _fields(manifest, descriptions):
             }
 
 
-def _inspect_fields(stream, digest, scratch, manifest, descriptions):
-    for record in _fields(manifest, descriptions):
+def _byte_totals(records):
+    totals = {"registered": {}, "projection": {}}
+    for record in records:
+        group = totals[record["kind"]]
+        key = record["field"] if record["kind"] == "projection" else record["dtype"]
+        group[key] = group.get(key, 0) + record["bytes"]
+    return totals
+
+
+def _inspect_fields(stream, digest, scratch, records):
+    for record in records:
         local = sha256()
         offset = stream.tell()
         _consume(stream, digest, scratch, record["bytes"], local=local)
@@ -92,6 +101,8 @@ def inspect_model_checkpoint(
     Verify all bytes, including shard hashes and the checkpoint footer.
     No PyTorch template is needed for the scan. Use load_model_checkpoint
     to check the actual model bindings and packed tensor values.
+    The byte breakdown counts shared storage once, grouping registered
+    tensors by data type and packed projections by field.
 
     With details=True, include the absolute offset and SHA-256 of each
     registered tensor and packed field, using the same single scan. The
@@ -113,15 +124,15 @@ def inspect_model_checkpoint(
         payload = size - header - _CHECKSUM_SIZE
         scratch = memoryview(bytearray(min(payload, _CHUNK_SIZE)))
         extra = {}
+        records = _fields(manifest, descriptions)
         if details:
             extra["layout"] = {
                 "modules": manifest["modules"],
                 "projections": manifest["projections"],
                 "architecture": manifest.get("architecture"),
             }
-            extra["fields"] = list(
-                _inspect_fields(stream, digest, scratch, manifest, descriptions)
-            )
+            extra["fields"] = list(_inspect_fields(stream, digest, scratch, records))
+            records = extra["fields"]
         else:
             _consume(stream, digest, scratch, payload)
         _, identity = _finish_checkpoint(stream, digest)
@@ -135,6 +146,7 @@ def inspect_model_checkpoint(
             "checkpoint_bytes": size,
             "header_bytes": header,
             "tensor_bytes": payload,
+            "byte_breakdown": _byte_totals(records),
             "checksum_bytes": _CHECKSUM_SIZE,
             "modules": len(manifest["modules"]),
             "registered_tensors": len(manifest["tensors"]),

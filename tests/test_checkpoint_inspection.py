@@ -66,6 +66,16 @@ def test_inventory_matches_exact_file_bytes_without_materializing_weights(
             "checkpoint_bytes": len(raw),
             "header_bytes": header,
             "tensor_bytes": len(raw) - header - 32,
+            "byte_breakdown": {
+                "registered": {"float32": 292},
+                "projection": {
+                    "codes": 42,
+                    "scales": 84,
+                    "bias": 28,
+                    "residual_columns": 16,
+                    "residual_weight": 56,
+                },
+            },
             "checksum_bytes": 32,
             "modules": 3,
             "registered_tensors": 4,
@@ -171,6 +181,32 @@ def test_map_reconstructs_every_field_without_header_or_checksum(tmp_path, width
 def test_details_choice_must_be_explicit_before_io():
     with pytest.raises(TypeError, match="details"):
         inspect_model_checkpoint("unread", details=1)
+
+
+def test_breakdown_counts_sparse_masks_and_shared_storage_once(tmp_path):
+    model = nn.Sequential(nn.Linear(16, 8, bias=False), nn.Linear(8, 4)).eval()
+    shared = torch.arange(12, dtype=torch.int16)
+    model.register_buffer("first", shared)
+    model.register_buffer("second", shared)
+    plan_projection_bindings(
+        model,
+        {
+            name: PackedProjection.from_linear(layer, group_size=8, sparsity="2:4")
+            for name, layer in model.named_children()
+        },
+    ).apply()
+    path = tmp_path / "sparse"
+    save_model_checkpoint(path, model)
+    for details in (True, False):
+        report = inspect_model_checkpoint(path, details=details)
+        totals = report["byte_breakdown"]
+        assert totals["registered"] == {"int16": 24}
+        assert set(totals["projection"]) == {"codes", "scales", "bias", "masks"}
+        assert totals["projection"]["bias"] == 16
+        assert totals["projection"]["masks"] > 0
+        assert report["tensor_bytes"] == sum(
+            sum(group.values()) for group in totals.values()
+        )
 
 
 def test_command_prints_verified_inventory_for_either_layout(tmp_path, capsys):
