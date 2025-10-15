@@ -12,7 +12,7 @@ Keep the original `fit-report.json` in a trusted location. Choose a new
 report filename so the shell cannot truncate an input.
 
 ```sh
-quik inspect-checkpoint packed --details > inventory.json
+quik inspect-checkpoint packed --details > packed-inventory.json
 ```
 
 ```python
@@ -20,7 +20,7 @@ import json
 from pathlib import Path
 
 fit = json.loads(Path("fit-report.json").read_text())
-report = json.loads(Path("inventory.json").read_text())
+report = json.loads(Path("packed-inventory.json").read_text())
 assert report["checkpoint_sha256"] == fit["checkpoint_sha256"]
 assert report["checkpoint_bytes"] == Path("packed").stat().st_size
 assert report["tensor_bytes"] == fit["storage"]["packed_tensor_bytes"]
