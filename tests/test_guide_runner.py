@@ -22,6 +22,19 @@ def test_repeated_blocks_are_all_run_in_order(tmp_path):
     assert (tmp_path / "bench-run" / "count").read_text() == "12"
 
 
+def test_decoder_guides_reject_report_collisions_across_pages():
+    pages = {name: [] for name in guides["DECODER_GUIDES"]}
+    pages["stock-models.md"] = [("sh", "quik pack-stock dense fit packed > fit.json")]
+    pages["stock-inspection.md"] = [("sh", "quik inspect-stock dense > inventory.json")]
+    pages["benchmarks.md"] = [("sh", "cd bench-run\nquik benchmark layer > fit.json")]
+    guides["check_decoder_reports"](pages)
+    pages["checkpoint-inspection.md"] = [
+        ("sh", "quik inspect-checkpoint packed \\\n  --details > 'inventory.json'")
+    ]
+    with pytest.raises(ValueError, match="stock-inspection.md output inventory.json"):
+        guides["check_decoder_reports"](pages)
+
+
 @pytest.mark.parametrize(
     ("language", "command", "message"),
     [

@@ -14,6 +14,14 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 FENCE = re.compile(r"^```(\w+)\n(.*?)^```$", re.MULTILINE | re.DOTALL)
+DECODER_GUIDES = (
+    "stock-inspection.md",
+    "checkpoint-inspection.md",
+    "text-data.md",
+    "token-splits.md",
+    "input-profiles.md",
+    "stock-smoothing.md",
+)
 
 
 def snippets(path):
@@ -45,6 +53,27 @@ def snippets(path):
             for line in code.splitlines():
                 json.loads(line)
     return found
+
+
+def check_decoder_reports(guides):
+    """Catch collisions in byte-run before training the example model."""
+    reports = {}
+    for page in ("stock-models.md", *DECODER_GUIDES, "benchmarks.md"):
+        for language, code in guides[page]:
+            if language != "sh" or "cd bench-run" in code:
+                continue
+            for line in code.replace("\\\n", " ").splitlines():
+                if not line.strip().startswith("quik "):
+                    continue
+                args = shlex.split(line)
+                if args[-2] != ">":
+                    continue
+                name = args[-1]
+                if name in reports:
+                    raise ValueError(
+                        f"{page} would replace {reports[name]} output {name}"
+                    )
+                reports[name] = page
 
 
 def run_example(script, folder):
@@ -129,6 +158,7 @@ def main():
         f"Checked {len(guides)} guides and {sum(map(len, guides.values()))} code blocks",
         flush=True,
     )
+    check_decoder_reports(guides)
     with tempfile.TemporaryDirectory() as temp:
         folder = Path(temp)
         (folder / "examples").mkdir()
@@ -146,14 +176,7 @@ def main():
         run_example(budget_example, folder)
         run_workflow(guides["precision-search.md"], folder)
         decoder = run_workflow(guides["stock-models.md"], folder)
-        for name in (
-            "stock-inspection.md",
-            "checkpoint-inspection.md",
-            "text-data.md",
-            "token-splits.md",
-            "input-profiles.md",
-            "stock-smoothing.md",
-        ):
+        for name in DECODER_GUIDES:
             run_workflow(guides[name], decoder)
         records = (
             (decoder / "generation.jsonl").read_text(encoding="utf-8").splitlines()
