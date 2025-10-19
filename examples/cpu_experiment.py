@@ -1,0 +1,128 @@
+"""Shared measurement helpers for the standalone CPU examples."""
+
+import json
+import platform
+from contextlib import contextmanager
+from hashlib import sha256
+
+import numpy as np
+import torch
+
+from quik import __version__, _cpu
+from quik.benchmark import _counts, _environment, _summary, _time
+
+
+@contextmanager
+def torch_backend():
+    """Select the Torch CPU implementation for the duration of one operation."""
+    overrides = {
+        "_NATIVE_ROWS": {},
+        "_NATIVE_SPARSE_ROWS": {},
+        "_NATIVE_QUANTIZE": None,
+        "_NATIVE_MIN_OFFSET": None,
+        "_NATIVE_FINITE_FLOAT32": None,
+    }
+    originals = {name: getattr(_cpu, name) for name in overrides}
+    try:
+        for name, value in overrides.items():
+            setattr(_cpu, name, value)
+        yield
+    finally:
+        for name, value in originals.items():
+            setattr(_cpu, name, value)
+
+
+@contextmanager
+def observe_projections():
+    """Capture successful native calls outside the timed samples."""
+    calls = []
+    dense, sparse = _cpu._NATIVE_ROWS, _cpu._NATIVE_SPARSE_ROWS
+
+    def record(operator, bits, sparsity):
+        def project(*arguments):
+            result = operator(*arguments)
+            calls.append(
+                {
+                    "rows": arguments[0].shape[0],
+                    "weight_bits": bits,
+                    "sparsity": sparsity,
+                }
+            )
+            return result
+
+        return project
+
+    try:
+        _cpu._NATIVE_ROWS = {
+            bits: record(operator, bits, "dense") for bits, operator in dense.items()
+        }
+        _cpu._NATIVE_SPARSE_ROWS = {
+            bits: record(operator, bits, "2:4") for bits, operator in sparse.items()
+        }
+        yield calls
+    finally:
+        _cpu._NATIVE_ROWS, _cpu._NATIVE_SPARSE_ROWS = dense, sparse
+
+
+def environment():
+    extension = getattr(_cpu, "_native_cpu", None)
+    return {
+        **_environment(torch.device("cpu")),
+        "platform": platform.system(),
+        "python": platform.python_version(),
+        "numpy": np.__version__,
+        "quik": __version__,
+        "native_extension": extension is not None,
+        "arm_dot_product": bool(getattr(extension, "ARM_DOTPROD", False)),
+        "configured_native_row_limit": _cpu._NATIVE_ROW_LIMIT,
+    }
+
+
+def bitwise_equal(left, right):
+    if left is None or right is None:
+        return left is right
+    return (
+        left.dtype == right.dtype
+        and left.shape == right.shape
+        and torch.equal(_byte_view(left), _byte_view(right))
+    )
+
+
+def _byte_view(tensor):
+    return tensor.detach().contiguous().reshape(-1).view(torch.uint8)
+
+
+def tensor_fingerprint(*tensors):
+    digest = sha256()
+    for tensor in tensors:
+        if tensor is None:
+            digest.update(b"null\n")
+            continue
+        header = json.dumps(
+            [str(tensor.dtype), list(tensor.shape)], separators=(",", ":")
+        )
+        digest.update(header.encode("ascii") + b"\n")
+        digest.update(np.from_dlpack(_byte_view(tensor)))
+    return digest.hexdigest()
+
+
+def measure(calls, *, warmup, repeats, rows):
+    """Rotate the operation order and keep backend switching outside the timer."""
+    warmup, repeats = _counts(warmup, repeats)
+    order = tuple(calls)
+    samples = {name: [] for name in order}
+    for step in range(-warmup, repeats):
+        offset = step % len(order)
+        for name in order[offset:] + order[:offset]:
+            context, operation = calls[name]
+            with context():
+                elapsed, output = _time(operation, None)
+            del output
+            if step >= 0:
+                samples[name].append(elapsed)
+    result = {}
+    for name, values in samples.items():
+        summary = _summary(values[0], values, rows)
+        del summary["first_call_ns"]
+        result[name] = summary
+    return result
