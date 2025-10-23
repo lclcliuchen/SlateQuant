@@ -11,14 +11,13 @@ import torch
 
 from ._activations import MIN_OFFSET_DTYPES
 from ._cuda import require_cuda_device
-from ._shards import _DEFAULT_SHARD_BYTES, inspect_sharded_model_checkpoint
+from ._shards import inspect_sharded_model_checkpoint
 from ._token_records import _DEFAULT_DOCUMENT_TOKENS, _DEFAULT_LINE_BYTES
 from .archive import atomic_output, load_bundle, save_bundle
 from .benchmark import benchmark_projection
 from .cached_benchmark import add_cached_benchmark_command
 from .calibration import calibrate_projection
-from .checkpoint import _DEFAULT_TENSOR_LIMIT, shard_model_checkpoint
-from .checkpoint_inspection import inspect_model_checkpoint
+from .checkpoint_cli import add_checkpoint_commands
 from .evaluation import evaluate_projection
 from .model_calibration import LayerCalibrationOptions
 from .profile_cli import add_profile_commands, add_profile_selection, profile_arguments
@@ -34,7 +33,7 @@ from .stock_inspection import (
 )
 from .stock_smoothing_cli import add_smoothing_commands
 from .text_cli import _split_arguments, add_text_command
-from .transformers_cli import _checkpoint_digest_argument, add_decode_command
+from .transformers_cli import add_decode_command
 
 # Larger outputs use the existing serial streaming path to bound host workspace.
 _MAX_JOINT_OUTPUT_VALUES = 1 << 20
@@ -256,27 +255,6 @@ def _inspect(args):
         if layer.shape.activation_dtype is not None:
             properties[name]["activation_dtype"] = layer.shape.activation_dtype
     print(json.dumps(properties, indent=2))
-
-
-def _inspect_checkpoint(args):
-    report = inspect_model_checkpoint(
-        args.checkpoint,
-        details=args.details,
-        expected_checkpoint_sha256=args.expect_checkpoint_sha256,
-        max_tensor_bytes=args.max_tensor_bytes,
-        max_shard_bytes=args.max_shard_bytes,
-    )
-    print(json.dumps(report, indent=2, allow_nan=False))
-
-
-def _shard_checkpoint(args):
-    shard_model_checkpoint(
-        args.checkpoint,
-        args.directory,
-        expected_checkpoint_sha256=args.expect_checkpoint_sha256,
-        max_shard_bytes=args.max_shard_bytes,
-        max_tensor_bytes=args.max_tensor_bytes,
-    )
 
 
 def _measure_inputs(args):
@@ -565,23 +543,6 @@ def main(argv=None):
     inspect.add_argument("bundle", type=Path)
     inspect.set_defaults(handler=_inspect)
 
-    inventory = commands.add_parser(
-        "inspect-checkpoint",
-        help="Verify a model file or shard directory and report its storage layout.",
-    )
-    inventory.add_argument("checkpoint", type=Path)
-    _checkpoint_digest_argument(inventory)
-    inventory.add_argument("--max-shard-bytes", type=int)
-    inventory.add_argument(
-        "--max-tensor-bytes", type=int, default=_DEFAULT_TENSOR_LIMIT
-    )
-    inventory.add_argument(
-        "--details",
-        action="store_true",
-        help="Include module bindings, field byte ranges and SHA-256 digests.",
-    )
-    inventory.set_defaults(handler=_inspect_checkpoint)
-
     evaluate = commands.add_parser(
         "evaluate", help="Measure output error and stored tensor bytes."
     )
@@ -624,16 +585,7 @@ def main(argv=None):
     )
     evaluate.set_defaults(handler=_evaluate)
 
-    shard = commands.add_parser(
-        "shard-checkpoint",
-        help="Stream a portable model checkpoint into a new shard directory.",
-    )
-    shard.add_argument("checkpoint", type=Path)
-    shard.add_argument("directory", type=Path)
-    _checkpoint_digest_argument(shard)
-    shard.add_argument("--max-shard-bytes", type=int, default=_DEFAULT_SHARD_BYTES)
-    shard.add_argument("--max-tensor-bytes", type=int, default=_DEFAULT_TENSOR_LIMIT)
-    shard.set_defaults(handler=_shard_checkpoint)
+    add_checkpoint_commands(commands)
     add_decode_command(commands)
     add_cached_benchmark_command(commands)
     _add_stock_packing(commands)

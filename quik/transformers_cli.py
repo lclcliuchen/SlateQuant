@@ -13,6 +13,7 @@ from .checkpoint import (
     _check_checkpoint_pin,
     _load_owned_model_checkpoint,
 )
+from .checkpoint_cli import _checkpoint_digest_argument
 from .generation import (
     _DEFAULT_CACHE_BYTES,
     _STOCK_LABELS,
@@ -157,13 +158,6 @@ def _decode(args):
         entry = asdict(token)
         del entry["logits"]
         print(json.dumps(entry), flush=True)
-
-
-def _checkpoint_digest_argument(parser):
-    parser.add_argument(
-        "--expect-checkpoint-sha256",
-        help="Require the SHA-256 of the complete checkpoint, including its checksum.",
-    )
 
 
 def add_decode_command(commands):

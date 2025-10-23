@@ -26,6 +26,7 @@ from .checkpoint import (
     _metadata,
     _model_architecture,
 )
+from .checkpoint_cli import _checkpoint_digest_argument
 from .generation import _configuration
 from .model_calibration import _positive_integer
 from .text_cli import _split_arguments
@@ -33,7 +34,6 @@ from .transformers_cli import (
     _CONFIG_LIMIT,
     _TEMPLATE_LIMIT,
     _build_template,
-    _checkpoint_digest_argument,
     _json_file,
     _stock_config,
 )
