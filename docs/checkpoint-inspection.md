@@ -103,3 +103,52 @@ index is separate from `checkpoint_bytes`.
 - Integrity and registration checks run without a decoder. To validate
   tensor values and actual template compatibility, load the checkpoint
   before deployment and run [held-out scoring](stock-models.md).
+
+## Compare two packing runs
+
+To inspect a mixed W4/W8 model against an all-W8 candidate, keep the dense
+input, calibration windows, group size and residual count fixed. Use
+the same byte-run directory with a fresh `packed-w8` destination.
+
+```sh
+quik pack-stock dense fit.jsonl packed-w8 \
+  --all-blocks --progressive --context-size 64 --max-rows 64 \
+  --bits 8 --activation-bits 8 --group-size 32 --weight-method gptq \
+  --keep 2 --seed 1294 --max-shard-bytes 8192 > w8-fit.json
+quik compare-checkpoints packed packed-w8 > w8-changes.json
+```
+
+```python
+import json
+from pathlib import Path
+
+def read(name):
+    return json.loads(Path(name).read_text())
+
+reference = read("fit-report.json")
+candidate = read("w8-fit.json")
+changes = read("w8-changes.json")
+assert reference["model_sha256"] == candidate["model_sha256"]
+assert changes["reference"]["checkpoint_sha256"] == reference["checkpoint_sha256"]
+assert changes["candidate"]["checkpoint_sha256"] == candidate["checkpoint_sha256"]
+assert changes["tensor_byte_delta"] > 0
+assert changes["layout_changes"] == ["projections"]
+assert all(item["kind"] == "projection" for item in changes["field_changes"])
+for item in changes["layout_details"]:
+    print(item["name"], item["reference"]["shape"]["bits"],
+          item["candidate"]["shape"]["bits"])
+```
+
+Deltas are candidate minus reference. A packer can alter activation
+precision while leaving every weight byte untouched. Inspect
+`layout_details` alongside `field_changes`. The latter matches registered
+tensors by the first sorted module and attribute. Changing this binding
+can appear as a removal and an addition. A field moved by an earlier size
+change keeps the same logical identity.
+
+For a release check, pass both `--expect-reference-sha256` and
+`--expect-candidate-sha256`. Add `--require-identical` to require the
+same complete checkpoint. Repartitioning alone passes this test. With
+that flag a difference returns 1 and prints the comparison. An invalid
+input or failed digest check returns 2 without a report. Compare
+[held-out scores](stock-models.md) to assess prediction quality.
