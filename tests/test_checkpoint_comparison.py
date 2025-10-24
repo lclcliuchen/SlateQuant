@@ -8,6 +8,7 @@ from torch import nn
 
 from quik import (
     PackedProjection,
+    cli,
     compare_model_checkpoints,
     inspect_model_checkpoint,
     plan_projection_bindings,
@@ -147,3 +148,48 @@ def test_reject_incorrect_or_invalid_digest_on_either_side(tmp_path, side):
         compare_model_checkpoints(path, path, **{f"expected_{side}_sha256": "0" * 64})
     with pytest.raises(ValueError, match="lowercase"):
         compare_model_checkpoints("missing", path, **{f"expected_{side}_sha256": "x"})
+
+
+def test_cli_identical_check_emits_a_report_for_both_results(tmp_path, capsys):
+    a, b, c = tmp_path / "a", tmp_path / "b", tmp_path / "c"
+    first = _write(a)
+    second = _write(b, scale=0.25)
+    shard_model_checkpoint(a, c, max_shard_bytes=93)
+    for path, digest, status in ((b, second, 1), (c, first, 0)):
+        args = [
+            "compare-checkpoints",
+            str(a),
+            str(path),
+            "--max-shard-bytes",
+            "93",
+            "--expect-reference-sha256",
+            first,
+            "--expect-candidate-sha256",
+            digest,
+        ]
+        assert cli.main(args) == 0
+        expected = compare_model_checkpoints(a, path)
+        assert json.loads(capsys.readouterr().out) == expected
+        assert cli.main([*args, "--require-identical"]) == status
+        assert json.loads(capsys.readouterr().out) == expected
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--max-shard-bytes", "92"],
+        ["--max-tensor-bytes", "1"],
+        ["--expect-reference-sha256", "0" * 64],
+        ["--expect-candidate-sha256", "0" * 64],
+    ],
+)
+def test_cli_distinguishes_invalid_inputs_from_model_differences(
+    tmp_path, capsys, args
+):
+    a, b = tmp_path / "a", tmp_path / "b"
+    _write(a)
+    shard_model_checkpoint(a, b, max_shard_bytes=93)
+    with pytest.raises(SystemExit) as error:
+        cli.main(["compare-checkpoints", str(a), str(b), "--require-identical", *args])
+    assert error.value.code == 2
+    assert capsys.readouterr().out == ""

@@ -5,6 +5,7 @@ from pathlib import Path
 
 from ._shards import _DEFAULT_SHARD_BYTES
 from .checkpoint import _DEFAULT_TENSOR_LIMIT, shard_model_checkpoint
+from .checkpoint_comparison import compare_model_checkpoints
 from .checkpoint_inspection import inspect_model_checkpoint
 
 
@@ -24,6 +25,19 @@ def _inspect_checkpoint(args):
         max_shard_bytes=args.max_shard_bytes,
     )
     print(json.dumps(report, indent=2, allow_nan=False))
+
+
+def _compare_checkpoints(args):
+    report = compare_model_checkpoints(
+        args.reference,
+        args.candidate,
+        expected_reference_sha256=args.expect_reference_sha256,
+        expected_candidate_sha256=args.expect_candidate_sha256,
+        max_tensor_bytes=args.max_tensor_bytes,
+        max_shard_bytes=args.max_shard_bytes,
+    )
+    print(json.dumps(report, indent=2, allow_nan=False))
+    return int(args.require_identical and not report["same_checkpoint"])
 
 
 def _shard_checkpoint(args):
@@ -65,6 +79,24 @@ def add_checkpoint_commands(commands):
         help="Include module bindings, field byte ranges and SHA-256 digests.",
     )
     inventory.set_defaults(handler=_inspect_checkpoint)
+
+    compare = commands.add_parser(
+        "compare-checkpoints",
+        help="Identify field, binding and configuration changes in verified models.",
+    )
+    for side in ("reference", "candidate"):
+        compare.add_argument(side, type=Path)
+        compare.add_argument(
+            f"--expect-{side}-sha256",
+            help=f"Require this full checkpoint SHA-256 for the {side} input.",
+        )
+    _checkpoint_limits(compare)
+    compare.add_argument(
+        "--require-identical",
+        action="store_true",
+        help="Exit with status 1 for differing logical bytes, ignoring shard boundaries.",
+    )
+    compare.set_defaults(handler=_compare_checkpoints)
 
     shard = commands.add_parser(
         "shard-checkpoint",
