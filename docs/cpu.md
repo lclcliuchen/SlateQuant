@@ -2,6 +2,8 @@
 
 [Project guide](../README.md) · [Packed projections](projections.md) · [Benchmarks](benchmarks.md)
 
+[Compare projection performance](cpu-projection-experiment.md) · [Inspect dispatch boundaries](cpu-dispatch-experiment.md)
+
 Install from the repository root. Setuptools builds the optional native row
 kernel when a compatible C++ compiler is available. The native wheel loads
 its compiled extension during import. Its ARM dot-product instructions are
