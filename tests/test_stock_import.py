@@ -9,7 +9,15 @@ from pathlib import Path
 import pytest
 import torch
 
-from quik import inspect_stock_model, load_verified_stock_model, stock_import
+from quik import (
+    LayerCalibrationOptions,
+    StockPrecisionPlan,
+    estimate_precision_budget,
+    estimate_stock_budget,
+    inspect_stock_model,
+    load_verified_stock_model,
+    stock_import,
+)
 from quik.cli import main
 from quik.stock_import import load_stock_model
 
@@ -886,3 +894,42 @@ def test_unpinned_load_only_hashes_duplicated_weights(gpt2_checkpoint, monkeypat
     monkeypatch.setattr(stock_import, "_stream_tensor", observe)
     load_stock_model(path)
     assert checks and not any(checks)
+
+
+@pytest.mark.parametrize("family", ["gpt2", "llama", "mistral", "opt", "falcon"])
+def test_stock_pricing_streams_weights_and_matches_materialized_layout(
+    family, tmp_path, monkeypatch
+):
+    _save(_model(family), tmp_path, max_shard_size="2KB")
+    dense, digest = load_verified_stock_model(tmp_path)
+    plan = StockPrecisionPlan(
+        {
+            "full": None,
+            "int4": LayerCalibrationOptions(group_size=16, keep=2),
+            "int8": LayerCalibrationOptions(bits=8, group_size=8, sparsity="2:4"),
+        }
+    )
+    expected = estimate_precision_budget(dense, plan.expand(dense.config), max_rows=9)
+    visited = []
+    stream = stock_import._stream_tensor
+
+    def record(source, tensor, target, scratch, checksum):
+        assert target is None
+        visited.append(tensor.name)
+        return stream(source, tensor, target, scratch, checksum)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Precision estimation allocated CPU model weights")
+
+    monkeypatch.setattr(stock_import, "_stream_tensor", record)
+    monkeypatch.setattr(stock_import, "_build_template", unexpected)
+    before = torch.random.get_rng_state()
+    with torch.inference_mode():
+        actual = estimate_stock_budget(
+            tmp_path, layers=plan, max_rows=9, expected_model_sha256=digest
+        )
+    assert torch.equal(before, torch.random.get_rng_state())
+    assert actual == expected
+    assert sorted(visited) == sorted(
+        json.loads((tmp_path / _INDEX).read_bytes())["weight_map"]
+    )

@@ -20,6 +20,7 @@ from .budget import (
     PrecisionBudgetResult,
     _option_mapping,
     _plan_precision_budget,
+    _precision_layout,
     estimate_precision_budget,
 )
 from .causal import _window_sizes, iter_causal_windows
@@ -31,8 +32,14 @@ from .split_validation import open_token_split
 from .stock_blocks import StockBlockPlan
 from .stock_calibration import _DEFAULT_SAMPLE_BYTES, _backbone, _inputs, _stock_prefix
 from .stock_evaluation import stock_causal_forward
-from .stock_import import load_stock_model, load_verified_stock_model
-from .transformers_cli import _TEMPLATE_LIMIT
+from .stock_import import (
+    _check_model_pin,
+    _load_weights,
+    _open_stock_template,
+    load_stock_model,
+    load_verified_stock_model,
+)
+from .transformers_cli import _TEMPLATE_LIMIT, _template_bytes
 
 
 @dataclass(frozen=True)
@@ -88,14 +95,33 @@ def estimate_stock_budget(
     """Inspect a local stock model and price each choice without calibration.
 
     Pass a StockPrecisionPlan or a mapping from layer paths to named choices.
-    The loader validates the actual checkpoint, including sharded weights.
-    The requested and profiled model digests must agree with the source.
-    No token documents are needed.
+    Validate the full checkpoint, including sharded weights, without
+    materializing decoder parameters. Input profiles additionally require
+    the dense model for parameter checks and residual ranking. Requested
+    and profiled model digests must agree with the source. No token
+    documents are needed.
     """
-    if input_profiles is not None:
-        input_profiles, expected_model_sha256 = _profile_source(
-            input_profiles, expected_model_sha256
-        )
+    if input_profiles is None:
+        _check_model_pin(expected_model_sha256)
+        max_rows = _positive_integer(max_rows, "Sample capacity")
+        if profile_metric is not None:
+            raise ValueError("A profile metric requires input profiles")
+        with _open_stock_template(
+            source,
+            max_template_bytes=max_template_bytes,
+            max_tensor_bytes=max_tensor_bytes,
+        ) as (directory, inventory, model, state, counts):
+            choices = _option_mapping(_backbone_choices(model, layers))
+            _, estimate = _precision_layout(
+                model, choices, _template_bytes(model), max_rows, metadata_only=True
+            )
+            _load_weights(
+                directory, inventory, state, counts, expected=expected_model_sha256
+            )
+            return estimate
+    input_profiles, expected_model_sha256 = _profile_source(
+        input_profiles, expected_model_sha256
+    )
     model = load_stock_model(
         source,
         max_template_bytes=max_template_bytes,
