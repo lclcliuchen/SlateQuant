@@ -4,21 +4,16 @@ import json
 from collections import Counter, defaultdict
 from pathlib import Path
 
-import torch
-
 from .checkpoint import _DEFAULT_TENSOR_LIMIT
 from .generation import _configuration
-from .model_calibration import _positive_integer
 from .stock_import import (
     _NAMES,
-    _bindings,
     _check_model_pin,
     _load_weights,
-    _model_directory,
-    _source,
+    _open_stock_template,
     _tensor_entries,
 )
-from .transformers_cli import _TEMPLATE_LIMIT, _meta_template, _template_bytes
+from .transformers_cli import _TEMPLATE_LIMIT, _template_bytes
 
 
 def _serialized(source):
@@ -129,38 +124,34 @@ def inspect_stock_model(
         raise ValueError("details must be a Boolean")
     _check_model_pin(expected_model_sha256)
     verify_weights = verify_weights or expected_model_sha256 is not None
-    limit = _positive_integer(max_template_bytes, "Template tensor byte limit")
-    maximum = _positive_integer(max_tensor_bytes, "Checkpoint tensor byte limit")
-    with _model_directory(path) as directory:
-        source = _source(directory, maximum)
-        with torch.inference_mode(False), torch.no_grad():
-            model = _meta_template(source.constructor, source.config, limit)
-            state, counts = _bindings(model, source.records)
-            report = {
-                "schema": "quik-stock-inspection/1",
-                "model_type": model.config.model_type,
-                "attention_implementation": model.config._attn_implementation,
-                "config_sha256": source.config_sha256,
-                "payload_verified": verify_weights,
-                "safetensors": _serialized(source),
-                "template": _template(model, state),
-                "geometry": _geometry(model),
-            }
-            entries = None
-            if verify_weights:
-                report["model_sha256"], entries = _load_weights(
-                    directory,
-                    source,
-                    state,
-                    counts,
-                    fingerprint=True,
-                    expected=expected_model_sha256,
-                )
-            if details:
-                if entries is None:
-                    entries = _tensor_entries(source, state)
-                report["tensors"] = _locations(source, state, entries)
-            return report
+    with _open_stock_template(
+        path, max_template_bytes=max_template_bytes, max_tensor_bytes=max_tensor_bytes
+    ) as (directory, source, model, state, counts):
+        report = {
+            "schema": "quik-stock-inspection/1",
+            "model_type": model.config.model_type,
+            "attention_implementation": model.config._attn_implementation,
+            "config_sha256": source.config_sha256,
+            "payload_verified": verify_weights,
+            "safetensors": _serialized(source),
+            "template": _template(model, state),
+            "geometry": _geometry(model),
+        }
+        entries = None
+        if verify_weights:
+            report["model_sha256"], entries = _load_weights(
+                directory,
+                source,
+                state,
+                counts,
+                fingerprint=True,
+                expected=expected_model_sha256,
+            )
+        if details:
+            if entries is None:
+                entries = _tensor_entries(source, state)
+            report["tensors"] = _locations(source, state, entries)
+        return report
 
 
 def _source_options(args):

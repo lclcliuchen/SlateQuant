@@ -26,6 +26,7 @@ from .transformers_cli import (
     _bad_constant,
     _build_template,
     _json_file,
+    _meta_template,
     _stock_config,
 )
 
@@ -463,6 +464,19 @@ def _load_weights(
             raise ValueError("Stock model SHA-256 does not match the expected digest")
         return actual, entries
     return None, None
+
+
+@contextmanager
+def _open_stock_template(path, *, max_template_bytes, max_tensor_bytes):
+    """Bind source records to an unallocated decoder under one directory handle."""
+    limit = _positive_integer(max_template_bytes, "Template tensor byte limit")
+    maximum = _positive_integer(max_tensor_bytes, "Checkpoint tensor byte limit")
+    with _model_directory(path) as directory:
+        source = _source(directory, maximum)
+        with torch.inference_mode(False), torch.no_grad():
+            model = _meta_template(source.constructor, source.config, limit)
+            state, counts = _bindings(model, source.records)
+            yield directory, source, model, state, counts
 
 
 def load_stock_model(
