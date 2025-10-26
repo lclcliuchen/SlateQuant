@@ -43,6 +43,13 @@ class PrecisionBudgetEstimate:
         """Largest simultaneous activation reservoir allocation in any fit round."""
         return max(self.fit_round_bytes, default=0)
 
+    def report(self):
+        """Return an independent JSON-ready snapshot including peak sample capacity."""
+        result = asdict(self)
+        result["fit_round_bytes"] = list(self.fit_round_bytes)
+        result["sample_capacity_bytes"] = self.sample_capacity_bytes
+        return result
+
 
 @dataclass(frozen=True)
 class PrecisionCandidate:

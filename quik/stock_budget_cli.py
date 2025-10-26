@@ -1,7 +1,6 @@
 """CLI support for per-projection precision menus on local decoders."""
 
 import json
-from dataclasses import asdict
 from pathlib import Path
 
 from ._shards import _shard_limit
@@ -68,9 +67,7 @@ def _plan_args(args):
 
 def _estimate(args):
     estimate = estimate_stock_budget(args.source, **_plan_args(args))
-    report = asdict(estimate)
-    report["sample_capacity_bytes"] = estimate.sample_capacity_bytes
-    print(json.dumps(report, indent=2, allow_nan=False))
+    print(json.dumps(estimate.report(), indent=2, allow_nan=False))
 
 
 def _search(args):

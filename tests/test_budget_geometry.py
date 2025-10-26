@@ -1,5 +1,7 @@
 """Compare geometry-only allocation with the ordinary materialized CPU path."""
 
+import json
+
 import pytest
 import torch
 from torch import nn
@@ -33,6 +35,21 @@ def test_shape_pricing_preserves_shared_layer_and_buffer_charges():
         _stack("meta"), groups, expected.original_model_bytes, 11, metadata_only=True
     )
     assert actual == expected
+
+
+@pytest.mark.parametrize("packed", [False, True])
+def test_pricing_snapshot_round_trips_and_cannot_modify_the_menu(packed):
+    options = {"dense": None}
+    if packed:
+        options["w4"] = LayerCalibrationOptions(group_size=8)
+    estimate = estimate_precision_budget(_stack("cpu"), {"0": options}, max_rows=7)
+    report = estimate.report()
+    assert json.loads(json.dumps(report)) == report
+    assert report["sample_capacity_bytes"] == (7 * 17 * 4 if packed else 0)
+    report["layer_bytes"]["0"].clear()
+    report["fit_round_bytes"].append(99)
+    assert estimate.layer_bytes["0"]["dense"] == (17 + 1) * 9 * 4
+    assert estimate.fit_round_bytes == ((7 * 17 * 4,) if packed else ())
 
 
 @pytest.mark.parametrize("site", ["parameter", "buffer"])
