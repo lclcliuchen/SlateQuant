@@ -258,9 +258,13 @@ def test_tied_names_in_two_shards_require_identical_finite_values(
     weight_map = dict.fromkeys(tensors, "first.safetensors")
     weight_map[_HEAD] = "second.safetensors"
     (path / _INDEX).write_text(json.dumps({"weight_map": weight_map}), encoding="utf-8")
+    menu = StockPrecisionPlan({"packed": LayerCalibrationOptions(group_size=8)})
     if problem == "equal":
         _assert_same(reference, load_stock_model(path))
         assert inspect_stock_model(path, verify_weights=True)["payload_verified"]
+        assert estimate_stock_budget(path, layers=menu) == estimate_precision_budget(
+            reference, menu.expand(reference.config)
+        )
     else:
         message = (
             "Conflicting Safetensors values" if problem == "conflict" else "non-finite"
@@ -269,6 +273,8 @@ def test_tied_names_in_two_shards_require_identical_finite_values(
             load_stock_model(path)
         with pytest.raises(ValueError, match=message):
             inspect_stock_model(path, verify_weights=True)
+        with pytest.raises(ValueError, match=message):
+            estimate_stock_budget(path, layers=menu)
 
 
 @pytest.mark.parametrize("dtype", (torch.float16, torch.bfloat16))
@@ -276,6 +282,12 @@ def test_narrow_floating_weights_widen_losslessly(tmp_path, dtype):
     reference = _model("gpt2").to(dtype=dtype)
     _save(reference, tmp_path)
     _assert_same(reference.to(dtype=torch.float32), load_stock_model(tmp_path))
+    menu = StockPrecisionPlan(
+        {"dense": None, "w4": LayerCalibrationOptions(group_size=8)}
+    )
+    assert estimate_stock_budget(tmp_path, layers=menu) == estimate_precision_budget(
+        reference, menu.expand(reference.config)
+    )
 
 
 @pytest.mark.parametrize(
