@@ -132,7 +132,7 @@ def _check_projection(layer, name):
     return kind, _projection_dimensions(layer, name, kind)
 
 
-def _resolve_targets(model, names):
+def _resolve_targets(model, names, *, metadata_only=False):
     if not isinstance(model, nn.Module):
         raise TypeError("Expected a torch.nn.Module")
     if model.training:
@@ -150,13 +150,21 @@ def _resolve_targets(model, names):
         unique_modules[id(module)] = module
 
     parameter_owners = {}
+    device = "meta" if metadata_only else "cpu"
+    device_error = (
+        "All registered tensors must be on the meta device for shape-only pricing"
+        if metadata_only
+        else "All registered model tensors must be on the CPU"
+    )
     for module_id, module in unique_modules.items():
         for parameter in module.parameters(recurse=False):
-            if parameter.device.type != "cpu":
-                raise ValueError("All registered model tensors must be on the CPU")
+            if parameter.device.type != device:
+                raise ValueError(device_error)
             parameter_owners.setdefault(id(parameter), set()).add(module_id)
-        if any(buffer.device.type != "cpu" for buffer in module.buffers(recurse=False)):
-            raise ValueError("All registered model tensors must be on the CPU")
+        if any(
+            buffer.device.type != device for buffer in module.buffers(recurse=False)
+        ):
+            raise ValueError(device_error)
 
     targets = {}
     for name in names:

@@ -285,8 +285,8 @@ def _option_mapping(layer_options):
     return dict(sorted(groups.items()))
 
 
-def _precision_layout(model, groups, original, max_rows):
-    _, targets = _resolve_targets(model, groups)
+def _precision_layout(model, groups, original, max_rows, *, metadata_only=False):
+    _, targets = _resolve_targets(model, groups, metadata_only=metadata_only)
     fixed = _fixed_payload(model, targets)
     estimates, samples = {}, {}
     for binding, layer in targets:
