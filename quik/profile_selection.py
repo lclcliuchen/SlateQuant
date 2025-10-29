@@ -34,54 +34,73 @@ def _profile_pin(summary, expected):
     return digest or expected
 
 
+def _profile_metric(metric):
+    if metric is None:
+        return "weighted-peak"
+    if metric not in _PROFILE_METRICS:
+        raise ValueError("Expected peak, rms, weighted-peak or weighted-rms")
+    return metric
+
+
+def _profile_requirements(targets, groups, checked):
+    """Identify layers and labels that need automatic residual selection."""
+    needed = []
+    for binding, layer in targets:
+        name = binding.name
+        widths = {}
+        for label, setting in groups[name].items():
+            if setting is None:
+                continue
+            keep, _ = _packing_options(binding, setting)
+            if not keep or setting.residual_columns:
+                continue
+            if setting.residual_selection != "weighted-peak":
+                raise ValueError(f"Choose one residual selection method for {name!r}")
+            widths[label] = keep
+        if not widths:
+            continue
+        if name not in checked:
+            raise ValueError(f"Missing input profile for {name!r}")
+        item = checked[name]
+        if item.binding != binding:
+            raise ValueError(f"Input profile does not match projection {name!r}")
+        needed.append((binding, layer, item, widths))
+    if not needed:
+        raise ValueError(
+            "Input profiles require at least one automatically selected residual column"
+        )
+    return needed
+
+
 @torch.no_grad()
 def _profile_choices(model, groups, profiles, metric):
     if profiles is None:
         if metric is not None:
             raise ValueError("A profile metric requires input profiles")
         return groups, None
-    if metric is None:
-        metric = "weighted-peak"
-    if metric not in _PROFILE_METRICS:
-        raise ValueError("Expected peak, rms, weighted-peak or weighted-rms")
+    metric = _profile_metric(metric)
     checked = _profile_set(profiles, float("inf"))
-    updated, source = {}, {}
+    updated = {name: dict(row) for name, row in groups.items()}
+    source = {}
     with _evaluation_mode(model):
         _, targets = _resolve_targets(model, groups)
-        for binding, layer in targets:
+        for binding, layer, item, widths in _profile_requirements(
+            targets, groups, checked
+        ):
             name = binding.name
-            options = updated[name] = dict(groups[name])
-            order = None
-            for label, setting in options.items():
-                if setting is None:
-                    continue
-                keep, _ = _packing_options(binding, setting)
-                if not keep or setting.residual_columns:
-                    continue
-                if setting.residual_selection != "weighted-peak":
-                    raise ValueError(
-                        f"Choose one residual selection method for {name!r}"
-                    )
-                if order is None:
-                    if name not in checked:
-                        raise ValueError(f"Missing input profile for {name!r}")
-                    item = checked[name]
-                    order = _profile_order(binding, layer, item, metric)
-                    source[name] = {
-                        "calls": item.calls,
-                        "rows": item.rows,
-                        "parameter_sha256": item.parameter_sha256,
-                    }
-                options[label] = replace(
-                    setting,
+            order = _profile_order(binding, layer, item, metric)
+            source[name] = {
+                "calls": item.calls,
+                "rows": item.rows,
+                "parameter_sha256": item.parameter_sha256,
+            }
+            for label, keep in widths.items():
+                updated[name][label] = replace(
+                    groups[name][label],
                     keep=0,
                     keep_fraction=0.0,
                     residual_columns=order[:keep].tolist(),
                 )
-    if not source:
-        raise ValueError(
-            "Input profiles require at least one automatically selected residual column"
-        )
     origin = next(iter(checked.values())).origin
     report = {"metric": metric, "layers": source}
     if origin is not None:

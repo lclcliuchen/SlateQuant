@@ -89,3 +89,27 @@ def test_binding_rejects_invalid_or_unused_profile_requests(prepared, setting, r
     with pytest.raises(ValueError, match=reason):
         bind_input_profiles(model, {"0": setting}, profiles)
     assert all(m.training for m in model.modules())
+
+
+def test_validate_every_requested_layer_before_ranking_any_columns(
+    prepared, monkeypatch
+):
+    from quik import profile_selection
+
+    model, profiles = prepared
+
+    def unexpected(*args):
+        pytest.fail("Ranked columns before validating the full profile menu")
+
+    monkeypatch.setattr(profile_selection, "_profile_order", unexpected)
+    states = [module.training for module in model.modules()]
+    with pytest.raises(ValueError, match="Missing input profile for '1'"):
+        bind_input_profiles(
+            model,
+            {
+                "0": LayerCalibrationOptions(keep=1),
+                "1": LayerCalibrationOptions(keep=2),
+            },
+            {"0": profiles["0"]},
+        )
+    assert states == [module.training for module in model.modules()]
