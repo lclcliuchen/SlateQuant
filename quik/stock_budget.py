@@ -81,6 +81,15 @@ def _backbone_choices(model, layers):
     return groups
 
 
+def _price_meta_targets(model, layers, max_rows):
+    """Use the same named layer menu and cost model as the allocation search."""
+    choices = _option_mapping(_backbone_choices(model, layers))
+    _, estimate = _precision_layout(
+        model, choices, _template_bytes(model), max_rows, metadata_only=True
+    )
+    return estimate
+
+
 def estimate_stock_budget(
     source,
     *,
@@ -111,10 +120,7 @@ def estimate_stock_budget(
             max_template_bytes=max_template_bytes,
             max_tensor_bytes=max_tensor_bytes,
         ) as (directory, inventory, model, state, counts):
-            choices = _option_mapping(_backbone_choices(model, layers))
-            _, estimate = _precision_layout(
-                model, choices, _template_bytes(model), max_rows, metadata_only=True
-            )
+            estimate = _price_meta_targets(model, layers, max_rows)
             _load_weights(
                 directory, inventory, state, counts, expected=expected_model_sha256
             )

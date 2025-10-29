@@ -6,6 +6,8 @@ from pathlib import Path
 
 from .checkpoint import _DEFAULT_TENSOR_LIMIT
 from .generation import _configuration
+from .model_calibration import _positive_integer
+from .stock_budget import _price_meta_targets
 from .stock_import import (
     _NAMES,
     _check_model_pin,
@@ -101,6 +103,8 @@ def inspect_stock_model(
     *,
     verify_weights=False,
     details=False,
+    precision_plan=None,
+    max_rows=128,
     expected_model_sha256=None,
     max_template_bytes=_TEMPLATE_LIMIT,
     max_tensor_bytes=_DEFAULT_TENSOR_LIMIT,
@@ -117,12 +121,17 @@ def inspect_stock_model(
     Providing ``expected_model_sha256`` always enables that check.
     Use ``details=True`` to include per-object storage locations and
     absolute byte offsets. Per-object hashes require payload verification.
+    Supply a StockPrecisionPlan or a per-layer menu as precision_plan to
+    estimate storage and calibration reservoirs for up to max_rows samples.
+    Pricing uses the same source and template as the inventory. Without
+    verification the estimate cannot certify any weight values.
     """
     if type(verify_weights) is not bool:
         raise ValueError("verify_weights must be a Boolean")
     if type(details) is not bool:
         raise ValueError("details must be a Boolean")
     _check_model_pin(expected_model_sha256)
+    max_rows = _positive_integer(max_rows, "Sample capacity")
     verify_weights = verify_weights or expected_model_sha256 is not None
     with _open_stock_template(
         path, max_template_bytes=max_template_bytes, max_tensor_bytes=max_tensor_bytes
@@ -137,6 +146,10 @@ def inspect_stock_model(
             "template": _template(model, state),
             "geometry": _geometry(model),
         }
+        if precision_plan is not None:
+            report["precision"] = _price_meta_targets(
+                model, precision_plan, max_rows
+            ).report()
         entries = None
         if verify_weights:
             report["model_sha256"], entries = _load_weights(

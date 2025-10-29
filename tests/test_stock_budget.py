@@ -915,3 +915,58 @@ def test_estimate_and_search_check_source_before_pricing_a_profile(
     for safety in ({"input_profiles": observed}, {"expected_model_sha256": pin}):
         with pytest.raises(ValueError, match="Stock model SHA-256"):
             operation(decoder, **safety, **params)
+
+
+def test_decoder_inventory_prices_menus_without_touching_tensor_values(
+    decoder, monkeypatch
+):
+    from quik import stock_import
+
+    plan = StockPrecisionPlan(
+        {"full": None, "small": LayerCalibrationOptions(group_size=8, keep=2)}
+    )
+    expected = estimate_stock_budget(decoder, layers=plan, max_rows=9).report()
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Unverified geometry scan read weight payloads")
+
+    monkeypatch.setattr(stock_import, "_stream_tensor", unexpected)
+    with torch.inference_mode():
+        overview = inspect_stock_model(decoder, precision_plan=plan, max_rows=9)
+    assert overview["payload_verified"] is False
+    assert "model_sha256" not in overview
+    assert overview["precision"] == expected
+    assert overview["template"]["registered_bytes"] == expected["original_model_bytes"]
+    assert "precision" not in inspect_stock_model(decoder)
+    with pytest.raises(ValueError, match="Sample capacity"):
+        inspect_stock_model("missing", precision_plan=plan, max_rows=0)
+
+
+def test_inventory_verifies_and_prices_the_same_source_in_one_pass(
+    decoder, monkeypatch
+):
+    from quik import stock_import
+
+    choices = {_TARGET: {"dense": None, "wide": LayerCalibrationOptions(bits=8)}}
+    expected = estimate_stock_budget(decoder, layers=choices).report()
+    pin = inspect_stock_model(decoder, verify_weights=True)["model_sha256"]
+    seen = []
+    original = stock_import._stream_tensor
+
+    def observe(stream, tensor, target, scratch, checksum):
+        seen.append(tensor.name)
+        assert target is None and checksum
+        return original(stream, tensor, target, scratch, checksum)
+
+    monkeypatch.setattr(stock_import, "_stream_tensor", observe)
+    report = inspect_stock_model(
+        decoder, precision_plan=choices, details=True, expected_model_sha256=pin
+    )
+    assert report["model_sha256"] == pin
+    assert report["payload_verified"] is True
+    assert len(set(seen)) == len(seen) == report["safetensors"]["tensor_count"]
+    assert report["precision"] == expected
+    with pytest.raises(ValueError, match="SHA-256"):
+        inspect_stock_model(
+            decoder, precision_plan=choices, expected_model_sha256="0" * 64
+        )
