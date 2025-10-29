@@ -2,7 +2,7 @@
 
 [Project guide](../README.md) · [Packed projections](projections.md) · [Benchmarks](benchmarks.md)
 
-[Compare projection performance](cpu-projection-experiment.md) · [Inspect dispatch boundaries](cpu-dispatch-experiment.md)
+[Compare projection performance](cpu-projection-experiment.md) · [Inspect dispatch boundaries](cpu-dispatch-experiment.md) · [Benchmark a full decoder](cpu-decoder-experiment.md)
 
 Install from the repository root. Setuptools builds the optional native row
 kernel when a compatible C++ compiler is available. The native wheel loads
