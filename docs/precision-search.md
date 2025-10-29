@@ -4,8 +4,26 @@
 
 Use `estimate-stock` to check a layer menu against actual local Safetensors.
 Use `budget-stock` to fit the menu, rank whole models on new documents, and
-optionally export one model after a held-out check. Both commands use the
-same CPU loader and support GPT-2, Llama, Mistral, OPT and Falcon.
+optionally export one model after a held-out check. Both commands support
+GPT-2, Llama, Mistral, OPT and Falcon.
+
+## Choose which bytes to verify
+
+By default, estimation checks every weight and any tied copies. Without
+an input profile it reads the payload in chunks and prices the model using
+only shapes, aliases and dtypes. The model byte limits still apply. The
+full search loads actual decoder weights for calibration and scoring.
+
+- Add `--headers-only` for a preliminary estimate. It checks configuration,
+  file sizes, shard ownership, shapes and names. It cannot detect nonfinite
+  values or mismatched copies of tied parameters. The source report has
+  `payload_verified` set to false and omits the model digest.
+- Use `--with-source` for a verified estimate with the model SHA-256.
+  Use that digest with `--expect-model-sha256` in later runs. A requested
+  digest is incompatible with a header-only estimate.
+- With `--input-profile`, leave both source reporting flags off. The
+  estimator loads the decoder to validate layer fingerprints and choose
+  residual columns.
 
 With a [verified token split](token-splits.md#choose-precision-then-measure-the-saved-checkpoint),
 replace the two document paths and `--held-out` with `--token-split parts`.
@@ -39,7 +57,9 @@ menu = {
 Path("menu.json").write_text(json.dumps(menu), encoding="utf-8")
 PY
 quik estimate-stock dense --menu menu.json --block 0 \
-  --max-rows 64 > estimate.json
+  --max-rows 64 --headers-only > preview.json
+quik estimate-stock dense --menu menu.json --block 0 \
+  --max-rows 64 --with-source > estimate.json
 quik budget-stock dense fit.jsonl ranking.jsonl \
   --held-out heldout.jsonl --workload byte-suffix \
   --menu menu.json --block 0 --search joint --max-trials 16 \
@@ -64,9 +84,17 @@ from quik import inspect_sharded_model_checkpoint
 def read(name):
     return json.loads(Path(name).read_text(encoding="utf-8"))
 
+preview = read("preview.json")
 estimate = read("estimate.json")
 selected = read("selection.json")
 loss = read("losses.json")
+summary = preview.pop("source")
+verified = estimate.pop("source")
+assert not summary["payload_verified"] and "model_sha256" not in summary
+assert verified["payload_verified"]
+assert preview == estimate
+assert verified["model_sha256"] == selected["model_sha256"] == loss["reference_sha256"]
+assert selected["checkpoint_sha256"] == loss["checkpoint_sha256"]
 inventory = inspect_sharded_model_checkpoint("chosen", max_shard_bytes=32768)
 assert selected["status"] == "selected" and selected["search_complete"]
 assert len(selected["allocation"]) == 4
