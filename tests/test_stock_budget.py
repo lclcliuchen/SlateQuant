@@ -970,3 +970,49 @@ def test_inventory_verifies_and_prices_the_same_source_in_one_pass(
         inspect_stock_model(
             decoder, precision_plan=choices, expected_model_sha256="0" * 64
         )
+
+
+def test_estimate_command_distinguishes_inventory_and_verified_source(decoder, capsys):
+    args = ["estimate-stock", str(decoder), "--all-blocks", "--max-rows", "11"]
+    assert main(args) == 0
+    ordinary = json.loads(capsys.readouterr().out)
+    assert main([*args, "--headers-only"]) == 0
+    header = json.loads(capsys.readouterr().out)
+    source = header.pop("source")
+    assert source == inspect_stock_model(decoder)
+    assert not source["payload_verified"]
+    assert "model_sha256" not in source
+    verified = inspect_stock_model(decoder, verify_weights=True)
+    assert (
+        main(
+            [*args, "--with-source", "--expect-model-sha256", verified["model_sha256"]]
+        )
+        == 0
+    )
+    checked = json.loads(capsys.readouterr().out)
+    assert checked.pop("source") == verified
+    assert ordinary == header == checked
+
+
+@pytest.mark.parametrize(
+    "flags,message",
+    [
+        (["--headers-only", "--with-source"], "not allowed"),
+        (["--headers-only", "--expect-model-sha256", "0" * 64], "cannot verify"),
+        (
+            ["--headers-only", "--input-profile", "missing"],
+            "cannot use --input-profile",
+        ),
+        (["--with-source", "--input-profile", "missing"], "cannot use --input-profile"),
+        (["--headers-only", "--max-profile-bytes", "64"], "require --input-profile"),
+        (["--with-source", "--expect-model-sha256", "0" * 64], "does not match"),
+    ],
+)
+def test_inventory_pricing_requires_consistent_verification_choices(
+    decoder, capsys, flags, message
+):
+    with pytest.raises(SystemExit) as error:
+        main(["estimate-stock", str(decoder), "--all-blocks", *flags])
+    output = capsys.readouterr()
+    assert error.value.code == 2 and output.out == ""
+    assert message in output.err

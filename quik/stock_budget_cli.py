@@ -13,7 +13,7 @@ from .model_calibration import LayerCalibrationOptions
 from .profile_cli import add_profile_selection, profile_arguments
 from .stock_budget import StockPrecisionPlan, estimate_stock_budget, plan_stock_budget
 from .stock_calibration import _DEFAULT_SAMPLE_BYTES
-from .stock_inspection import _source_arguments, _source_options
+from .stock_inspection import _source_arguments, _source_options, inspect_stock_model
 from .text_cli import _split_arguments
 from .transformers_cli import _json_file
 
@@ -66,8 +66,24 @@ def _plan_args(args):
 
 
 def _estimate(args):
-    estimate = estimate_stock_budget(args.source, **_plan_args(args))
-    print(json.dumps(estimate.report(), indent=2, allow_nan=False))
+    if args.headers_only and args.expect_model_sha256 is not None:
+        raise ValueError("--headers-only cannot verify --expect-model-sha256")
+    if args.headers_only or args.with_source:
+        if args.input_profile is not None:
+            raise ValueError("Source inventory pricing cannot use --input-profile")
+        options = _plan_args(args)
+        plan = options.pop("layers")
+        inventory = inspect_stock_model(
+            args.source,
+            precision_plan=plan,
+            verify_weights=args.with_source,
+            **options,
+        )
+        report = inventory.pop("precision")
+        report["source"] = inventory
+    else:
+        report = estimate_stock_budget(args.source, **_plan_args(args)).report()
+    print(json.dumps(report, indent=2, allow_nan=False))
 
 
 def _search(args):
@@ -176,6 +192,17 @@ def add_stock_budget_commands(commands):
         help="Price a precision menu without reading calibration examples.",
     )
     _menu_arguments(estimate)
+    source = estimate.add_mutually_exclusive_group()
+    source.add_argument(
+        "--headers-only",
+        action="store_true",
+        help="Include the source inventory and skip tensor payload verification.",
+    )
+    source.add_argument(
+        "--with-source",
+        action="store_true",
+        help="Include the verified source inventory and full model SHA-256.",
+    )
     estimate.set_defaults(handler=_estimate)
 
     search = commands.add_parser(
