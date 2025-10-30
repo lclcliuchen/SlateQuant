@@ -6,6 +6,8 @@ from io import BytesIO
 import pytest
 import torch
 
+from quik import inspect_stock_model, stock_import
+from quik.profiles import _layer_digest
 from quik.stock_import import _stream_tensor, _Tensor
 
 
@@ -31,3 +33,64 @@ def test_layer_hash_tracks_widened_values_independently_of_wire_bytes(
         assert result == sha256(raw).digest()
         reference.update(stored.float().numpy().astype("<f4").tobytes())
     assert digest.hexdigest() == reference.hexdigest()
+
+
+def _save_gpt2(path, dtype, sharded):
+    tr = pytest.importorskip("transformers")
+    pytest.importorskip("safetensors.torch")
+    config = tr.GPT2Config(
+        vocab_size=17,
+        n_positions=16,
+        n_layer=1,
+        n_embd=16,
+        n_head=2,
+    )
+    with torch.random.fork_rng(devices=[]):
+        torch.random.default_generator.manual_seed(98984)
+        model = tr.GPT2LMHeadModel(config).eval().to(dtype)
+    model.save_pretrained(
+        path,
+        safe_serialization=True,
+        max_shard_size="1KB" if sharded else "1MB",
+    )
+    return model.float()
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("sharded", [False, True])
+def test_stream_orders_registered_weights_before_bias_and_verifies_each_record_once(
+    tmp_path, monkeypatch, dtype, sharded
+):
+    dense = _save_gpt2(tmp_path, dtype, sharded)
+    reference = inspect_stock_model(tmp_path, verify_weights=True)
+    assert (reference["safetensors"]["shards"] > 1) == sharded
+    names = ("transformer.h.0.attn.c_attn", "transformer.h.0.mlp.c_proj")
+    expected = {name: _layer_digest(dense.get_submodule(name)) for name in names}
+    visits = []
+    original = stock_import._stream_tensor
+
+    def observe(stream, tensor, target, scratch, checksum, **options):
+        visits.append(tensor.name)
+        assert target is None
+        return original(stream, tensor, target, scratch, checksum, **options)
+
+    monkeypatch.setattr(stock_import, "_stream_tensor", observe)
+    monkeypatch.setattr(stock_import, "_IO_BYTES", 64)
+    with stock_import._open_stock_template(
+        tmp_path, max_template_bytes=1 << 20, max_tensor_bytes=1 << 20
+    ) as (directory, source, model, state, counts):
+        checks = {
+            name: (model.get_submodule(name), pin) for name, pin in expected.items()
+        }
+        result, _ = stock_import._load_weights(
+            directory, source, state, counts, fingerprint=True, profile_checks=checks
+        )
+        assert result == reference["model_sha256"]
+        assert sorted(visits) == sorted(source.records)
+        for name in names:
+            assert visits.index(name + ".weight") < visits.index(name + ".bias")
+        stale = {names[0]: (model.get_submodule(names[0]), "0" * 64)}
+        with pytest.raises(ValueError, match="does not match projection"):
+            stock_import._load_weights(
+                directory, source, state, counts, profile_checks=stale
+            )

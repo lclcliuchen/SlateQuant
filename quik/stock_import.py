@@ -430,29 +430,70 @@ def _check_model_pin(expected):
         raise ValueError("Expected a lowercase stock model SHA-256")
 
 
+def _weight_passes(shards, state, deferred):
+    """Visit all selected weights before their biases, reading each record once."""
+    if not deferred:
+        for shard in shards:
+            yield shard, shard.tensors
+        return
+    for late in (False, True):
+        for shard in shards:
+            records = [
+                tensor
+                for tensor in shard.tensors
+                if (id(state[tensor.name]) in deferred) == late
+            ]
+            if records:
+                yield shard, records
+
+
 def _load_weights(
-    directory, source, state, counts, *, fingerprint=False, expected=None
+    directory,
+    source,
+    state,
+    counts,
+    *,
+    fingerprint=False,
+    expected=None,
+    profile_checks=None,
 ):
     """Stream each record once. Meta destinations receive validation only."""
     loaded = {}
+    checks = {}
+    updates = {}
+    deferred = set()
+    for name, (layer, pin) in (profile_checks or {}).items():
+        digest = hashlib.sha256()
+        checks[name] = (digest, pin)
+        updates[id(layer.weight)] = digest
+        if layer.bias is not None:
+            updates[id(layer.bias)] = digest
+            deferred.add(id(layer.bias))
     shards = source.shards
     largest = max(
         tensor.stop - tensor.start for shard in shards for tensor in shard.tensors
     )
     scratch = memoryview(bytearray(min(_IO_BYTES, largest)))
-    for shard in shards:
+    for shard, records in _weight_passes(shards, state, deferred):
         with _LocalFile(directory, shard.name, shard.revision).open("rb") as stream:
-            stream.seek(shard.data_offset)
-            for tensor in shard.tensors:
+            position = None
+            for tensor in records:
+                if position != tensor.start:
+                    stream.seek(shard.data_offset + tensor.start)
+                position = tensor.stop
                 target = state[tensor.name]
                 identifier = id(target)
                 first = identifier not in loaded
+                options = {}
+                if first and identifier in updates:
+                    options["layer_digest"] = updates[identifier]
                 digest = _stream_tensor(
                     stream,
                     tensor,
                     target.view(-1) if first and not target.is_meta else None,
                     scratch,
                     fingerprint or expected is not None or counts[identifier] > 1,
+                    **options,
                 )
                 if first:
                     loaded[identifier] = digest
@@ -460,6 +501,9 @@ def _load_weights(
                     raise ValueError(
                         f"Conflicting Safetensors values for tied model tensor {tensor.name!r}"
                     )
+    for name, (digest, pin) in checks.items():
+        if digest.hexdigest() != pin:
+            raise ValueError(f"Input profile does not match projection {name!r}")
     if fingerprint or expected is not None:
         entries = _tensor_entries(source, state, loaded)
         actual = _model_fingerprint(source, entries)
