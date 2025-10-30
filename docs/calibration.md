@@ -1,6 +1,6 @@
 # Calibration and evaluation
 
-[Project guide](../README.md) · [Local decoder workflow](stock-models.md)
+[Project guide](../README.md) · [Local decoder workflow](stock-models.md) · [Held-out and shifted input experiment](cpu-calibration-experiment.md)
 
 ## Calibrate a model in one pass
 
