@@ -27,7 +27,13 @@ from .causal import _window_sizes, iter_causal_windows
 from .checkpoint import _DEFAULT_TENSOR_LIMIT
 from .generation import _configuration
 from .model_calibration import LayerCalibrationOptions, _positive_integer
-from .profile_selection import _profile_choices, _profile_pin, _profile_source
+from .profile_selection import (
+    _profile_choices,
+    _profile_metric,
+    _profile_pin,
+    _profile_requirements,
+    _profile_source,
+)
 from .split_validation import open_token_split
 from .stock_blocks import StockBlockPlan
 from .stock_calibration import _DEFAULT_SAMPLE_BYTES, _backbone, _inputs, _stock_prefix
@@ -36,7 +42,6 @@ from .stock_import import (
     _check_model_pin,
     _load_weights,
     _open_stock_template,
-    load_stock_model,
     load_verified_stock_model,
 )
 from .transformers_cli import _TEMPLATE_LIMIT, _template_bytes
@@ -81,13 +86,29 @@ def _backbone_choices(model, layers):
     return groups
 
 
-def _price_meta_targets(model, layers, max_rows):
+def _price_meta_targets(model, layers, max_rows, input_profiles=None):
     """Use the same named layer menu and cost model as the allocation search."""
     choices = _option_mapping(_backbone_choices(model, layers))
-    _, estimate = _precision_layout(
+    targets, estimate = _precision_layout(
         model, choices, _template_bytes(model), max_rows, metadata_only=True
     )
-    return estimate
+    checks = {}
+    if input_profiles is not None:
+        for binding, layer, item, _ in _profile_requirements(
+            targets, choices, input_profiles
+        ):
+            checks[binding.name] = (layer, item.parameter_sha256)
+    return estimate, checks
+
+
+def _pricing_profiles(profiles, metric, expected):
+    _check_model_pin(expected)
+    if profiles is None:
+        if metric is not None:
+            raise ValueError("A profile metric requires input profiles")
+        return None, expected
+    _profile_metric(metric)
+    return _profile_source(profiles, expected)
 
 
 def estimate_stock_budget(
@@ -105,39 +126,30 @@ def estimate_stock_budget(
 
     Pass a StockPrecisionPlan or a mapping from layer paths to named choices.
     Validate the full checkpoint, including sharded weights, without
-    materializing decoder parameters. Input profiles additionally require
-    the dense model for parameter checks and residual ranking. Requested
-    and profiled model digests must agree with the source. No token
-    documents are needed.
+    materializing decoder parameters. Verify reused projection fingerprints
+    during the scan. The residual width determines the price. Ranking the
+    actual columns happens during fitting. Requested and profiled model
+    digests must agree with the source. No token documents are needed.
     """
-    if input_profiles is None:
-        _check_model_pin(expected_model_sha256)
-        max_rows = _positive_integer(max_rows, "Sample capacity")
-        if profile_metric is not None:
-            raise ValueError("A profile metric requires input profiles")
-        with _open_stock_template(
-            source,
-            max_template_bytes=max_template_bytes,
-            max_tensor_bytes=max_tensor_bytes,
-        ) as (directory, inventory, model, state, counts):
-            estimate = _price_meta_targets(model, layers, max_rows)
-            _load_weights(
-                directory, inventory, state, counts, expected=expected_model_sha256
-            )
-            return estimate
-    input_profiles, expected_model_sha256 = _profile_source(
-        input_profiles, expected_model_sha256
+    max_rows = _positive_integer(max_rows, "Sample capacity")
+    input_profiles, expected_model_sha256 = _pricing_profiles(
+        input_profiles, profile_metric, expected_model_sha256
     )
-    model = load_stock_model(
+    with _open_stock_template(
         source,
         max_template_bytes=max_template_bytes,
         max_tensor_bytes=max_tensor_bytes,
-        expected_model_sha256=expected_model_sha256,
-    )
-    choices, _ = _profile_choices(
-        model, _backbone_choices(model, layers), input_profiles, profile_metric
-    )
-    return estimate_precision_budget(model, choices, max_rows=max_rows)
+    ) as (directory, inventory, model, state, counts):
+        estimate, checks = _price_meta_targets(model, layers, max_rows, input_profiles)
+        _load_weights(
+            directory,
+            inventory,
+            state,
+            counts,
+            expected=expected_model_sha256,
+            profile_checks=checks,
+        )
+        return estimate
 
 
 @dataclass(frozen=True)

@@ -147,9 +147,8 @@ def inspect_stock_model(
             "geometry": _geometry(model),
         }
         if precision_plan is not None:
-            report["precision"] = _price_meta_targets(
-                model, precision_plan, max_rows
-            ).report()
+            estimate, _ = _price_meta_targets(model, precision_plan, max_rows)
+            report["precision"] = estimate.report()
         entries = None
         if verify_weights:
             report["model_sha256"], entries = _load_weights(

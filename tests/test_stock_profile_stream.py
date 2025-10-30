@@ -1,12 +1,20 @@
 """Validate profile fingerprints while pricing models without dense storage."""
 
+from dataclasses import replace
 from hashlib import sha256
 from io import BytesIO
 
 import pytest
 import torch
 
-from quik import inspect_stock_model, stock_import
+from quik import (
+    LayerCalibrationOptions,
+    estimate_precision_budget,
+    estimate_stock_budget,
+    inspect_stock_model,
+    profile_model_inputs,
+    stock_import,
+)
 from quik.profiles import _layer_digest
 from quik.stock_import import _stream_tensor, _Tensor
 
@@ -94,3 +102,44 @@ def test_stream_orders_registered_weights_before_bias_and_verifies_each_record_o
             stock_import._load_weights(
                 directory, source, state, counts, profile_checks=stale
             )
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+def test_profiled_pricing_verifies_bound_parameters_without_a_dense_decoder(
+    tmp_path, dtype, monkeypatch
+):
+    model = _save_gpt2(tmp_path, dtype, True)
+    name = "transformer.h.0.attn.c_attn"
+    profiles = profile_model_inputs(model, [name], [torch.arange(8).reshape(1, 8)])
+    choices = {
+        name: {
+            "baseline": None,
+            "few": LayerCalibrationOptions(keep=2),
+            "many": LayerCalibrationOptions(keep_fraction=0.25),
+            "fixed": LayerCalibrationOptions(residual_columns=(2, 6)),
+        }
+    }
+    expected = estimate_precision_budget(model, choices, max_rows=32)
+    identity = inspect_stock_model(tmp_path, verify_weights=True)["model_sha256"]
+
+    def fail(*args, **kwargs):
+        pytest.fail("Budget scan materialized the decoder")
+
+    monkeypatch.setattr(stock_import, "_build_template", fail)
+    for metric in ("peak", "rms", "weighted-peak", "weighted-rms"):
+        price = estimate_stock_budget(
+            tmp_path,
+            layers=choices,
+            max_rows=32,
+            profile_metric=metric,
+            input_profiles=profiles,
+            expected_model_sha256=identity,
+        )
+        assert price == expected
+    stale = {name: replace(profiles[name], parameter_sha256="f" * 64)}
+    with pytest.raises(ValueError, match="does not match projection"):
+        estimate_stock_budget(tmp_path, layers=choices, input_profiles=stale)
+    with pytest.raises(ValueError, match="weighted-rms"):
+        estimate_stock_budget(
+            tmp_path, layers=choices, input_profiles=profiles, profile_metric="unknown"
+        )

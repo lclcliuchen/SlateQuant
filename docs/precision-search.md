@@ -9,8 +9,8 @@ GPT-2, Llama, Mistral, OPT and Falcon.
 
 ## Choose which bytes to verify
 
-By default, estimation checks every weight and any tied copies. Without
-an input profile it reads the payload in chunks and prices the model using
+By default, estimation checks every weight and any tied copies. It reads
+the payload in chunks and prices the model using
 only shapes, aliases and dtypes. The model byte limits still apply. The
 full search loads actual decoder weights for calibration and scoring.
 
@@ -22,8 +22,9 @@ full search loads actual decoder weights for calibration and scoring.
   Use that digest with `--expect-model-sha256` in later runs. A requested
   digest is incompatible with a header-only estimate.
 - With `--input-profile`, leave both source reporting flags off. The
-  estimator loads the decoder to validate layer fingerprints and choose
-  residual columns.
+  estimator verifies the parameter fingerprints against streamed FP32
+  values, including widened FP16 and BF16 parameters. The residual width
+  sets the storage price. The search ranks actual columns during fitting.
 
 With a [verified token split](token-splits.md#choose-precision-then-measure-the-saved-checkpoint),
 replace the two document paths and `--held-out` with `--token-split parts`.
