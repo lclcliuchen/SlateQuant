@@ -8,6 +8,7 @@ from struct import pack
 import numpy as np
 import torch
 
+from ._parameter_digest import _digest_tile
 from .model import _SOURCE_TYPES, LinearBinding, _projection_weight, _resolve_targets
 from .model_calibration import (
     _activation_input,
@@ -54,8 +55,7 @@ def _layer_digest(layer):
         for tile in _activation_tiles(tensor.detach(), rows):
             if not torch.isfinite(tile).all():
                 raise ValueError("Profile reference weights must be finite")
-            values = tile.contiguous().numpy().astype("<f4", copy=False)
-            digest.update(memoryview(values).cast("B"))
+            _digest_tile(digest, tile)
     return digest.hexdigest()
 
 

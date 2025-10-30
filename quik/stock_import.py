@@ -16,6 +16,7 @@ import numpy as np
 import torch
 
 from ._members import _open_regular_member
+from ._parameter_digest import _digest_tile
 from ._shards import _MAX_SHARDS, _valid_hash
 from .archive import _unique_object
 from .checkpoint import _DEFAULT_TENSOR_LIMIT, _metadata
@@ -361,7 +362,7 @@ def _bindings(model, records):
     return state, counts
 
 
-def _stream_tensor(stream, tensor, target, scratch, checksum):
+def _stream_tensor(stream, tensor, target, scratch, checksum, *, layer_digest=None):
     digest = hashlib.sha256() if checksum else None
     received = 0
     remaining = tensor.stop - tensor.start
@@ -385,6 +386,8 @@ def _stream_tensor(stream, tensor, target, scratch, checksum):
         ):
             raise ValueError(f"Invalid Safetensors Boolean value in {tensor.name!r}")
         end = received + values.numel()
+        if layer_digest is not None:
+            _digest_tile(layer_digest, values)
         if target is not None:
             target[received:end].copy_(values)
         received = end
