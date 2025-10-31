@@ -21,7 +21,9 @@ full search loads actual decoder weights for calibration and scoring.
 - Use `--with-source` for a verified estimate with the model SHA-256.
   Use that digest with `--expect-model-sha256` in later runs. A requested
   digest is incompatible with a header-only estimate.
-- With `--input-profile`, leave both source reporting flags off. The
+- With `--input-profile`, add `--with-source` to include the metric,
+  projection fingerprints and any fit window ranges. This mode requires
+  the payload and cannot use `--headers-only`. The
   estimator verifies the parameter fingerprints against streamed FP32
   values, including widened FP16 and BF16 parameters. The residual width
   sets the storage price. The search ranks actual columns during fitting.

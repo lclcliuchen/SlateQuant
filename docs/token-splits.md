@@ -146,6 +146,9 @@ menu = {
 }
 Path("sums-menu.json").write_text(json.dumps(menu), encoding="utf-8")
 PY
+quik estimate-stock dense --with-source \
+  --menu sums-menu.json --layer transformer.h.0.attn.c_attn \
+  --input-profile sums.ap > sums-estimate.json
 quik budget-stock dense --token-split parts \
   --expect-split-sha256 696e8f6eeace48869ec0f047883900b0c73a0f2b579e18da6a1c0f4d4e46e352 \
   --menu sums-menu.json --layer transformer.h.0.attn.c_attn \
@@ -167,11 +170,17 @@ def read(name):
 
 split = read("verified.json")
 profile = read("sums-profile.json")
+estimate = read("sums-estimate.json")
 plan = read("sums-search.json")
 score = read("sums-score.json")
 for result in (profile, plan, score):
     assert result["token_split_sha256"] == split["manifest_sha256"]
 assert profile["token_split_role"] == "fit"
+assert estimate["source"]["model_sha256"] == plan["model_sha256"]
+assert estimate["source"]["input_profiles"] == plan["input_profiles"]
+assert estimate["minimum_model_bytes"] == plan["minimum_model_bytes"]
+assert estimate["maximum_model_bytes"] >= plan["measured_model_bytes"]
+assert plan["checkpoint_sha256"] == score["checkpoint_sha256"]
 assert plan["input_profiles"]["window_ranges"] == [[0, 42]]
 assert plan["input_profiles"]["token_split_sha256"] == profile["token_split_sha256"]
 assert plan["input_profiles"]["model_sha256"] == profile["model_sha256"]
