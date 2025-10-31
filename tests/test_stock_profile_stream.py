@@ -143,3 +143,44 @@ def test_profiled_pricing_verifies_bound_parameters_without_a_dense_decoder(
         estimate_stock_budget(
             tmp_path, layers=choices, input_profiles=profiles, profile_metric="unknown"
         )
+
+
+def test_preflight_with_profiles_reports_only_the_bindings_consumed_by_the_menu(
+    tmp_path,
+):
+    model = _save_gpt2(tmp_path, torch.float16, True)
+    names = ("transformer.h.0.attn.c_proj", "transformer.h.0.mlp.c_fc")
+    profiles = profile_model_inputs(model, names, [torch.arange(8).reshape(1, 8)])
+    choices = {
+        names[0]: {"auto": LayerCalibrationOptions(keep=2)},
+        names[1]: {"fixed": LayerCalibrationOptions(residual_columns=(1, 3))},
+    }
+    with pytest.raises(ValueError, match="precision plan"):
+        inspect_stock_model(tmp_path, input_profiles=profiles)
+    with pytest.raises(ValueError, match="requires input profiles"):
+        inspect_stock_model(tmp_path, precision_plan=choices, profile_metric="peak")
+    result = inspect_stock_model(
+        tmp_path, precision_plan=choices, input_profiles=profiles
+    )
+    assert result["payload_verified"]
+    assert (
+        result["model_sha256"]
+        == inspect_stock_model(tmp_path, verify_weights=True)["model_sha256"]
+    )
+    assert result["precision"] == estimate_precision_budget(model, choices).report()
+    assert result["input_profiles"] == {
+        "metric": "weighted-peak",
+        "layers": {
+            names[0]: {
+                "calls": 1,
+                "rows": 8,
+                "parameter_sha256": profiles[names[0]].parameter_sha256,
+            }
+        },
+    }
+    changed = {
+        **profiles,
+        names[0]: replace(profiles[names[0]], parameter_sha256="0" * 64),
+    }
+    with pytest.raises(ValueError, match="does not match projection"):
+        inspect_stock_model(tmp_path, precision_plan=choices, input_profiles=changed)

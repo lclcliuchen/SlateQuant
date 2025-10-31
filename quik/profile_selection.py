@@ -72,6 +72,23 @@ def _profile_requirements(targets, groups, checked):
     return needed
 
 
+def _profile_report(profiles, names, metric):
+    """Share the exact projection scope between estimation and fitting."""
+    layers = {}
+    for name in names:
+        item = profiles[name]
+        layers[name] = {
+            "calls": item.calls,
+            "rows": item.rows,
+            "parameter_sha256": item.parameter_sha256,
+        }
+    origin = next(iter(profiles.values())).origin
+    report = {"metric": _profile_metric(metric), "layers": layers}
+    if origin is not None:
+        report.update(origin.as_dict())
+    return report
+
+
 @torch.no_grad()
 def _profile_choices(model, groups, profiles, metric):
     if profiles is None:
@@ -81,7 +98,7 @@ def _profile_choices(model, groups, profiles, metric):
     metric = _profile_metric(metric)
     checked = _profile_set(profiles, float("inf"))
     updated = {name: dict(row) for name, row in groups.items()}
-    source = {}
+    names = []
     with _evaluation_mode(model):
         _, targets = _resolve_targets(model, groups)
         for binding, layer, item, widths in _profile_requirements(
@@ -89,11 +106,7 @@ def _profile_choices(model, groups, profiles, metric):
         ):
             name = binding.name
             order = _profile_order(binding, layer, item, metric)
-            source[name] = {
-                "calls": item.calls,
-                "rows": item.rows,
-                "parameter_sha256": item.parameter_sha256,
-            }
+            names.append(name)
             for label, keep in widths.items():
                 updated[name][label] = replace(
                     groups[name][label],
@@ -101,11 +114,7 @@ def _profile_choices(model, groups, profiles, metric):
                     keep_fraction=0.0,
                     residual_columns=order[:keep].tolist(),
                 )
-    origin = next(iter(checked.values())).origin
-    report = {"metric": metric, "layers": source}
-    if origin is not None:
-        report.update(origin.as_dict())
-    return updated, report
+    return updated, _profile_report(checked, names, metric)
 
 
 def _profile_layers(model, layers, profiles, metric):

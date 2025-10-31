@@ -7,10 +7,10 @@ from pathlib import Path
 from .checkpoint import _DEFAULT_TENSOR_LIMIT
 from .generation import _configuration
 from .model_calibration import _positive_integer
-from .stock_budget import _price_meta_targets
+from .profile_selection import _profile_report
+from .stock_budget import _price_meta_targets, _pricing_profiles
 from .stock_import import (
     _NAMES,
-    _check_model_pin,
     _load_weights,
     _open_stock_template,
     _tensor_entries,
@@ -104,6 +104,8 @@ def inspect_stock_model(
     verify_weights=False,
     details=False,
     precision_plan=None,
+    input_profiles=None,
+    profile_metric=None,
     max_rows=128,
     expected_model_sha256=None,
     max_template_bytes=_TEMPLATE_LIMIT,
@@ -125,14 +127,23 @@ def inspect_stock_model(
     estimate storage and calibration reservoirs for up to max_rows samples.
     Pricing uses the same source and template as the inventory. Without
     verification the estimate cannot certify any weight values.
+    Input profiles require a menu and always enable a full weight scan.
     """
     if type(verify_weights) is not bool:
         raise ValueError("verify_weights must be a Boolean")
     if type(details) is not bool:
         raise ValueError("details must be a Boolean")
-    _check_model_pin(expected_model_sha256)
+    if input_profiles is not None and precision_plan is None:
+        raise ValueError("Input profiles require a precision plan")
+    input_profiles, expected_model_sha256 = _pricing_profiles(
+        input_profiles, profile_metric, expected_model_sha256
+    )
     max_rows = _positive_integer(max_rows, "Sample capacity")
-    verify_weights = verify_weights or expected_model_sha256 is not None
+    verify_weights = (
+        verify_weights
+        or expected_model_sha256 is not None
+        or input_profiles is not None
+    )
     with _open_stock_template(
         path, max_template_bytes=max_template_bytes, max_tensor_bytes=max_tensor_bytes
     ) as (directory, source, model, state, counts):
@@ -146,9 +157,16 @@ def inspect_stock_model(
             "template": _template(model, state),
             "geometry": _geometry(model),
         }
+        checks = {}
         if precision_plan is not None:
-            estimate, _ = _price_meta_targets(model, precision_plan, max_rows)
+            estimate, checks = _price_meta_targets(
+                model, precision_plan, max_rows, input_profiles
+            )
             report["precision"] = estimate.report()
+            if checks:
+                report["input_profiles"] = _profile_report(
+                    input_profiles, checks, profile_metric
+                )
         entries = None
         if verify_weights:
             report["model_sha256"], entries = _load_weights(
@@ -158,6 +176,7 @@ def inspect_stock_model(
                 counts,
                 fingerprint=True,
                 expected=expected_model_sha256,
+                profile_checks=checks,
             )
         if details:
             if entries is None:
