@@ -627,6 +627,7 @@ def test_estimate_and_search_use_same_profile_menu(
             _TARGET,
             "--menu",
             str(menu),
+            "--with-source",
             *selection,
         ]
     )
@@ -634,6 +635,9 @@ def test_estimate_and_search_use_same_profile_menu(
     destination = tmp_path / "selected"
     main([*args, *selection, "--output", str(destination)])
     chosen = json.loads(capsys.readouterr().out)
+    assert estimate["source"]["payload_verified"] is True
+    assert estimate["source"]["model_sha256"] == chosen["model_sha256"]
+    assert estimate["source"]["input_profiles"] == chosen["input_profiles"]
     assert chosen["input_profiles"]["layers"][_TARGET]["calls"] == 3
     assert chosen["minimum_model_bytes"] == estimate["minimum_model_bytes"]
     assert chosen["measured_model_bytes"] == (
@@ -1003,7 +1007,6 @@ def test_estimate_command_distinguishes_inventory_and_verified_source(decoder, c
             ["--headers-only", "--input-profile", "missing"],
             "cannot use --input-profile",
         ),
-        (["--with-source", "--input-profile", "missing"], "cannot use --input-profile"),
         (["--headers-only", "--max-profile-bytes", "64"], "require --input-profile"),
         (["--with-source", "--expect-model-sha256", "0" * 64], "does not match"),
     ],

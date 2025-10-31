@@ -69,8 +69,8 @@ def _estimate(args):
     if args.headers_only and args.expect_model_sha256 is not None:
         raise ValueError("--headers-only cannot verify --expect-model-sha256")
     if args.headers_only or args.with_source:
-        if args.input_profile is not None:
-            raise ValueError("Source inventory pricing cannot use --input-profile")
+        if args.headers_only and args.input_profile is not None:
+            raise ValueError("--headers-only cannot use --input-profile")
         options = _plan_args(args)
         plan = options.pop("layers")
         inventory = inspect_stock_model(
