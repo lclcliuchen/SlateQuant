@@ -18,6 +18,7 @@ from cpu_experiment import (
 
 from quik import (
     PackedProjection,
+    StockBlockPlan,
     benchmark_cached_continuation,
     iter_cached_scores,
     load_verified_stock_model,
@@ -65,14 +66,15 @@ def _load_decoder(args, context):
 
 def _pack_decoder(dense, args):
     packed = _copy_model(dense, operation="CPU decoder comparison")
-    names = [
-        f"transformer.h.{index}.{projection}"
-        for index in range(dense.config.n_layer)
-        for projection in ("attn.c_attn", "attn.c_proj", "mlp.c_fc", "mlp.c_proj")
-    ]
+    names = [name for group in StockBlockPlan().groups(dense.config) for name in group]
     layers = {}
     for name in names:
         source = packed.get_submodule(name)
+        inputs = (
+            source.in_features
+            if isinstance(source, torch.nn.Linear)
+            else source.weight.shape[0]
+        )
         layers[name] = PackedProjection.from_linear(
             source,
             bits=args.bits,
@@ -81,7 +83,7 @@ def _pack_decoder(dense, args):
             activation_dtype=args.activation_dtype,
             group_size=args.group_size,
             sparsity=args.sparsity,
-            residual_columns=tuple(i for i in (2, 17) if i < source.weight.shape[0]),
+            residual_columns=tuple(i for i in (2, 17) if i < inputs),
         )
     plan_projection_bindings(packed, layers).apply()
     return packed, names
@@ -121,22 +123,21 @@ def _native_histogram(calls):
     ]
 
 
-@torch.no_grad()
-def run(args):
-    warmup, repeats = _counts(args.warmup, args.repeats)
-    if min(args.prompt_length, args.continuation_length, args.prefill_chunk_size) < 1:
-        raise ValueError(
-            "Prompt, continuation and prefill chunk sizes must be positive"
-        )
-    if not 0 <= args.seed < 2**63:
-        raise ValueError("Use a nonnegative 63-bit seed")
-    context = args.prompt_length + args.continuation_length
-    dense, provenance = _load_decoder(args, context)
-    if context > dense.config.n_positions:
-        raise ValueError("The token workload exceeds the GPT-2 context")
-    prompt, continuation, token_source = _tokens(args, context, dense.config.vocab_size)
-    packed, names = _pack_decoder(dense, args)
-    settings = {"context_size": context, "prefill_chunk_size": args.prefill_chunk_size}
+def _compare_paths(
+    packed,
+    dense,
+    prompt,
+    continuation,
+    *,
+    workload,
+    prefill_chunk_size,
+    warmup,
+    repeats,
+):
+    settings = {
+        "context_size": len(prompt) + len(continuation),
+        "prefill_chunk_size": prefill_chunk_size,
+    }
     with torch.autocast("cpu", enabled=False):
         with observe_projections() as default_calls:
             scores = list(iter_cached_scores(packed, prompt, continuation, **settings))
@@ -151,7 +152,7 @@ def run(args):
                 "The packed CPU backends produced different or nonfinite continuation scores"
             )
         options = {
-            "workload": "Fixed local GPT-2 continuation",
+            "workload": workload,
             "warmup": warmup,
             "repeats": repeats,
             **settings,
@@ -170,6 +171,50 @@ def run(args):
         separators=(",", ":"),
         allow_nan=False,
     ).encode("ascii")
+    return {
+        "token_sha256": default["token_sha256"],
+        "exact_backend_scores": len(scores),
+        "packed_score_sha256": sha256(score_bytes).hexdigest(),
+        "packed_scores": score_records,
+        "dense_comparison": default["comparison"],
+        "native_projection_calls": {
+            "default": _native_histogram(default_calls),
+            "torch": _native_histogram(torch_calls),
+        },
+        "paths": {
+            "default": default["candidate"],
+            "dense": default["reference"],
+            "torch": torch_only["candidate"],
+        },
+    }
+
+
+@torch.no_grad()
+def run(args):
+    warmup, repeats = _counts(args.warmup, args.repeats)
+    if min(args.prompt_length, args.continuation_length, args.prefill_chunk_size) < 1:
+        raise ValueError(
+            "Prompt, continuation and prefill chunk sizes must be positive"
+        )
+    if not 0 <= args.seed < 2**63:
+        raise ValueError("Use a nonnegative 63-bit seed")
+    context = args.prompt_length + args.continuation_length
+    dense, provenance = _load_decoder(args, context)
+    if context > dense.config.n_positions:
+        raise ValueError("The token workload exceeds the GPT-2 context")
+    prompt, continuation, token_source = _tokens(args, context, dense.config.vocab_size)
+    packed, names = _pack_decoder(dense, args)
+    comparison = _compare_paths(
+        packed,
+        dense,
+        prompt,
+        continuation,
+        workload="Fixed local GPT-2 continuation",
+        prefill_chunk_size=args.prefill_chunk_size,
+        warmup=warmup,
+        repeats=repeats,
+    )
+    token_sha256 = comparison.pop("token_sha256")
     return {
         "schema": "quik-cpu-decoder-experiment/1",
         "environment": environment(),
@@ -190,26 +235,14 @@ def run(args):
         },
         "tokens": {
             "source": token_source,
-            "sha256": default["token_sha256"],
+            "sha256": token_sha256,
             "prompt_length": len(prompt),
             "continuation_length": len(continuation),
             "prefill_chunk_size": args.prefill_chunk_size,
         },
         "warmup": warmup,
         "repeats": repeats,
-        "exact_backend_scores": len(scores),
-        "packed_score_sha256": sha256(score_bytes).hexdigest(),
-        "packed_scores": score_records,
-        "dense_comparison": default["comparison"],
-        "native_projection_calls": {
-            "default": _native_histogram(default_calls),
-            "torch": _native_histogram(torch_calls),
-        },
-        "paths": {
-            "default": default["candidate"],
-            "dense": default["reference"],
-            "torch": torch_only["candidate"],
-        },
+        **comparison,
     }
 
 
