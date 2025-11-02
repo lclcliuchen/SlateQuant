@@ -24,6 +24,7 @@ loss and stream greedy decoding.
 | Measure projection latency and fixed-token decoding | [Benchmark protocol](docs/benchmarks.md) |
 | Build native or portable wheels and decode single tokens | [CPU inference](docs/cpu.md) |
 | Compare default, Torch and dense calls on the same CPU inputs | [Projection experiment](docs/cpu-projection-experiment.md) |
+| Compare continuation scores and cache sizes across five model families | [CPU model matrix](docs/cpu-model-matrix.md) |
 | Install GPU dependencies and select a CUDA execution path | [CUDA inference](docs/cuda.md) |
 | Inspect the bytes used by dense and 2:4 projection bundles | [Storage format](docs/format.md) |
 
