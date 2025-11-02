@@ -306,11 +306,17 @@ def _projection_record(name, layer):
         layer.bias,
         masks=layer.masks,
     )
+    return _projection_metadata(
+        name, layer.shape, layer.residual_columns.numel(), layer.bias is not None
+    )
+
+
+def _projection_metadata(name, shape, residual_count, has_bias):
     return {
         "name": name,
-        "shape": asdict(layer.shape),
-        "residual_count": layer.residual_columns.numel(),
-        "bias": layer.bias is not None,
+        "shape": asdict(shape),
+        "residual_count": residual_count,
+        "bias": has_bias,
     }
 
 
@@ -381,6 +387,22 @@ def _read_tensor(stream, tensor, digest):
             block[:] = memoryview(_little_endian(block, width)).cast("B")
 
 
+def _checkpoint_manifest(model, modules, projections, tensors):
+    """Encode the complete structural declaration with canonical JSON spacing."""
+    manifest = {
+        "schema": _SCHEMA,
+        "modules": modules,
+        "projections": projections,
+        "tensors": tensors,
+    }
+    architecture = _model_architecture(model)
+    if architecture is not None:
+        _validate_architecture(architecture)
+        manifest["schema"] = _ARCHITECTURE_SCHEMA
+        manifest["architecture"] = architecture
+    return _metadata(manifest)
+
+
 def _checkpoint_layout(packed_model, maximum):
     groups = _module_groups(packed_model)
     packed = {
@@ -399,18 +421,9 @@ def _checkpoint_layout(packed_model, maximum):
     expected = _wire_size(records, _projection_descriptions(projections))
     if expected > maximum:
         raise ValueError("Checkpoint tensor payload exceeds the configured byte limit")
-    manifest = {
-        "schema": _SCHEMA,
-        "modules": _topology(groups, packed),
-        "projections": projections,
-        "tensors": records,
-    }
-    architecture = _model_architecture(packed_model)
-    if architecture is not None:
-        _validate_architecture(architecture)
-        manifest["schema"] = _ARCHITECTURE_SCHEMA
-        manifest["architecture"] = architecture
-    encoded = _metadata(manifest)
+    encoded = _checkpoint_manifest(
+        packed_model, _topology(groups, packed), projections, records
+    )
     if len(encoded) > _MANIFEST_LIMIT:
         raise ValueError("Checkpoint manifest exceeds the supported size")
     return packed, inventory, encoded, expected
