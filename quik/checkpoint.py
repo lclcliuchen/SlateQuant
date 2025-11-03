@@ -180,7 +180,7 @@ def _check_storage(tensors):
         raise ValueError("Distinct registered checkpoint tensors share storage")
 
 
-def _tensor_inventory(groups, excluded):
+def _tensor_inventory(groups, excluded, *, metadata_only=False):
     tensors = {}
     for paths, module in groups:
         if paths[0] in excluded:
@@ -204,15 +204,18 @@ def _tensor_inventory(groups, excluded):
         if (
             type(tensor) not in (torch.Tensor, nn.Parameter)
             or nn.parameter.is_lazy(tensor)
-            or tensor.device.type != "cpu"
+            or tensor.device.type != ("meta" if metadata_only else "cpu")
             or tensor.layout != torch.strided
             or not tensor.is_contiguous()
             or tensor.is_neg()
             or tensor.dtype not in _DTYPES
         ):
+            requirement = (
+                "contiguous meta" if metadata_only else "materialized contiguous CPU"
+            )
             raise ValueError(
                 f"Unsupported registered tensor at {canonical[0][:2]!r}; "
-                "checkpoint tensors must be materialized contiguous CPU tensors of a supported dtype"
+                f"checkpoint tensors must be {requirement} tensors of a supported dtype"
             )
         inventory.append(
             (
@@ -224,7 +227,8 @@ def _tensor_inventory(groups, excluded):
                 tensor,
             )
         )
-    _check_storage(tensor for _, tensor in inventory)
+    if not metadata_only:
+        _check_storage(tensor for _, tensor in inventory)
     return sorted(inventory, key=lambda entry: entry[0]["aliases"])
 
 
