@@ -235,6 +235,12 @@ class _ActivationReservoir:
 
 
 def _packing_options(binding, options):
+    _, keep, arguments = _packing_spec(binding, options)
+    return keep, arguments
+
+
+def _packing_spec(binding, options):
+    """Resolve geometry, residual width and calibration arguments together."""
     if not isinstance(options, LayerCalibrationOptions):
         raise TypeError(f"Expected LayerCalibrationOptions for {binding.name!r}")
     layout = {
@@ -247,7 +253,7 @@ def _packing_options(binding, options):
         layout["activation_dtype"] = options.activation_dtype
     if options.activation_bits is not None:
         layout["activation_bits"] = options.activation_bits
-    ProjectionShape(binding.inputs, binding.outputs, **layout)
+    shape = ProjectionShape(binding.inputs, binding.outputs, **layout)
     keep = _residual_count(
         binding.inputs,
         options.keep,
@@ -273,14 +279,18 @@ def _packing_options(binding, options):
         options.gptq_damping,
         options.sparsity,
     )
-    return keep, {
-        **layout,
-        "sparsity_selection": selection,
-        "weight_method": options.weight_method,
-        "gptq_block_size": block_size,
-        "gptq_damping": damping,
-        "residual_selection": options.residual_selection,
-    }
+    return (
+        shape,
+        keep,
+        {
+            **layout,
+            "sparsity_selection": selection,
+            "weight_method": options.weight_method,
+            "gptq_block_size": block_size,
+            "gptq_damping": damping,
+            "residual_selection": options.residual_selection,
+        },
+    )
 
 
 def _calibration_settings(max_rows, max_batches, seed, batch_rows, forward):

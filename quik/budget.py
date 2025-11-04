@@ -10,6 +10,7 @@ import torch
 from torch import nn
 
 from ._model_copy import _copy_model
+from .archive import _arrays
 from .causal import _registered_payload
 from .evaluation import _payload_bytes, _storage_report, _tolerance
 from .model import _resolve_targets, plan_projection_bindings
@@ -18,13 +19,13 @@ from .model_calibration import (
     _copy_evaluation_batch,
     _forwards,
     _output_tensor,
-    _packing_options,
+    _packing_spec,
     _positive_integer,
     _run_batch,
     _sample_capacity,
     calibrate_model,
 )
-from .projection import PackedProjection, ProjectionShape, _integer
+from .projection import PackedProjection, _integer
 
 
 @dataclass(frozen=True)
@@ -259,21 +260,11 @@ def _fixed_payload(model, targets):
 def _estimated_payload(binding, layer, option, max_rows):
     if option is None:
         return _payload_bytes(layer.weight) + _payload_bytes(layer.bias), 0
-    keep, _ = _packing_options(binding, option)
-    shape = ProjectionShape(
-        binding.inputs,
-        binding.outputs,
-        bits=option.bits,
-        group_size=option.group_size,
-        sparsity=option.sparsity,
-        activation_mode=option.activation_mode,
-        activation_dtype=option.activation_dtype,
-        activation_bits=option.activation_bits,
+    shape, keep, _ = _packing_spec(binding, option)
+    size = sum(
+        prod(dimensions) * dtype.itemsize
+        for _, dtype, dimensions in _arrays(shape, keep, binding.has_bias)
     )
-    size = prod(shape.code_shape) + 4 * shape.outputs * shape.groups
-    size += keep * (8 + 4 * shape.outputs) + _payload_bytes(layer.bias)
-    if shape.sparsity == "2:4":
-        size += prod(shape.mask_shape)
     return size, _sample_capacity(binding, option, keep, max_rows)
 
 
