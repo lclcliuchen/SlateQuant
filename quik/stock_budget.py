@@ -17,6 +17,7 @@ from ._token_records import (
     iter_stock_token_documents,
 )
 from .budget import (
+    PrecisionBudgetEstimate,
     PrecisionBudgetResult,
     _option_mapping,
     _plan_precision_budget,
@@ -25,6 +26,7 @@ from .budget import (
 )
 from .causal import _window_sizes, iter_causal_windows
 from .checkpoint import _DEFAULT_TENSOR_LIMIT
+from .checkpoint_pricing import _checkpoint_menu
 from .generation import _configuration
 from .model_calibration import LayerCalibrationOptions, _positive_integer
 from .profile_selection import (
@@ -86,6 +88,17 @@ def _backbone_choices(model, layers):
     return groups
 
 
+@dataclass(frozen=True)
+class _StockPricing:
+    estimate: PrecisionBudgetEstimate
+    checks: dict
+    targets: tuple
+    choices: dict
+
+    def checkpoints(self, model):
+        return _checkpoint_menu(model, self.choices, self.targets, self.estimate)
+
+
 def _price_meta_targets(model, layers, max_rows, input_profiles=None):
     """Use the same named layer menu and cost model as the allocation search."""
     choices = _option_mapping(_backbone_choices(model, layers))
@@ -98,7 +111,7 @@ def _price_meta_targets(model, layers, max_rows, input_profiles=None):
             targets, choices, input_profiles
         ):
             checks[binding.name] = (layer, item.parameter_sha256)
-    return estimate, checks
+    return _StockPricing(estimate, checks, targets, choices)
 
 
 def _pricing_profiles(profiles, metric, expected):
@@ -140,16 +153,16 @@ def estimate_stock_budget(
         max_template_bytes=max_template_bytes,
         max_tensor_bytes=max_tensor_bytes,
     ) as (directory, inventory, model, state, counts):
-        estimate, checks = _price_meta_targets(model, layers, max_rows, input_profiles)
+        pricing = _price_meta_targets(model, layers, max_rows, input_profiles)
         _load_weights(
             directory,
             inventory,
             state,
             counts,
             expected=expected_model_sha256,
-            profile_checks=checks,
+            profile_checks=pricing.checks,
         )
-        return estimate
+        return pricing.estimate
 
 
 @dataclass(frozen=True)

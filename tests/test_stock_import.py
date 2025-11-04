@@ -11,11 +11,14 @@ import torch
 
 from quik import (
     LayerCalibrationOptions,
+    PackedProjection,
     StockPrecisionPlan,
     estimate_precision_budget,
     estimate_stock_budget,
     inspect_stock_model,
     load_verified_stock_model,
+    plan_projection_bindings,
+    save_model_checkpoint,
     stock_import,
 )
 from quik.cli import main
@@ -945,3 +948,58 @@ def test_stock_pricing_streams_weights_and_matches_materialized_layout(
     assert sorted(visited) == sorted(
         json.loads((tmp_path / _INDEX).read_bytes())["weight_map"]
     )
+
+
+@pytest.mark.parametrize("family", ["gpt2", "llama", "mistral", "opt", "falcon"])
+def test_checkpoint_price_matches_real_mixed_precision_model(tmp_path, family):
+    source = tmp_path / "source"
+    dense = _model(family)
+    _save(dense, source)
+    choices = {
+        "dense": None,
+        "narrow": LayerCalibrationOptions(
+            bits=4, group_size=8, keep=2, activation_bits=4
+        ),
+        "wide": LayerCalibrationOptions(bits=8, group_size=16, sparsity="2:4"),
+    }
+    plan = StockPrecisionPlan(choices)
+    names = list(plan.expand(dense.config))
+    selected = {name: tuple(choices)[i % 3] for i, name in enumerate(names)}
+    predicted = inspect_stock_model(
+        source, precision_plan=plan, checkpoint_allocation=selected
+    )
+    assert not predicted["payload_verified"]
+    prices = predicted["precision"]
+    cost = prices["checkpoint"]
+    packed = {}
+    for name, label in selected.items():
+        option = choices[label]
+        if option is not None:
+            packed[name] = PackedProjection.from_linear(
+                dense.get_submodule(name),
+                bits=option.bits,
+                group_size=option.group_size,
+                activation_bits=option.activation_bits,
+                sparsity=option.sparsity,
+                residual_columns=(0, 1) if option.keep else (),
+            )
+    plan_projection_bindings(dense, packed).apply()
+    target = tmp_path / "saved"
+    save_model_checkpoint(target, dense)
+    wire = target.read_bytes()
+    metadata = int.from_bytes(wire[8:16], "little")
+    assert cost["manifest_bytes"] == metadata
+    assert cost["tensor_bytes"] == len(wire) - 48 - metadata
+    assert (
+        prices["minimum_model_bytes"]
+        <= cost["tensor_bytes"]
+        <= prices["maximum_model_bytes"]
+    )
+    assert cost["checkpoint_bytes"] == len(wire)
+    assert cost["packed_projections"] == len(packed)
+    assert cost["manifest_within_limit"] is True
+
+
+def test_checkpoint_allocation_needs_a_menu_before_opening_the_source():
+    with pytest.raises(ValueError, match="requires a precision plan"):
+        inspect_stock_model("missing", checkpoint_allocation={})

@@ -104,6 +104,7 @@ def inspect_stock_model(
     verify_weights=False,
     details=False,
     precision_plan=None,
+    checkpoint_allocation=None,
     input_profiles=None,
     profile_metric=None,
     max_rows=128,
@@ -128,6 +129,9 @@ def inspect_stock_model(
     Pricing uses the same source and template as the inventory. Without
     verification the estimate cannot certify any weight values.
     Input profiles require a menu and always enable a full weight scan.
+    An explicit checkpoint_allocation maps each selected layer to a menu
+    label. It adds exact manifest and logical checkpoint sizes to the
+    estimate. An entirely dense assignment has no packed checkpoint.
     """
     if type(verify_weights) is not bool:
         raise ValueError("verify_weights must be a Boolean")
@@ -135,6 +139,8 @@ def inspect_stock_model(
         raise ValueError("details must be a Boolean")
     if input_profiles is not None and precision_plan is None:
         raise ValueError("Input profiles require a precision plan")
+    if checkpoint_allocation is not None and precision_plan is None:
+        raise ValueError("Checkpoint allocation requires a precision plan")
     input_profiles, expected_model_sha256 = _pricing_profiles(
         input_profiles, profile_metric, expected_model_sha256
     )
@@ -159,10 +165,15 @@ def inspect_stock_model(
         }
         checks = {}
         if precision_plan is not None:
-            estimate, checks = _price_meta_targets(
+            pricing = _price_meta_targets(
                 model, precision_plan, max_rows, input_profiles
             )
-            report["precision"] = estimate.report()
+            checks = pricing.checks
+            report["precision"] = pricing.estimate.report()
+            if checkpoint_allocation is not None:
+                report["precision"]["checkpoint"] = pricing.checkpoints(model).measure(
+                    checkpoint_allocation
+                )
             if checks:
                 report["input_profiles"] = _profile_report(
                     input_profiles, checks, profile_metric
