@@ -1,0 +1,108 @@
+"""Price exact logical checkpoint lengths from registered layer geometry."""
+
+from collections import defaultdict
+from collections.abc import Mapping
+from dataclasses import dataclass
+from types import MappingProxyType
+
+from .checkpoint import (
+    _MANIFEST_LIMIT,
+    _checkpoint_manifest,
+    _checkpoint_size,
+    _metadata,
+    _module_groups,
+    _projection_metadata,
+    _tensor_inventory,
+    _topology,
+)
+from .model_calibration import _packing_spec
+
+
+@dataclass(frozen=True)
+class _Choice:
+    packed: bool
+    tensor_bytes: int
+    entry_bytes: int
+
+
+@dataclass(frozen=True)
+class _CheckpointMenu:
+    fixed_tensor_bytes: int
+    fixed_entry_bytes: int
+    fixed_records: bool
+    choices: Mapping[str, Mapping[str, _Choice]]
+
+    def measure(self, allocation):
+        """Price one complete assignment including framing, metadata and checksum."""
+        if (
+            not isinstance(allocation, Mapping)
+            or allocation.keys() != self.choices.keys()
+        ):
+            raise ValueError("Allocation must select exactly one choice per layer")
+        tensors = self.fixed_tensor_bytes
+        entries = self.fixed_entry_bytes
+        packed = 0
+        for name, options in self.choices.items():
+            label = allocation[name]
+            if not isinstance(label, str) or label not in options:
+                raise ValueError(f"Unknown precision choice for {name!r}")
+            choice = options[label]
+            packed += choice.packed
+            tensors += choice.tensor_bytes
+            entries += choice.entry_bytes
+        # Every record was charged one separator. The first entry in each
+        # nonempty array replaces an empty array and needs no separator.
+        registered = self.fixed_records or packed < len(self.choices)
+        manifest = entries - int(registered) - 1 if packed else None
+        total = (
+            tensors + manifest + _checkpoint_size(b"", 0)
+            if manifest is not None
+            else None
+        )
+        return {
+            "packed_projections": packed,
+            "tensor_bytes": tensors,
+            "manifest_bytes": manifest,
+            "checkpoint_bytes": total,
+            "manifest_within_limit": manifest is not None
+            and manifest <= _MANIFEST_LIMIT,
+        }
+
+
+def _checkpoint_menu(model, groups, targets, estimate):
+    """Charge each optional dense or packed declaration to a single projection."""
+    modules = _module_groups(model)
+    inventory = _tensor_inventory(modules, set(), metadata_only=True)
+    base = len(_checkpoint_manifest(model, _topology(modules), [], []))
+    owners = {
+        id(tensor): binding.name
+        for binding, layer in targets
+        for tensor in layer.parameters(recurse=False)
+    }
+    dense_entries = defaultdict(int)
+    for record, tensor in inventory:
+        dense_entries[owners.get(id(tensor))] += len(_metadata(record)) + 1
+
+    choices = {}
+    for binding, _ in targets:
+        name = binding.name
+        row = {}
+        for label, option in groups[name].items():
+            if option is None:
+                length = dense_entries[name]
+            else:
+                shape, keep, _ = _packing_spec(binding, option)
+                record = _projection_metadata(
+                    binding.paths[0], shape, keep, binding.has_bias
+                )
+                length = len(_metadata(record)) + 1
+            row[label] = _Choice(
+                option is not None, estimate.layer_bytes[name][label], length
+            )
+        choices[name] = MappingProxyType(row)
+    return _CheckpointMenu(
+        estimate.fixed_model_bytes,
+        base + dense_entries[None],
+        bool(dense_entries[None]),
+        MappingProxyType(choices),
+    )
