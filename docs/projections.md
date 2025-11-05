@@ -1,6 +1,6 @@
 # Pack a projection
 
-[Project guide](../README.md) · [Local decoder workflow](stock-models.md)
+[Project guide](../README.md) · [Local decoder workflow](stock-models.md) · [Shared QKV activations](cpu-qkv-experiment.md)
 
 ## Pack and run a projection
 
