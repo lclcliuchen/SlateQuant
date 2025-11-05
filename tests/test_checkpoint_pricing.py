@@ -1,5 +1,6 @@
 """Check projected storage costs against independently serialized models."""
 
+import json
 from itertools import product
 
 import pytest
@@ -9,12 +10,14 @@ from torch import nn
 from quik import (
     LayerCalibrationOptions,
     PackedProjection,
+    inspect_stock_model,
     plan_projection_bindings,
     save_model_checkpoint,
 )
 from quik.budget import _option_mapping, _precision_layout
 from quik.checkpoint import _module_groups, _tensor_inventory
 from quik.checkpoint_pricing import _checkpoint_menu
+from quik.cli import main
 from quik.transformers_cli import _template_bytes
 
 
@@ -135,3 +138,67 @@ def test_price_rejects_unknown_or_incomplete_assignments():
     for label in ("w8", [], None):
         with pytest.raises(ValueError, match="Unknown precision"):
             prices.measure({"2": label})
+
+
+def test_cli_prices_one_allocation_with_optional_source_receipt(
+    decoder, tmp_path, capsys
+):
+    name = "model.layers.0.mlp.down_proj"
+    path = tmp_path / "allocation.json"
+    allocation = {name: "w4a4"}
+    path.write_text(json.dumps(allocation))
+    args = ["estimate-stock", str(decoder), "--layer", name, "--allocation", str(path)]
+    assert main(args) == 0
+    ordinary = json.loads(capsys.readouterr().out)
+    assert ordinary["allocation"] == allocation
+    assert "source" not in ordinary
+    assert (
+        ordinary["checkpoint"]["tensor_bytes"]
+        == ordinary["fixed_model_bytes"] + ordinary["layer_bytes"][name]["w4a4"]
+    )
+    assert (
+        ordinary["checkpoint"]["checkpoint_bytes"]
+        > ordinary["checkpoint"]["tensor_bytes"]
+    )
+    for flag, verified in (("--headers-only", False), ("--with-source", True)):
+        assert main([*args, flag]) == 0
+        checked = json.loads(capsys.readouterr().out)
+        assert checked.pop("source") == inspect_stock_model(
+            decoder, verify_weights=verified
+        )
+        assert checked == ordinary
+    with pytest.raises(SystemExit):
+        main([*args, "--expect-model-sha256", "0" * 64])
+    assert capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize(
+    "raw,reason",
+    [
+        ("null", "nonempty JSON object"),
+        ("[]", "nonempty JSON object"),
+        ('{"x":"w4a4","x":5}', "Invalid allocation JSON"),
+        ('{"other":"w4a4"}', "exactly one"),
+        ('{"model.layers.0.mlp.down_proj":"bad"}', "Unknown precision"),
+        (" " * (1 << 20) + "{}", "JSON byte limit"),
+    ],
+)
+def test_invalid_allocation_is_not_treated_as_an_ordinary_estimate(
+    decoder, tmp_path, capsys, raw, reason
+):
+    path = tmp_path / "selection"
+    path.write_text(raw)
+    with pytest.raises(SystemExit) as error:
+        main(
+            [
+                "estimate-stock",
+                str(decoder),
+                "--allocation",
+                str(path),
+                "--layer",
+                "model.layers.0.mlp.down_proj",
+            ]
+        )
+    error_output = capsys.readouterr()
+    assert error.value.code == 2 and not error_output.out
+    assert reason in error_output.err

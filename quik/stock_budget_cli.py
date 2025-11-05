@@ -18,6 +18,7 @@ from .text_cli import _split_arguments
 from .transformers_cli import _json_file
 
 _MENU_BYTES = 64 << 10
+_ALLOCATION_BYTES = 1 << 20
 
 
 def _read_menu(path):
@@ -68,7 +69,12 @@ def _plan_args(args):
 def _estimate(args):
     if args.headers_only and args.expect_model_sha256 is not None:
         raise ValueError("--headers-only cannot verify --expect-model-sha256")
-    if args.headers_only or args.with_source:
+    allocation = None
+    if args.allocation is not None:
+        allocation = _json_file(args.allocation, _ALLOCATION_BYTES, "allocation")
+        if not isinstance(allocation, dict) or not allocation:
+            raise ValueError("An allocation must be a nonempty JSON object")
+    if args.headers_only or args.with_source or allocation is not None:
         if args.headers_only and args.input_profile is not None:
             raise ValueError("--headers-only cannot use --input-profile")
         options = _plan_args(args)
@@ -76,11 +82,15 @@ def _estimate(args):
         inventory = inspect_stock_model(
             args.source,
             precision_plan=plan,
-            verify_weights=args.with_source,
+            checkpoint_allocation=allocation,
+            verify_weights=not args.headers_only,
             **options,
         )
         report = inventory.pop("precision")
-        report["source"] = inventory
+        if allocation is not None:
+            report["allocation"] = allocation
+        if args.headers_only or args.with_source:
+            report["source"] = inventory
     else:
         report = estimate_stock_budget(args.source, **_plan_args(args)).report()
     print(json.dumps(report, indent=2, allow_nan=False))
@@ -192,6 +202,11 @@ def add_stock_budget_commands(commands):
         help="Price a precision menu without reading calibration examples.",
     )
     _menu_arguments(estimate)
+    estimate.add_argument(
+        "--allocation",
+        type=Path,
+        help="Include checkpoint bytes for a JSON object mapping layer paths to menu labels.",
+    )
     source = estimate.add_mutually_exclusive_group()
     source.add_argument(
         "--headers-only",
