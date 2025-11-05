@@ -113,6 +113,48 @@ print("Checkpoint bytes", selected["measured_checkpoint_bytes"])
 print("Held-out perplexity", loss["dense"]["perplexity"], loss["packed"]["perplexity"])
 ```
 
+## Predict the exact checkpoint size
+
+Choose one menu label for each selected layer. The assignment JSON must
+be a nonempty object of at most 1 MiB. Here the search result supplies a
+known assignment so the predicted number can be checked against a
+published file. Before training, write your proposed labels directly.
+
+```sh
+python - <<'PY'
+import json
+from pathlib import Path
+
+selected = json.loads(Path("selection.json").read_bytes())
+with Path("assignment.json").open("x", encoding="utf-8") as output:
+    json.dump(selected["allocation"], output)
+PY
+quik estimate-stock dense --menu menu.json --block 0 --max-rows 64 \
+  --allocation assignment.json --headers-only > assigned.json
+```
+
+```python
+import json
+from pathlib import Path
+from quik import inspect_model_checkpoint
+
+priced = json.loads(Path("assigned.json").read_bytes())
+saved = inspect_model_checkpoint("chosen")
+receipt = priced["checkpoint"]
+assert receipt["tensor_bytes"] == saved["tensor_bytes"]
+assert receipt["checkpoint_bytes"] == saved["checkpoint_bytes"]
+assert receipt["manifest_bytes"] + 16 == saved["header_bytes"]
+assert receipt["packed_projections"] == saved["projections"]
+assert receipt["manifest_within_limit"]
+```
+
+The calculation includes the compact JSON manifest, framing and checksum
+of a complete checkpoint. Repartitioning leaves this length unchanged.
+File names and the separate shard index are excluded. The encoded manifest
+must fit 4 MiB. An assignment that keeps all layers dense has no portable
+packed representation, so its manifest and checkpoint lengths are null.
+Prices do not predict which choice will score best.
+
 ## Configure a run
 
 - Repeat `--layer` with individual backbone paths, repeat `--block` with
