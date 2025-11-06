@@ -5,6 +5,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 from .checkpoint import _DEFAULT_TENSOR_LIMIT
+from .checkpoint_counts import CheckpointBudget, _count_checkpoints
 from .generation import _configuration
 from .model_calibration import _positive_integer
 from .profile_selection import _profile_report
@@ -105,6 +106,7 @@ def inspect_stock_model(
     details=False,
     precision_plan=None,
     checkpoint_allocation=None,
+    checkpoint_budget=None,
     input_profiles=None,
     profile_metric=None,
     max_rows=128,
@@ -132,6 +134,9 @@ def inspect_stock_model(
     An explicit checkpoint_allocation maps each selected layer to a menu
     label. It adds exact manifest and logical checkpoint sizes to the
     estimate. An entirely dense assignment has no packed checkpoint.
+    Supply a CheckpointBudget to count the labels that fit both byte
+    limits, independently of any explicit checkpoint_allocation. Counts
+    are decimal strings. The count checks storage, not model quality.
     """
     if type(verify_weights) is not bool:
         raise ValueError("verify_weights must be a Boolean")
@@ -141,6 +146,11 @@ def inspect_stock_model(
         raise ValueError("Input profiles require a precision plan")
     if checkpoint_allocation is not None and precision_plan is None:
         raise ValueError("Checkpoint allocation requires a precision plan")
+    if checkpoint_budget is not None:
+        if not isinstance(checkpoint_budget, CheckpointBudget):
+            raise ValueError("checkpoint_budget must be a CheckpointBudget")
+        if precision_plan is None:
+            raise ValueError("Checkpoint counting requires a precision plan")
     input_profiles, expected_model_sha256 = _pricing_profiles(
         input_profiles, profile_metric, expected_model_sha256
     )
@@ -170,9 +180,13 @@ def inspect_stock_model(
             )
             checks = pricing.checks
             report["precision"] = pricing.estimate.report()
+            if checkpoint_allocation is not None or checkpoint_budget is not None:
+                menu = pricing.checkpoints(model)
             if checkpoint_allocation is not None:
-                report["precision"]["checkpoint"] = pricing.checkpoints(model).measure(
-                    checkpoint_allocation
+                report["precision"]["checkpoint"] = menu.measure(checkpoint_allocation)
+            if checkpoint_budget is not None:
+                report["precision"]["checkpoint_counts"] = _count_checkpoints(
+                    menu, checkpoint_budget
                 )
             if checks:
                 report["input_profiles"] = _profile_report(

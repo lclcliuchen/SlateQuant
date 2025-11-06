@@ -6,7 +6,16 @@ from random import Random
 
 import pytest
 
-from quik.checkpoint_counts import CheckpointBudget, _count_checkpoints
+from quik import (
+    CheckpointBudget,
+    LayerCalibrationOptions,
+    PackedProjection,
+    inspect_stock_model,
+    load_stock_model,
+    plan_projection_bindings,
+    save_model_checkpoint,
+)
+from quik.checkpoint_counts import _count_checkpoints
 from quik.checkpoint_pricing import _CheckpointMenu, _Choice
 
 
@@ -108,3 +117,57 @@ def test_require_exact_integer_limits(key):
     for value in invalid:
         with pytest.raises(ValueError, match=key):
             CheckpointBudget(**{key: value})
+
+
+def test_count_selected_storage_against_written_decoders(decoder, tmp_path):
+    options = {
+        "dense": None,
+        "w4": LayerCalibrationOptions(bits=4, group_size=8),
+        "w8": LayerCalibrationOptions(bits=8, group_size=8),
+    }
+    layers = dict.fromkeys(
+        ["model.layers.0.mlp.gate_proj", "model.layers.0.mlp.down_proj"], options
+    )
+    costs = {}
+    for labels in product(options, repeat=2):
+        model = load_stock_model(decoder)
+        packed = {
+            name: PackedProjection.from_linear(
+                model.get_submodule(name), bits=options[label].bits, group_size=8
+            )
+            for name, label in zip(layers, labels, strict=True)
+            if label != "dense"
+        }
+        if packed:
+            plan_projection_bindings(model, packed).apply()
+            path = tmp_path / "-".join(labels)
+            save_model_checkpoint(path, model)
+            wire = path.read_bytes()
+            tensors = len(wire) - int.from_bytes(wire[8:16], "little") - 48
+            costs[labels] = tensors, len(wire)
+
+    for labels, (payload, size) in costs.items():
+        report = inspect_stock_model(
+            decoder,
+            precision_plan=layers,
+            checkpoint_allocation=dict(zip(layers, labels, strict=True)),
+            checkpoint_budget=CheckpointBudget(payload, size),
+        )
+        assert not report["payload_verified"]
+        precision = report["precision"]
+        assert precision["checkpoint"]["tensor_bytes"] == payload
+        assert precision["checkpoint"]["checkpoint_bytes"] == size
+        expected = [s for t, s in costs.values() if t <= payload and s <= size]
+        counts = precision["checkpoint_counts"]
+        assert counts["total_assignments"] == "9"
+        assert counts["all_dense_assignments"] == "1"
+        assert counts["eligible_assignments"] == str(len(expected))
+        assert counts["minimum_checkpoint_bytes"] == min(expected)
+        assert counts["maximum_checkpoint_bytes"] == size
+
+
+def test_counting_requires_limits_and_a_menu_before_source_io(tmp_path):
+    with pytest.raises(ValueError, match="must be a CheckpointBudget"):
+        inspect_stock_model(tmp_path, checkpoint_budget={})
+    with pytest.raises(ValueError, match="requires a precision plan"):
+        inspect_stock_model(tmp_path, checkpoint_budget=CheckpointBudget())

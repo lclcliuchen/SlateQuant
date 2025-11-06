@@ -29,6 +29,7 @@ from .checkpoint import (
     shard_model_checkpoint,
 )
 from .checkpoint_comparison import compare_model_checkpoints
+from .checkpoint_counts import CheckpointBudget
 from .checkpoint_inspection import inspect_model_checkpoint
 from .evaluation import evaluate_projection
 from .generation import GreedyToken, ScoredToken, iter_cached_greedy, iter_cached_scores
@@ -109,6 +110,7 @@ from .token_split import (
 
 __version__ = "2.0.0"
 __all__ = [
+    "CheckpointBudget",
     "ActivationDrift",
     "CalibrationResult",
     "CausalDocument",
