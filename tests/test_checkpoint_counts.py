@@ -17,6 +17,7 @@ from quik import (
 )
 from quik.checkpoint_counts import _count_checkpoints
 from quik.checkpoint_pricing import _CheckpointMenu, _Choice
+from quik.cli import main
 
 
 def _menu(seed):
@@ -171,3 +172,48 @@ def test_counting_requires_limits_and_a_menu_before_source_io(tmp_path):
         inspect_stock_model(tmp_path, checkpoint_budget={})
     with pytest.raises(ValueError, match="requires a precision plan"):
         inspect_stock_model(tmp_path, checkpoint_budget=CheckpointBudget())
+
+
+def test_cli_counts_both_compact_and_verified_reports(decoder, capsys):
+    args = ["estimate-stock", str(decoder), "--block", "0", "--count-checkpoints"]
+    assert main(args) == 0
+    priced = json.loads(capsys.readouterr().out)
+    assert "source" not in priced
+    assert priced["checkpoint_counts"]["eligible_assignments"] == "128"
+    for flag in ("--headers-only", "--with-source"):
+        assert main([*args, flag]) == 0
+        expanded = json.loads(capsys.readouterr().out)
+        assert expanded.pop("source")["payload_verified"] == (flag == "--with-source")
+        assert expanded == priced
+    assert main([*args, "--max-checkpoint-bytes", "0", "--max-model-bytes", "0"]) == 0
+    tight = json.loads(capsys.readouterr().out)["checkpoint_counts"]
+    assert tight["eligible_assignments"] == "0"
+    assert tight["limits"]["max_model_bytes"] == 0
+    assert tight["limits"]["max_checkpoint_bytes"] == 0
+    with pytest.raises(SystemExit):
+        main([*args, "--expect-model-sha256", "1" * 64])
+    assert capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize(
+    "arg,value,reason",
+    [
+        ("--max-count-states", "1", "exceeded max_states"),
+        ("--max-count-transitions", "1", "exceeded max_transitions"),
+        ("--max-model-bytes", "-1", "nonnegative integer"),
+        ("--max-checkpoint-bytes", "-1", "nonnegative integer"),
+    ],
+)
+def test_cli_does_not_ignore_limits_or_print_partial_counts(
+    decoder, capsys, arg, value, reason
+):
+    args = ["estimate-stock", str(decoder), "--block", "0", arg, value]
+    for extra, match in [
+        ([], "require --count-checkpoints"),
+        (["--count-checkpoints"], reason),
+    ]:
+        with pytest.raises(SystemExit) as error:
+            main([*args, *extra])
+        io = capsys.readouterr()
+        assert error.value.code == 2 and not io.out
+        assert match in io.err

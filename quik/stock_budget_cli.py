@@ -9,6 +9,7 @@ from .checkpoint import (
     save_model_checkpoint,
     save_sharded_model_checkpoint,
 )
+from .checkpoint_counts import CheckpointBudget
 from .model_calibration import LayerCalibrationOptions
 from .profile_cli import add_profile_selection, profile_arguments
 from .stock_budget import StockPrecisionPlan, estimate_stock_budget, plan_stock_budget
@@ -66,7 +67,23 @@ def _plan_args(args):
     )
 
 
+def _count_limits(args):
+    limits = {
+        "max_model_bytes": args.max_model_bytes,
+        "max_checkpoint_bytes": args.max_checkpoint_bytes,
+        "max_states": args.max_count_states,
+        "max_transitions": args.max_count_transitions,
+    }
+    provided = {key: value for key, value in limits.items() if value is not None}
+    if args.count_checkpoints:
+        return CheckpointBudget(**provided)
+    if provided:
+        raise ValueError("Estimate byte and work limits require --count-checkpoints")
+    return None
+
+
 def _estimate(args):
+    limits = _count_limits(args)
     if args.headers_only and args.expect_model_sha256 is not None:
         raise ValueError("--headers-only cannot verify --expect-model-sha256")
     allocation = None
@@ -74,7 +91,12 @@ def _estimate(args):
         allocation = _json_file(args.allocation, _ALLOCATION_BYTES, "allocation")
         if not isinstance(allocation, dict) or not allocation:
             raise ValueError("An allocation must be a nonempty JSON object")
-    if args.headers_only or args.with_source or allocation is not None:
+    if (
+        args.headers_only
+        or args.with_source
+        or allocation is not None
+        or limits is not None
+    ):
         if args.headers_only and args.input_profile is not None:
             raise ValueError("--headers-only cannot use --input-profile")
         options = _plan_args(args)
@@ -83,6 +105,7 @@ def _estimate(args):
             args.source,
             precision_plan=plan,
             checkpoint_allocation=allocation,
+            checkpoint_budget=limits,
             verify_weights=not args.headers_only,
             **options,
         )
@@ -206,6 +229,30 @@ def add_stock_budget_commands(commands):
         "--allocation",
         type=Path,
         help="Include checkpoint bytes for a JSON object mapping layer paths to menu labels.",
+    )
+    counts = estimate.add_argument_group("Exact checkpoint counts")
+    counts.add_argument(
+        "--count-checkpoints",
+        action="store_true",
+        help="Count packed assignments that fit all byte limits, without fitting.",
+    )
+    counts.add_argument(
+        "--max-model-bytes", type=int, help="Inclusive tensor limit for counting."
+    )
+    counts.add_argument(
+        "--max-checkpoint-bytes",
+        type=int,
+        help="Inclusive logical file limit for counting.",
+    )
+    counts.add_argument(
+        "--max-count-states",
+        type=int,
+        help=f"Maximum distinct states per layer (default {CheckpointBudget.max_states}).",
+    )
+    counts.add_argument(
+        "--max-count-transitions",
+        type=int,
+        help=f"Maximum transitions in the count (default {CheckpointBudget.max_transitions}).",
     )
     source = estimate.add_mutually_exclusive_group()
     source.add_argument(
