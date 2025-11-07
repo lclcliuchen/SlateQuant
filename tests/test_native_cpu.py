@@ -531,16 +531,20 @@ def test_native_row_matches_independent_integer_and_float64_oracle(
         (2, 197, 65, 33),
         (3, 221, 63, 35),
         (4, 244, 48, 34),
+        (3, 309, 80, 37),
         (2, 353, 128, 35),
+        (17, 257, 64, 64),
         (2, 256, 64, 31),
+        (3, 61, 31, 32),
     ],
 )
+@pytest.mark.parametrize("weight_bits", [4, 8])
 @pytest.mark.parametrize("mode", ["symmetric", "affine", "min-offset"])
-def test_native_dense_w4_tiles_preserve_each_row_and_column(
-    rows, inputs, width, outputs, mode
+def test_native_dense_a4_tiles_preserve_each_row_and_column(
+    rows, inputs, width, outputs, weight_bits, mode
 ):
     args, activations, weights = _arrays(
-        inputs, width, 4, mode, rows=rows, outputs=outputs
+        inputs, width, 4, mode, weight_bits, rows=rows, outputs=outputs
     )
     for field in (0, 1):
         packed = args[field]
@@ -552,23 +556,31 @@ def test_native_dense_w4_tiles_preserve_each_row_and_column(
             if args[field] is not None:
                 single[field] = args[field][row : row + 1]
         expected.append(_reference(single, activations[row : row + 1], weights))
-    assert native.project_w4_row(*args, rows) is None
+    execute = native.project_w4_row if weight_bits == 4 else native.project_w8_row
+    assert execute(*args, rows) is None
     np.testing.assert_array_equal(
         args[6].view(np.int64), np.stack(expected).view(np.int64)
     )
 
 
-def test_native_dense_w4_column_tiles_widen_zero_point_correction():
+@pytest.mark.parametrize("weight_bits", [4, 8])
+def test_native_dense_a4_column_tiles_widen_zero_point_correction(weight_bits):
     inputs, outputs, rows = 131072, 33, 2
     activation_codes = np.array([-8, 7], dtype=np.int64)
-    weight_codes = np.resize(np.array([-8, 7], dtype=np.int64), outputs)
+    bound = 1 << (weight_bits - 1)
+    weight_codes = np.resize(np.array([-bound, bound - 1], dtype=np.int64), outputs)
     activation_bytes = np.broadcast_to(
         ((activation_codes % 16) * 17).astype(np.uint8)[:, None, None],
         (rows, 1, inputs // 2),
     ).copy()
+    if weight_bits == 4:
+        stored_codes = ((weight_codes % 16) * 17).astype(np.uint8)
+        stored_width = inputs // 2
+    else:
+        stored_codes = weight_codes.astype(np.int8).view(np.uint8)
+        stored_width = inputs
     weight_bytes = np.broadcast_to(
-        ((weight_codes % 16) * 17).astype(np.uint8)[:, None, None],
-        (outputs, 1, inputs // 2),
+        stored_codes[:, None, None], (outputs, 1, stored_width)
     ).copy()
     activation_scales = np.array([[0.25], [0.375]], dtype=np.float32)
     weight_scales = ((1 + np.arange(outputs)) / 8).astype(np.float32)[:, None]
@@ -579,7 +591,8 @@ def test_native_dense_w4_column_tiles_widen_zero_point_correction():
     corrected = (activation_codes[:, None] - zeros) * weight_sums
     expected = corrected.astype(np.float64) * activation_scales * weight_scales.T
     expected += minimums.astype(np.float64) * weight_sums * weight_scales.T
-    native.project_w4_row(
+    execute = native.project_w4_row if weight_bits == 4 else native.project_w8_row
+    execute(
         activation_bytes,
         weight_bytes,
         activation_scales,
