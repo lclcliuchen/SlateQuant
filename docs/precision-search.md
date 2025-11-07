@@ -60,7 +60,8 @@ menu = {
 Path("menu.json").write_text(json.dumps(menu), encoding="utf-8")
 PY
 quik estimate-stock dense --menu menu.json --block 0 \
-  --max-rows 64 --headers-only > preview.json
+  --max-rows 64 --headers-only --count-checkpoints \
+  --max-model-bytes 112000 --max-checkpoint-bytes 160000 > preview.json
 quik estimate-stock dense --menu menu.json --block 0 \
   --max-rows 64 --with-source > estimate.json
 quik budget-stock dense fit.jsonl ranking.jsonl \
@@ -92,6 +93,7 @@ estimate = read("estimate.json")
 selected = read("selection.json")
 loss = read("losses.json")
 summary = preview.pop("source")
+counts = preview.pop("checkpoint_counts")
 verified = estimate.pop("source")
 assert not summary["payload_verified"] and "model_sha256" not in summary
 assert verified["payload_verified"]
@@ -106,12 +108,39 @@ assert selected["streams"]["held_out"]["targets"] == loss["scored_tokens"] == 51
 assert selected["held_out_report"]["error"]["mean_squared_error"] <= 1
 assert estimate["minimum_model_bytes"] <= selected["measured_model_bytes"] <= 112000
 assert selected["measured_checkpoint_bytes"] == inventory["checkpoint_bytes"] <= 160000
+assert counts["total_assignments"] == "16"
+assert int(counts["eligible_assignments"]) == len(selected["trials"]) == 6
+assert counts["minimum_checkpoint_bytes"] <= inventory["checkpoint_bytes"]
+assert counts["maximum_checkpoint_bytes"] >= inventory["checkpoint_bytes"]
 print(selected["allocation"])
 print("Complete models scored", len(selected["trials"]))
 print("Logical tensor bytes", selected["measured_model_bytes"])
 print("Checkpoint bytes", selected["measured_checkpoint_bytes"])
 print("Held-out perplexity", loss["dense"]["perplexity"], loss["packed"]["perplexity"])
 ```
+
+## Count the assignments that fit
+
+The preview above counts complete label assignments before fitting. All
+16 combinations include a packed layer. Six fit both caps. In this run
+the joint search scores all six because its trial limit covers the full
+set and the checkpoint cap never rejects a model that fits in memory.
+Tighter checkpoint caps can consume trials before a score is computed.
+
+Use `--count-checkpoints` without byte limits to include every assignment
+that can be serialized. The counter skips entirely dense allocations and
+manifests over 4 MiB. It counts different labels with equal prices
+separately. The assignment counts are decimal strings, so a reader can
+recover large integers without rounding. If no assignment fits, the two
+checkpoint size bounds are null.
+
+The counter merges equal partial prices. Its default work limits are
+32,768 distinct states per layer and 2,000,000 transitions overall.
+Adjust `--max-count-states` or `--max-count-transitions` if needed.
+Exceeding either aborts the estimate without publishing partial counts.
+For Python pass `checkpoint_budget=CheckpointBudget(112000, 160000)` to
+`inspect_stock_model` with the same precision plan and read
+`report["precision"]["checkpoint_counts"]`.
 
 ## Predict the exact checkpoint size
 
