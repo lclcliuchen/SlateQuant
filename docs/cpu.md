@@ -79,14 +79,15 @@ processes blocks of four rows, then handles any remaining rows in pairs or
 individually. Each row uses its own activation scales and offsets and
 accumulates groups in input order.
 
-The dense W4/A4 kernel shares decoded activation vectors across four
-output columns in symmetric, affine and minimum-offset modes. It uses
-this path for stored groups of at least 32 features and at least 32
-output columns. The short-vector and scalar dot products handle any
-features after the last full 32-feature tile in each group. Affine and
-minimum-offset execution sum the signed weight codes for their widened
-zero-point corrections. The regular row kernel handles any remaining
-output columns.
+The dense A4 kernel shares decoded activation vectors across four output
+columns on ARM dot-product builds. It uses this path for stored groups of
+at least 32 features and at least 32 output columns. W4 supports symmetric,
+affine and minimum-offset modes. W8 supports symmetric and affine modes
+with a stored group width divisible by 16. The short-vector and scalar dot
+products handle features after the last full 32-feature tile, including
+an irregular last input group. Affine and minimum-offset execution sum
+signed weight codes for their widened zero-point corrections. The regular
+row kernel handles remaining output columns and other dense layouts.
 
 The kernel reads signed nibbles for W4 and signed bytes for W8. It forms
 integer products and widened zero-point corrections, then accumulates scaled
@@ -148,3 +149,20 @@ projection with 4097 inputs, 1536 outputs, and 128-feature groups took
 took 1262 and 1133 microseconds respectively. A three-row W4/A4 control
 with 2049 inputs and 512 outputs ran in 182 and 185 microseconds across
 the two builds. Both wheels returned identical outputs in these runs.
+
+For a 128-row W8/A4 affine projection with 512 inputs, 128 outputs and
+64-feature groups, the four-column kernel reduced median direct latency
+from 289 to 219 microseconds and prepared latency from 229 to 159
+microseconds on the same CPU and PyTorch build. The 128-token mixed-width
+Llama QKV run with that input width reduced grouped direct latency from
+1112 to 989 microseconds. The one-token QKV case changed from 52.2 to
+51.7 microseconds. All compared outputs matched bitwise. Use the
+[Llama QKV experiment](cpu-qkv-experiment.md) to measure compatible and
+split activation layouts.
+
+With the native wheel and pytest available, run the dense A4 checks to
+compare the kernel against the independent integer and float64 reference.
+
+```sh
+python -m pytest -q tests/test_native_cpu.py -k native_dense_a4
+```
