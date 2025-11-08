@@ -69,10 +69,10 @@ class _CheckpointMenu:
         }
 
 
-def _checkpoint_menu(model, groups, targets, estimate):
+def _checkpoint_menu(model, groups, targets, estimate, *, metadata_only=True):
     """Charge each optional dense or packed declaration to a single projection."""
     modules = _module_groups(model)
-    inventory = _tensor_inventory(modules, set(), metadata_only=True)
+    inventory = _tensor_inventory(modules, set(), metadata_only=metadata_only)
     base = len(_checkpoint_manifest(model, _topology(modules), [], []))
     owners = {
         id(tensor): binding.name

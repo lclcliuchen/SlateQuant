@@ -55,12 +55,14 @@ def test_only_shape_pricing_accepts_an_unallocated_tensor():
         _tensor_inventory(_module_groups(shape), set(), metadata_only=True)
 
 
-def _price(model, layers):
+def _price(model, layers, *, metadata_only=True):
     groups = _option_mapping(layers)
     targets, estimate = _precision_layout(
-        model, groups, _template_bytes(model), 11, metadata_only=True
+        model, groups, _template_bytes(model), 11, metadata_only=metadata_only
     )
-    return _checkpoint_menu(model, groups, targets, estimate)
+    return _checkpoint_menu(
+        model, groups, targets, estimate, metadata_only=metadata_only
+    )
 
 
 def _choice_stack(device, fixed):
@@ -90,6 +92,7 @@ def test_price_all_assignments_with_tied_layers_and_optional_fixed_tensors(
     }
     layers = {"1": menu, "2": menu}
     prices = _price(_choice_stack("meta", fixed), layers)
+    assert prices == _price(_choice_stack("cpu", fixed), layers, metadata_only=False)
     for labels in product(menu, repeat=2):
         allocation = dict(zip(layers, labels, strict=True))
         cost = prices.measure(allocation)
@@ -126,6 +129,14 @@ def test_price_all_assignments_with_tied_layers_and_optional_fixed_tensors(
             "checkpoint_bytes": len(wire),
             "manifest_within_limit": True,
         }
+
+
+def test_materialized_price_checks_unselected_storage():
+    layers = {"1": {"w4": LayerCalibrationOptions(group_size=8)}}
+    model = _choice_stack("cpu", False)
+    model.register_buffer("view", model[0].weight.detach().view(-1))
+    with pytest.raises(ValueError, match="share storage"):
+        _price(model, layers, metadata_only=False)
 
 
 def test_price_rejects_unknown_or_incomplete_assignments():
