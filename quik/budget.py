@@ -12,6 +12,7 @@ from torch import nn
 from ._model_copy import _copy_model
 from .archive import _arrays
 from .causal import _registered_payload
+from .checkpoint_counts import CheckpointBudget, _suffix_prices
 from .evaluation import _payload_bytes, _storage_report, _tolerance
 from .model import _resolve_targets, plan_projection_bindings
 from .model_calibration import (
@@ -114,6 +115,8 @@ class _State:
     score: float
     picks: tuple[str, ...]
     needs_packed: bool = False
+    entry_bytes: int = 0
+    registered: bool = False
 
 
 def _suffix_bounds(groups):
@@ -187,8 +190,29 @@ def _pareto_frontier(groups, fixed_bytes, budget, limit, *, require_packed=False
     return sorted(states, key=lambda value: (value.score, value.bytes, value.picks))
 
 
-def _joint_allocations(groups, fixed_bytes, budget, limit, *, require_packed=False):
+def _joint_allocations(
+    groups,
+    fixed_bytes,
+    budget,
+    limit,
+    *,
+    require_packed=False,
+    checkpoint_menu=None,
+    max_checkpoint_bytes=None,
+):
     choices = tuple(groups)
+    entries, registered = 0, False
+    if checkpoint_menu is not None:
+        require_packed = True
+        limits = CheckpointBudget(budget, max_checkpoint_bytes)
+        prices = tuple(checkpoint_menu.choices.values())
+        suffixes = _suffix_prices([row.values() for row in prices])
+        entries = checkpoint_menu.fixed_entry_bytes
+        registered = checkpoint_menu.fixed_records
+        if not suffixes[0].allows(limits, fixed_bytes, entries, False, registered):
+            return
+    elif max_checkpoint_bytes is not None:
+        raise ValueError("A checkpoint limit requires a checkpoint menu")
     bounds = _suffix_bounds(choices)
     minimum = bounds[require_packed][0]
     if minimum is None or fixed_bytes + minimum > budget:
@@ -200,7 +224,7 @@ def _joint_allocations(groups, fixed_bytes, budget, limit, *, require_packed=Fal
         )
     if not isfinite(minimum_loss[0]):
         raise ValueError("Additive precision ranking loss exceeds float64 range")
-    initial = _State(fixed_bytes, 0.0, (), require_packed)
+    initial = _State(fixed_bytes, 0.0, (), require_packed, entries, registered)
     frontier = [(minimum_loss[0], 0, fixed_bytes + minimum, (), initial)]
     while frontier:
         *_, state = heappop(frontier)
@@ -217,6 +241,13 @@ def _joint_allocations(groups, fixed_bytes, budget, limit, *, require_packed=Fal
             best_size = size + remaining
             if best_size > budget:
                 continue
+            if checkpoint_menu is not None:
+                entries = state.entry_bytes + prices[index][choice.option].entry_bytes
+                registered = state.registered or not choice.is_packed
+                if not suffixes[index + 1].allows(
+                    limits, size, entries, not needs_packed, registered
+                ):
+                    continue
             score = state.score + choice.isolated_ranking_mse
             best_score = score + minimum_loss[index + 1]
             if not isfinite(best_score):
@@ -231,7 +262,7 @@ def _joint_allocations(groups, fixed_bytes, budget, limit, *, require_packed=Fal
                     -len(picks),
                     best_size,
                     picks,
-                    _State(size, score, picks, needs_packed),
+                    _State(size, score, picks, needs_packed, entries, registered),
                 ),
             )
             if len(frontier) > limit:
