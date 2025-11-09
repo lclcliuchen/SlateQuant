@@ -15,7 +15,7 @@ from quik import (
     plan_projection_bindings,
     save_model_checkpoint,
 )
-from quik.checkpoint_counts import _count_checkpoints
+from quik.checkpoint_counts import _count_checkpoints, _suffix_prices
 from quik.checkpoint_pricing import _CheckpointMenu, _Choice
 from quik.cli import main
 
@@ -217,3 +217,20 @@ def test_cli_does_not_ignore_limits_or_print_partial_counts(
         io = capsys.readouterr()
         assert error.value.code == 2 and not io.out
         assert match in io.err
+
+
+def test_suffix_keeps_only_possible_savings_and_never_adds_incompatible_minima():
+    rows = [
+        [_Choice(True, 5, 10), _Choice(False, 12, 2)],
+        [_Choice(True, 7, 6)],
+    ]
+    first, last, end = _suffix_prices(rows)
+    assert first.tensors == 12 and first.metadata == 8
+    assert first.combined == 27
+    assert first.can_retain and not last.can_retain
+    assert not first.allows(CheckpointBudget(12, 72), 0, 0, False, False)
+    assert first.allows(CheckpointBudget(19, 73), 0, 0, False, False)
+    assert last.allows(CheckpointBudget(19, 73), 12, 2, False, True)
+    assert end.allows(CheckpointBudget(19, 73), 19, 8, True, True)
+    assert not end.allows(CheckpointBudget(19, 73), 19, 8, True, False)
+    assert not end.allows(CheckpointBudget(), 19, 8, False, True)

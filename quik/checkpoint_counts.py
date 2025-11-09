@@ -35,19 +35,63 @@ def _decimal(integer):
     return str(Decimal(integer))
 
 
+@dataclass(frozen=True)
+class _Tail:
+    """Optimistic byte requirements of every unassigned projection."""
+
+    tensors: int = 0
+    metadata: int = 0
+    combined: int = 0
+    can_pack: bool = False
+    can_retain: bool = False
+
+    def allows(self, limits, payload, entries, packed, registered):
+        if not packed and not self.can_pack:
+            return False
+        if (
+            limits.max_model_bytes is not None
+            and payload + self.tensors > limits.max_model_bytes
+        ):
+            return False
+        # Each nonempty array saves one separator. Allow every possible
+        # saving until the final choice, when the full price is exact.
+        correction = 1 + int(registered or self.can_retain)
+        if entries + self.metadata - correction > _MANIFEST_LIMIT:
+            return False
+        if limits.max_checkpoint_bytes is None:
+            return True
+        size = payload + entries + self.combined + _FRAMING - correction
+        return size <= limits.max_checkpoint_bytes
+
+
+_FRAMING = _checkpoint_size(b"", 0)
+
+
+def _suffix_prices(rows):
+    """At index i, bound the bytes still needed for layers i and later."""
+    suffixes = [_Tail()]
+    for row in reversed(rows):
+        tail = suffixes[-1]
+        suffixes.append(
+            _Tail(
+                tail.tensors + min(c.tensor_bytes for c in row),
+                tail.metadata + min(c.entry_bytes for c in row),
+                tail.combined + min(c.tensor_bytes + c.entry_bytes for c in row),
+                tail.can_pack or any(c.packed for c in row),
+                tail.can_retain or any(not c.packed for c in row),
+            )
+        )
+    suffixes.reverse()
+    return suffixes
+
+
 def _count_checkpoints(menu, limits):
     rows = [Counter(options.values()) for options in menu.choices.values()]
     total = prod(len(options) for options in menu.choices.values())
     dense = prod(
         sum(count for choice, count in row.items() if not choice.packed) for row in rows
     )
-    minimum = [min(c.tensor_bytes for c in row) for row in rows]
-    entries = [min(c.entry_bytes for c in row) for row in rows]
-    combined = [min(c.tensor_bytes + c.entry_bytes for c in row) for row in rows]
-    tail_tensor, tail_entries, tail_total = sum(minimum), sum(entries), sum(combined)
-    can_pack = [any(c.packed for c in row) for row in rows]
-    can_retain = [any(not c.packed for c in row) for row in rows]
-    tail_pack, tail_retain = sum(can_pack), sum(can_retain)
+    suffixes = _suffix_prices(rows)
     initial = (
         menu.fixed_tensor_bytes,
         menu.fixed_entry_bytes,
@@ -56,13 +100,8 @@ def _count_checkpoints(menu, limits):
     )
     states = {initial: 1}
     transitions, peak = 0, 1
-    framing = _checkpoint_size(b"", 0)
     for i, row in enumerate(rows):
-        tail_tensor -= minimum[i]
-        tail_entries -= entries[i]
-        tail_total -= combined[i]
-        tail_pack -= can_pack[i]
-        tail_retain -= can_retain[i]
+        tail = suffixes[i + 1]
         following = Counter()
         for (tensors, metadata, packed, registered), count in states.items():
             for choice, multiplicity in row.items():
@@ -70,28 +109,12 @@ def _count_checkpoints(menu, limits):
                 if transitions > limits.max_transitions:
                     raise ValueError("Checkpoint counting exceeded max_transitions")
                 has_packed = packed or choice.packed
-                if not has_packed and not tail_pack:
-                    continue
                 has_dense = registered or not choice.packed
                 payload = tensors + choice.tensor_bytes
-                if (
-                    limits.max_model_bytes is not None
-                    and payload + tail_tensor > limits.max_model_bytes
-                ):
-                    continue
                 declaration = metadata + choice.entry_bytes
-                # Arrays each save one separator if populated. Using every
-                # possible saving is optimistic until the last layer.
-                correction = 1 + int(has_dense or bool(tail_retain))
-                if declaration + tail_entries - correction > _MANIFEST_LIMIT:
-                    continue
-                smallest = payload + declaration + tail_total + framing - correction
-                if (
-                    limits.max_checkpoint_bytes is not None
-                    and smallest > limits.max_checkpoint_bytes
-                ):
-                    continue
                 key = (payload, declaration, has_packed, has_dense)
+                if not tail.allows(limits, *key):
+                    continue
                 if len(following) >= limits.max_states and key not in following:
                     raise ValueError("Checkpoint counting exceeded max_states")
                 following[key] += count * multiplicity
@@ -101,7 +124,7 @@ def _count_checkpoints(menu, limits):
             break
 
     sizes = [
-        tensors + metadata + framing - 1 - int(registered)
+        tensors + metadata + _FRAMING - 1 - int(registered)
         for tensors, metadata, _, registered in states
     ]
     return {
