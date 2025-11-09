@@ -375,6 +375,45 @@ def test_search_cli_matches_api_and_report_is_detached(decoder, search_inputs, c
     assert result.streams["fit"]["tokens"] == 8
 
 
+def test_checkpoint_search_cli_spends_one_trial_at_the_exact_publication_limit(
+    decoder, search_inputs, tmp_path, capsys
+):
+    price = inspect_stock_model(
+        decoder,
+        precision_plan=search_inputs["layers"],
+        checkpoint_allocation={_TARGET: "four"},
+    )["precision"]["checkpoint"]
+    limit = price["checkpoint_bytes"]
+    args = _search_args(decoder, search_inputs)
+    args[args.index("joint")] = "checkpoint"
+    output = tmp_path / "model"
+    args += [
+        "--max-trials",
+        "1",
+        "--output",
+        str(output),
+        "--max-shard-bytes",
+        "4096",
+        "--max-checkpoint-bytes",
+    ]
+    assert main([*args, str(limit - 1)]) == 1
+    failed = json.loads(capsys.readouterr().out)
+    assert failed["status"] == "checkpoint_infeasible"
+    assert (
+        failed["allocations_considered"]
+        == failed["streams"]["held_out"]["targets"]
+        == 0
+    )
+    assert not output.exists()
+    assert main([*args, str(limit)]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["search"] == "checkpoint" and result["search_complete"]
+    assert result["allocation"] == {_TARGET: "four"}
+    assert result["allocations_considered"] == len(result["trials"]) == 1
+    saved = inspect_sharded_model_checkpoint(output, max_shard_bytes=4096)
+    assert saved["checkpoint_bytes"] == result["measured_checkpoint_bytes"] == limit
+
+
 @pytest.mark.parametrize(
     ("flags", "status"),
     [

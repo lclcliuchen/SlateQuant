@@ -307,6 +307,9 @@ def plan_stock_budget(
     Pin its exact manifest with expected_split_sha256.
     Use expected_model_sha256 to require a known source before reading
     any calibration or evaluation rows. Profile model digests also apply.
+    With search="checkpoint", only packed assignments within both byte
+    limits consume trials. Their predicted file lengths are checked on the
+    bound models before scoring.
     """
     max_split_bytes = _split_limit(token_split, expected_split_sha256, max_split_bytes)
     if token_split is None:

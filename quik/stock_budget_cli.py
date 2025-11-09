@@ -328,7 +328,12 @@ def add_stock_budget_commands(commands):
         default=16,
         help="Window limit per input file, including prompt-only windows.",
     )
-    search.add_argument("--search", choices=("pareto", "joint"), default="pareto")
+    search.add_argument(
+        "--search",
+        choices=("pareto", "joint", "checkpoint"),
+        default="pareto",
+        help="Use checkpoint to prune oversize files before counting joint trials.",
+    )
     search.add_argument(
         "--ranking-metric", choices=("mse", "logit_kl"), default="logit_kl"
     )
