@@ -13,6 +13,7 @@ from ._model_copy import _copy_model
 from .archive import _arrays
 from .causal import _registered_payload
 from .checkpoint_counts import CheckpointBudget, _suffix_prices
+from .checkpoint_pricing import _checkpoint_menu
 from .evaluation import _payload_bytes, _storage_report, _tolerance
 from .model import _resolve_targets, plan_projection_bindings
 from .model_calibration import (
@@ -552,6 +553,8 @@ def plan_precision_budget(
     checkpoint budget limits the exact serialized size of a packed model.
     Set require_checkpoint to exclude fully dense results and measure the
     serialized size even when there is no file byte cap.
+    Use search="checkpoint" for joint search that spends trials only on
+    assignments that can be exported within the model and file limits.
     A separately supplied held-out stream can measure or gate the chosen model.
     """
     return _plan_precision_budget(
@@ -606,13 +609,15 @@ def _plan_precision_budget(
         raise TypeError("Expected a torch.nn.Module")
     if not isinstance(workload, str) or not workload.strip():
         raise ValueError("Workload must be a nonempty name")
-    if search not in ("pareto", "joint"):
-        raise ValueError("Precision search must be 'pareto' or 'joint'")
+    if search not in ("pareto", "joint", "checkpoint"):
+        raise ValueError("Precision search must be 'pareto', 'joint' or 'checkpoint'")
     if ranking_metric not in ("mse", "logit_kl"):
         raise ValueError("Precision ranking metric must be 'mse' or 'logit_kl'")
     logit_metrics = ranking_metric == "logit_kl"
     if not isinstance(require_checkpoint, bool):
         raise TypeError("require_checkpoint must be a boolean")
+    if search == "checkpoint":
+        require_checkpoint = True
     if max_checkpoint_bytes is not None:
         max_checkpoint_bytes = _integer(max_checkpoint_bytes, "Checkpoint byte budget")
         if max_checkpoint_bytes < 0:
@@ -663,6 +668,11 @@ def _plan_precision_budget(
             require_checkpoint=require_checkpoint,
         )
 
+    checkpoint_menu = None
+    if search == "checkpoint":
+        checkpoint_menu = _checkpoint_menu(
+            models.reference, groups, targets, layout, metadata_only=False
+        )
     fit = _bounded_batches(fit_batches, max_batches, "fit")
     rank = _bounded_batches(ranking_batches, max_batches, "ranking")
     packed, fits = _fit_candidates(models, groups, fit, max_rows, seed, forward)
@@ -678,7 +688,7 @@ def _plan_precision_budget(
         forward,
         output,
     )
-    if search == "joint":
+    if search in ("joint", "checkpoint"):
         available = list(
             islice(
                 _joint_allocations(
@@ -687,6 +697,10 @@ def _plan_precision_budget(
                     budget,
                     frontier_limit,
                     require_packed=require_checkpoint,
+                    checkpoint_menu=checkpoint_menu,
+                    max_checkpoint_bytes=max_checkpoint_bytes
+                    if checkpoint_menu is not None
+                    else None,
                 ),
                 max_trials + 1,
             )
@@ -720,6 +734,15 @@ def _plan_precision_budget(
         if require_checkpoint:
             candidate = models.bound(projections)
             checkpoint_bytes = _model_checkpoint_bytes(candidate)
+            if checkpoint_menu is not None:
+                predicted = checkpoint_menu.measure(allocation)
+                if (
+                    checkpoint_bytes != predicted["checkpoint_bytes"]
+                    or state.bytes != predicted["tensor_bytes"]
+                ):
+                    raise RuntimeError(
+                        "Bound model differs from its planned checkpoint price"
+                    )
             if (
                 max_checkpoint_bytes is not None
                 and checkpoint_bytes > max_checkpoint_bytes
