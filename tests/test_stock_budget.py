@@ -399,6 +399,7 @@ def test_checkpoint_search_cli_spends_one_trial_at_the_exact_publication_limit(
     assert main([*args, str(limit - 1)]) == 1
     failed = json.loads(capsys.readouterr().out)
     assert failed["status"] == "checkpoint_infeasible"
+    assert all(stream["windows"] == 0 for stream in failed["streams"].values())
     assert (
         failed["allocations_considered"]
         == failed["streams"]["held_out"]["targets"]

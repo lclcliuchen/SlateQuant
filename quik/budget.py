@@ -653,9 +653,27 @@ def _plan_precision_budget(
     models = _BudgetModels(clone(model), clone)
     targets, layout = _precision_layout(models.reference, groups, original, max_rows)
     fixed, minimum = layout.fixed_model_bytes, layout.minimum_model_bytes
-    if minimum > budget:
+    checkpoint_menu = None
+    infeasible = "infeasible" if minimum > budget else None
+    if search == "checkpoint" and infeasible is None:
+        checkpoint_menu = _checkpoint_menu(
+            models.reference, groups, targets, layout, metadata_only=False
+        )
+        # A cheap lower bound can certify failure before reading any batches.
+        lower = _suffix_prices(
+            [row.values() for row in checkpoint_menu.choices.values()]
+        )[0]
+        if not lower.allows(
+            CheckpointBudget(budget, max_checkpoint_bytes),
+            fixed,
+            checkpoint_menu.fixed_entry_bytes,
+            False,
+            checkpoint_menu.fixed_records,
+        ):
+            infeasible = "checkpoint_infeasible"
+    if infeasible is not None:
         return PrecisionBudgetResult(
-            "infeasible",
+            infeasible,
             False,
             budget,
             minimum,
@@ -668,11 +686,6 @@ def _plan_precision_budget(
             require_checkpoint=require_checkpoint,
         )
 
-    checkpoint_menu = None
-    if search == "checkpoint":
-        checkpoint_menu = _checkpoint_menu(
-            models.reference, groups, targets, layout, metadata_only=False
-        )
     fit = _bounded_batches(fit_batches, max_batches, "fit")
     rank = _bounded_batches(ranking_batches, max_batches, "ranking")
     packed, fits = _fit_candidates(models, groups, fit, max_rows, seed, forward)

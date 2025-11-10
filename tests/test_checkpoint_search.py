@@ -164,3 +164,35 @@ def test_abort_if_measured_checkpoint_size_diverges(monkeypatch):
     )
     with pytest.raises(RuntimeError, match="planned checkpoint price"):
         _precision_run("checkpoint")
+
+
+@pytest.mark.parametrize(
+    ("dense_only", "model_limit", "status"),
+    [
+        (False, 1, "infeasible"),
+        (False, 1024, "checkpoint_infeasible"),
+        (True, 1024, "checkpoint_infeasible"),
+    ],
+)
+def test_reject_impossible_export_before_touching_batches(
+    dense_only, model_limit, status
+):
+    def unread():
+        raise AssertionError("invalid budget must skip input streams")
+        yield
+
+    option = None if dense_only else LayerCalibrationOptions(group_size=8)
+    result = plan_precision_budget(
+        nn.Sequential(nn.Linear(8, 4)),
+        {"0": {"choice": option}},
+        unread(),
+        unread(),
+        held_out_batches=unread(),
+        workload="checkpoint preflight",
+        max_model_bytes=model_limit,
+        max_checkpoint_bytes=None if dense_only else 48,
+        search="checkpoint",
+    )
+    assert result.status == status and result.search_complete
+    assert not result.candidates and not result.trials
+    assert result.search == "checkpoint" and result.require_checkpoint
