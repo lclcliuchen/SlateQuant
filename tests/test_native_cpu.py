@@ -539,12 +539,13 @@ def test_native_row_matches_independent_integer_and_float64_oracle(
     ],
 )
 @pytest.mark.parametrize("weight_bits", [4, 8])
+@pytest.mark.parametrize("activation_bits", [4, 8])
 @pytest.mark.parametrize("mode", ["symmetric", "affine", "min-offset"])
-def test_native_dense_a4_tiles_preserve_each_row_and_column(
-    rows, inputs, width, outputs, weight_bits, mode
+def test_native_dense_column_tiles_preserve_each_row_and_column(
+    rows, inputs, width, outputs, weight_bits, activation_bits, mode
 ):
     args, activations, weights = _arrays(
-        inputs, width, 4, mode, weight_bits, rows=rows, outputs=outputs
+        inputs, width, activation_bits, mode, weight_bits, rows=rows, outputs=outputs
     )
     for field in (0, 1):
         packed = args[field]
@@ -564,14 +565,25 @@ def test_native_dense_a4_tiles_preserve_each_row_and_column(
 
 
 @pytest.mark.parametrize("weight_bits", [4, 8])
-def test_native_dense_a4_column_tiles_widen_zero_point_correction(weight_bits):
+@pytest.mark.parametrize("activation_bits", [4, 8])
+def test_native_dense_column_tiles_widen_zero_point_correction(
+    weight_bits, activation_bits
+):
     inputs, outputs, rows = 131072, 33, 2
-    activation_codes = np.array([-8, 7], dtype=np.int64)
+    activation_bound = 1 << (activation_bits - 1)
+    activation_codes = np.array(
+        [-activation_bound, activation_bound - 1], dtype=np.int64
+    )
     bound = 1 << (weight_bits - 1)
     weight_codes = np.resize(np.array([-bound, bound - 1], dtype=np.int64), outputs)
+    if activation_bits == 4:
+        stored_activations = ((activation_codes % 16) * 17).astype(np.uint8)
+        activation_width = inputs // 2
+    else:
+        stored_activations = activation_codes.astype(np.int8)
+        activation_width = inputs
     activation_bytes = np.broadcast_to(
-        ((activation_codes % 16) * 17).astype(np.uint8)[:, None, None],
-        (rows, 1, inputs // 2),
+        stored_activations[:, None, None], (rows, 1, activation_width)
     ).copy()
     if weight_bits == 4:
         stored_codes = ((weight_codes % 16) * 17).astype(np.uint8)
@@ -604,7 +616,7 @@ def test_native_dense_a4_column_tiles_widen_zero_point_correction(weight_bits):
         outputs,
         1,
         inputs,
-        4,
+        activation_bits,
         rows,
     )
     np.testing.assert_array_equal(result.view(np.int64), expected.view(np.int64))

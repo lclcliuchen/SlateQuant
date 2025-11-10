@@ -79,15 +79,16 @@ processes blocks of four rows, then handles any remaining rows in pairs or
 individually. Each row uses its own activation scales and offsets and
 accumulates groups in input order.
 
-The dense A4 kernel shares decoded activation vectors across four output
-columns on ARM dot-product builds. It uses this path for stored groups of
-at least 32 features and at least 32 output columns. W4 supports symmetric,
-affine and minimum-offset modes. W8 supports symmetric and affine modes
-with a stored group width divisible by 16. The short-vector and scalar dot
-products handle features after the last full 32-feature tile, including
-an irregular last input group. Affine and minimum-offset execution sum
-signed weight codes for their widened zero-point corrections. The regular
-row kernel handles remaining output columns and other dense layouts.
+The dense kernel shares activation vectors across four output columns on
+ARM dot-product builds. It uses this path for stored groups of at least
+32 features and at least 32 output columns. W4/A4 accepts any stored group
+width in that range. W8/A4 accepts widths divisible by 16. A8 with either
+weight width accepts stored groups divisible by 32. The short-vector and
+scalar dot products handle features after the last full 32-feature tile,
+including an irregular last input group. Affine and minimum-offset
+execution sum signed weight codes for their widened zero-point corrections.
+The regular row kernel handles remaining output columns and other dense
+layouts.
 
 The kernel reads signed nibbles for W4 and signed bytes for W8. It forms
 integer products and widened zero-point corrections, then accumulates scaled
@@ -160,9 +161,16 @@ Llama QKV run with that input width reduced grouped direct latency from
 [Llama QKV experiment](cpu-qkv-experiment.md) to measure compatible and
 split activation layouts.
 
-With the native wheel and pytest available, run the dense A4 checks to
+At the same projection geometry, W8/A8 affine direct latency went from
+284 to 204 microseconds and prepared latency from 225 to 144 microseconds.
+In the 128-token mixed-width Llama QKV case with A8 activations, grouped
+direct latency went from 1491 to 987 microseconds. The 48-feature W8/A8
+group control used the regular row path and took about 35 microseconds
+across the two builds.
+
+With the native wheel and pytest available, run the dense column checks to
 compare the kernel against the independent integer and float64 reference.
 
 ```sh
-python -m pytest -q tests/test_native_cpu.py -k native_dense_a4
+python -m pytest -q tests/test_native_cpu.py -k native_dense_column_tiles
 ```

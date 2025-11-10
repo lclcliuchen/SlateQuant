@@ -194,14 +194,17 @@ inline void project_rows(const RowProjection &row,
 }
 
 #if defined(__aarch64__) && defined(__ARM_FEATURE_DOTPROD)
-template <bool PackedWeight, std::size_t Rows, bool WeightSum, bool Tail>
-inline void project_dense_a4_columns(const RowProjection &row) {
+template <bool PackedWeight, bool PackedActivation, std::size_t Rows,
+          bool WeightSum, bool Tail>
+inline void project_dense_columns(const RowProjection &row) {
   constexpr std::size_t columns = 4;
   const auto width = std::size_t(row.width);
-  const auto activation_bytes = (width + std::size_t(Tail)) / 2;
-  const auto weight_bytes = PackedWeight ? activation_bytes : width;
+  const auto packed_bytes = (width + std::size_t(Tail)) / 2;
+  const auto activation_bytes = PackedActivation ? packed_bytes : width;
+  const auto weight_bytes = PackedWeight ? packed_bytes : width;
   const auto column_stride = row.groups * weight_bytes;
   const auto tiled_outputs = row.outputs - row.outputs % columns;
+  constexpr bool split_bytes = PackedWeight || PackedActivation;
   for (std::size_t output = 0; output < tiled_outputs; output += columns) {
     double accumulated[Rows][columns]{};
     for (std::size_t group = 0; group < row.groups; ++group) {
@@ -215,13 +218,13 @@ inline void project_dense_a4_columns(const RowProjection &row) {
       for (int pair = 0; pair < vector_pairs; pair += 16) {
         int8x16x2_t lanes[Rows];
         for (std::size_t r = 0; r < Rows; ++r) {
-          lanes[r] = load_pairs<true>(
+          lanes[r] = load_pairs<PackedActivation, split_bytes>(
               row.activations + (r * row.groups + group) * activation_bytes,
               pair);
         }
         for (std::size_t c = 0; c < columns; ++c) {
-          const auto weight =
-              load_pairs<PackedWeight>(tile_weights + c * column_stride, pair);
+          const auto weight = load_pairs<PackedWeight, split_bytes>(
+              tile_weights + c * column_stride, pair);
           if constexpr (WeightSum) {
             if constexpr (PackedWeight) {
               weight_sums[c] +=
@@ -243,17 +246,19 @@ inline void project_dense_a4_columns(const RowProjection &row) {
       if constexpr (Tail) {
         const auto live = int(features) - 2 * vector_pairs;
         if (live > 0) {
+          const auto activation_offset =
+              PackedActivation ? vector_pairs : 2 * vector_pairs;
           const std::uint8_t *tail_activations[Rows];
           for (std::size_t r = 0; r < Rows; ++r) {
             tail_activations[r] = row.activations +
                                   (r * row.groups + group) * activation_bytes +
-                                  vector_pairs;
+                                  activation_offset;
           }
           const auto weight_offset =
               PackedWeight ? vector_pairs : 2 * vector_pairs;
           for (std::size_t c = 0; c < columns; ++c) {
             std::int64_t suffix[Rows]{};
-            row_products<PackedWeight, true, WeightSum, true>(
+            row_products<PackedWeight, PackedActivation, WeightSum, true>(
                 tile_weights + c * column_stride + weight_offset,
                 tail_activations, live, suffix, weight_sums[c]);
             for (std::size_t r = 0; r < Rows; ++r) {
@@ -276,7 +281,27 @@ inline void project_dense_a4_columns(const RowProjection &row) {
       }
     }
   }
-  project_rows<PackedWeight, true, WeightSum, Rows, Tail>(row, tiled_outputs);
+  project_rows<PackedWeight, PackedActivation, WeightSum, Rows, Tail>(
+      row, tiled_outputs);
+}
+
+template <bool PackedWeight, bool PackedActivation, std::size_t Rows>
+inline void dispatch_dense_columns(const RowProjection &row, bool tail) {
+  if (tail) {
+    if (row.zero_points != nullptr) {
+      project_dense_columns<PackedWeight, PackedActivation, Rows, true, true>(
+          row);
+    } else {
+      project_dense_columns<PackedWeight, PackedActivation, Rows, false, true>(
+          row);
+    }
+  } else if (row.zero_points != nullptr) {
+    project_dense_columns<PackedWeight, PackedActivation, Rows, true, false>(
+        row);
+  } else {
+    project_dense_columns<PackedWeight, PackedActivation, Rows, false, false>(
+        row);
+  }
 }
 #endif
 
@@ -300,22 +325,16 @@ inline void project_dense_row(const RowProjection &row, int activation_bits) {
 #if defined(__aarch64__) && defined(__ARM_FEATURE_DOTPROD)
   const auto width = std::size_t(row.width);
   const auto last = row.inputs - (row.groups - 1) * width;
-  // A W8 group uses the column tile when its regular widths fit vector loads.
-  const bool column_tiles = PackedWeight || width % 16 == 0;
-  if (activation_bits == 4 && row.outputs >= 32 && width >= 32 &&
-      column_tiles) {
-    if (width % 32 == 0 && last % 32 == 0) {
-      if (row.zero_points != nullptr) {
-        project_dense_a4_columns<PackedWeight, Rows, true, false>(row);
-      } else {
-        project_dense_a4_columns<PackedWeight, Rows, false, false>(row);
-      }
-    } else if (row.zero_points != nullptr) {
-      project_dense_a4_columns<PackedWeight, Rows, true, true>(row);
-    } else {
-      project_dense_a4_columns<PackedWeight, Rows, false, true>(row);
+  if (row.outputs >= 32 && width >= 32) {
+    const bool tail = width % 32 != 0 || last % 32 != 0;
+    if (activation_bits == 4 && (PackedWeight || width % 16 == 0)) {
+      dispatch_dense_columns<PackedWeight, true, Rows>(row, tail);
+      return;
     }
-    return;
+    if (activation_bits == 8 && width % 32 == 0) {
+      dispatch_dense_columns<PackedWeight, false, Rows>(row, tail);
+      return;
+    }
   }
   if ((row.groups > 1 && width % 32 >= 16) || last % 32 >= 16) {
     project_dense_rows<PackedWeight, Rows, true>(row, activation_bits);
