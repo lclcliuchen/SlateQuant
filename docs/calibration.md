@@ -133,7 +133,7 @@ result = plan_precision_budget(
     ranking_token_batches,
     max_model_bytes=64_000,
     max_checkpoint_bytes=72_000,
-    search="joint",
+    search="checkpoint",
     ranking_metric="logit_kl",
     workload="causal-decode",
     output=lambda response: response.logits,
@@ -142,12 +142,19 @@ result = plan_precision_budget(
 
 The checkpoint cap includes the manifest and checksum. For a successful
 selection, `result.measured_checkpoint_bytes` is the size that
-`save_model_checkpoint` writes. Each joint search considers up to
-`max_trials` assignments, and `search_complete` reports whether it covered
-every tensor-feasible allocation. `frontier_limit` bounds pending states.
-If the cap prevents selection, `checkpoint_infeasible` means the complete
-joint search found no packed checkpoint that fit. `search_exhausted` means
-the examined candidates did not fit.
+`save_model_checkpoint` writes. The example uses `search="checkpoint"`.
+It preserves the order of joint search, requires at least one packed layer
+and spends `max_trials` only on assignments that fit both caps. For ordinary
+joint search a tensor-feasible allocation consumes one trial even if its
+file is too large. `search_complete` indicates whether the search covered
+the corresponding set of assignments. `frontier_limit` bounds pending
+states. If a size bound rules out the whole search, fit and ranking
+streams stay unread. The status `checkpoint_infeasible` rules out a
+packed selection under the current limits. With `search_exhausted`
+only the examined candidates are known to have failed.
+
+See the [offline search](precision-search.md#run-a-complete-search) for
+a complete run with measured byte counts and a held-out check.
 
 The rank report includes output MSE, mean logit KL, and top-1 agreement for
 logit ranking. Held-out inputs enter after selection and can assess the chosen

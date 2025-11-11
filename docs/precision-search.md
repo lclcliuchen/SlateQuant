@@ -66,7 +66,7 @@ quik estimate-stock dense --menu menu.json --block 0 \
   --max-rows 64 --with-source > estimate.json
 quik budget-stock dense fit.jsonl ranking.jsonl \
   --held-out heldout.jsonl --workload byte-suffix \
-  --menu menu.json --block 0 --search joint --max-trials 16 \
+  --menu menu.json --block 0 --search checkpoint --max-trials 6 \
   --context-size 64 --stride 32 --max-rows 64 --max-windows 16 \
   --ranking-metric logit_kl --seed 1294 --max-held-out-mse 1 \
   --max-model-bytes 112000 --max-checkpoint-bytes 160000 \
@@ -122,10 +122,11 @@ print("Held-out perplexity", loss["dense"]["perplexity"], loss["packed"]["perple
 ## Count the assignments that fit
 
 The preview above counts complete label assignments before fitting. All
-16 combinations include a packed layer. Six fit both caps. In this run
-the joint search scores all six because its trial limit covers the full
-set and the checkpoint cap never rejects a model that fits in memory.
-Tighter checkpoint caps can consume trials before a score is computed.
+16 combinations include a packed layer. Six fit both caps. Setting
+`--search checkpoint --max-trials 6` scores all six. The search checks
+the predicted file length against each bound model before scoring it.
+If the smallest possible file exceeds the cap, the search can stop
+before reading any fit or ranking windows.
 
 Use `--count-checkpoints` without byte limits to include every assignment
 that can be serialized. The counter skips entirely dense allocations and
@@ -203,9 +204,11 @@ Prices do not predict which choice will score best.
   the per-file window limit.
 - `--search pareto` shortlists models by the sum of isolated errors and
   tensor bytes. `--search joint` retains competing assignments of the
-  same size. Both rank complete models on logit KL or MSE. A complete joint
-  search examines every eligible allocation under the model budget. A
-  smaller trial limit can leave viable alternatives unexplored.
+  same size. Its trial count includes models rejected by the file limit.
+  `--search checkpoint` applies that limit before spending a trial and
+  always requires a packed layer, even without an output path or a cap.
+  All three modes rank complete models on logit KL or MSE. A small trial
+  limit can leave viable alternatives unexplored.
 - `--max-held-out-mse` requires an independent held-out file. It gates the
   chosen model after ranking. A rejection ends the run without trying a
   different model on those held-out tokens. A zero limit requires exact
@@ -237,7 +240,7 @@ Provide a fresh destination. Existing files and directories are preserved.
 | ---: | --- | --- |
 | 0 | `selected` | One allocation passed the requested checks |
 | 1 | `infeasible` | The smallest full-model payload exceeds the tensor limit |
-| 1 | `checkpoint_infeasible` | An exhaustive search found no eligible packed checkpoint |
+| 1 | `checkpoint_infeasible` | A byte bound or a complete search ruled out every packed assignment |
 | 1 | `search_exhausted` | No examined allocation qualified within the search limits |
 | 1 | `held_out_rejected` | The independent error gate rejected the selected allocation |
 | 2 | Argument or execution error | Check standard error for the invalid input or I/O failure |
