@@ -192,7 +192,10 @@ PyObject *project_row(PyObject *, PyObject *arguments) {
     }
   }
   const bool can_pair = ArmDotProd && width >= (Sparse ? 32 : 16) && rows >= 2;
-  const bool can_quad = Sparse && can_pair && width >= 128 && rows >= 4;
+  const bool can_quad =
+      can_pair && rows >= 4 &&
+      (Sparse ? width >= 128
+              : width >= 256 && width % 32 == 0 && outputs >= 64);
   for (Py_ssize_t index = 0; index < rows;) {
     auto selected = row;
     const auto group_index = index * groups;
@@ -218,6 +221,8 @@ PyObject *project_row(PyObject *, PyObject *arguments) {
         quik::cpu::project_sparse_row<PackedWeight>(selected, mask_data,
                                                     activation_bits);
       }
+    } else if (quad) {
+      quik::cpu::project_dense_row<PackedWeight, 4>(selected, activation_bits);
     } else if (pair) {
       quik::cpu::project_dense_row<PackedWeight, 2>(selected, activation_bits);
     } else {
