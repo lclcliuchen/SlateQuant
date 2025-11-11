@@ -75,10 +75,12 @@ def _count_limits(args):
         "max_transitions": args.max_count_transitions,
     }
     provided = {key: value for key, value in limits.items() if value is not None}
-    if args.count_checkpoints:
+    if args.count_checkpoints or args.checkpoint_prices:
         return CheckpointBudget(**provided)
     if provided:
-        raise ValueError("Estimate byte and work limits require --count-checkpoints")
+        raise ValueError(
+            "Estimate byte and work limits require --count-checkpoints or --checkpoint-prices"
+        )
     return None
 
 
@@ -106,6 +108,7 @@ def _estimate(args):
             precision_plan=plan,
             checkpoint_allocation=allocation,
             checkpoint_budget=limits,
+            checkpoint_prices=args.checkpoint_prices,
             verify_weights=not args.headers_only,
             **options,
         )
@@ -235,6 +238,11 @@ def add_stock_budget_commands(commands):
         "--count-checkpoints",
         action="store_true",
         help="Count packed assignments that fit all byte limits, without fitting.",
+    )
+    counts.add_argument(
+        "--checkpoint-prices",
+        action="store_true",
+        help="Count assignments and list the multiplicity of each tensor and file price.",
     )
     counts.add_argument(
         "--max-model-bytes", type=int, help="Inclusive tensor limit for counting."

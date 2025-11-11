@@ -154,6 +154,7 @@ def test_count_selected_storage_against_written_decoders(decoder, tmp_path):
             precision_plan=layers,
             checkpoint_allocation=dict(zip(layers, labels, strict=True)),
             checkpoint_budget=CheckpointBudget(payload, size),
+            checkpoint_prices=True,
         )
         assert not report["payload_verified"]
         precision = report["precision"]
@@ -166,6 +167,13 @@ def test_count_selected_storage_against_written_decoders(decoder, tmp_path):
         assert counts["eligible_assignments"] == str(len(expected))
         assert counts["minimum_checkpoint_bytes"] == min(expected)
         assert counts["maximum_checkpoint_bytes"] == size
+        distribution = Counter(
+            (t, s) for t, s in costs.values() if t <= payload and s <= size
+        )
+        assert counts["prices"] == [
+            {"tensor_bytes": t, "checkpoint_bytes": s, "assignments": str(n)}
+            for (t, s), n in sorted(distribution.items())
+        ]
 
 
 def test_counting_requires_limits_and_a_menu_before_source_io(tmp_path):
@@ -273,3 +281,32 @@ def test_price_histogram_coalesces_different_manifest_separator_counts():
     assert report["prices"] == [
         {"tensor_bytes": 20, "checkpoint_bytes": 284, "assignments": "2"}
     ]
+
+
+def test_price_distribution_supports_limits_and_header_only_inputs(decoder, capsys):
+    name = "model.layers.0.mlp.gate_proj"
+    args = ["estimate-stock", str(decoder), "--layer", name, "--checkpoint-prices"]
+    api = inspect_stock_model(
+        decoder,
+        precision_plan={
+            name: {
+                f"w{bits}a{bits}": LayerCalibrationOptions(
+                    bits=bits, activation_bits=bits
+                )
+                for bits in (4, 8)
+            }
+        },
+        checkpoint_prices=True,
+    )
+    assert main([*args, "--headers-only"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report.pop("source")["payload_verified"] is False
+    assert report == api["precision"]
+    prices = report["checkpoint_counts"]["prices"]
+    assert len(prices) == 2 and all(row["assignments"] == "1" for row in prices)
+    assert main([*args, "--max-model-bytes", str(prices[0]["tensor_bytes"])]) == 0
+    assert (
+        json.loads(capsys.readouterr().out)["checkpoint_counts"]["prices"] == prices[:1]
+    )
+    with pytest.raises(ValueError, match="checkpoint_prices must be a Boolean"):
+        inspect_stock_model(decoder, checkpoint_prices=1)

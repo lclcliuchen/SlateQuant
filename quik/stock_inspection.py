@@ -107,6 +107,7 @@ def inspect_stock_model(
     precision_plan=None,
     checkpoint_allocation=None,
     checkpoint_budget=None,
+    checkpoint_prices=False,
     input_profiles=None,
     profile_metric=None,
     max_rows=128,
@@ -137,6 +138,8 @@ def inspect_stock_model(
     Supply a CheckpointBudget to count the labels that fit both byte
     limits, independently of any explicit checkpoint_allocation. Counts
     are decimal strings. The count checks storage, not model quality.
+    Use checkpoint_prices=True to also list assignment multiplicities
+    at each distinct pair of tensor and file sizes.
     """
     if type(verify_weights) is not bool:
         raise ValueError("verify_weights must be a Boolean")
@@ -146,6 +149,10 @@ def inspect_stock_model(
         raise ValueError("Input profiles require a precision plan")
     if checkpoint_allocation is not None and precision_plan is None:
         raise ValueError("Checkpoint allocation requires a precision plan")
+    if type(checkpoint_prices) is not bool:
+        raise ValueError("checkpoint_prices must be a Boolean")
+    if checkpoint_prices and checkpoint_budget is None:
+        checkpoint_budget = CheckpointBudget()
     if checkpoint_budget is not None:
         if not isinstance(checkpoint_budget, CheckpointBudget):
             raise ValueError("checkpoint_budget must be a CheckpointBudget")
@@ -186,7 +193,7 @@ def inspect_stock_model(
                 report["precision"]["checkpoint"] = menu.measure(checkpoint_allocation)
             if checkpoint_budget is not None:
                 report["precision"]["checkpoint_counts"] = _count_checkpoints(
-                    menu, checkpoint_budget
+                    menu, checkpoint_budget, include_prices=checkpoint_prices
                 )
             if checks:
                 report["input_profiles"] = _profile_report(
