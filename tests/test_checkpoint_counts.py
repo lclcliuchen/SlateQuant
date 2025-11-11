@@ -1,6 +1,7 @@
 """Compare the bounded price counter with full enumeration on small menus."""
 
 import json
+from collections import Counter
 from itertools import product
 from random import Random
 
@@ -234,3 +235,41 @@ def test_suffix_keeps_only_possible_savings_and_never_adds_incompatible_minima()
     assert end.allows(CheckpointBudget(19, 73), 19, 8, True, True)
     assert not end.allows(CheckpointBudget(19, 73), 19, 8, True, False)
     assert not end.allows(CheckpointBudget(), 19, 8, False, True)
+
+
+@pytest.mark.parametrize("seed", range(8))
+def test_price_histogram_exactly_matches_exportable_assignments(seed):
+    menu = _menu(seed)
+    records = _reference(menu)
+    for max_model, max_file in ((0, 0), (48, 302), (100, 350)):
+        limits = CheckpointBudget(max_model, max_file)
+        expected = Counter(
+            (record["tensor_bytes"], record["checkpoint_bytes"])
+            for record in records
+            if record["manifest_within_limit"]
+            and record["tensor_bytes"] <= max_model
+            and record["checkpoint_bytes"] <= max_file
+        )
+        report = _count_checkpoints(menu, limits, include_prices=True)
+        rows = report.pop("prices")
+        assert report == _count_checkpoints(menu, limits)
+        assert rows == [
+            {"tensor_bytes": t, "checkpoint_bytes": s, "assignments": str(n)}
+            for (t, s), n in sorted(expected.items())
+        ]
+
+
+def test_price_histogram_coalesces_different_manifest_separator_counts():
+    menu = _CheckpointMenu(
+        0,
+        100,
+        False,
+        {
+            "x": {"first": _Choice(True, 7, 52)},
+            "y": {"dense": _Choice(False, 13, 66), "small": _Choice(True, 13, 65)},
+        },
+    )
+    report = _count_checkpoints(menu, CheckpointBudget(), include_prices=True)
+    assert report["prices"] == [
+        {"tensor_bytes": 20, "checkpoint_bytes": 284, "assignments": "2"}
+    ]

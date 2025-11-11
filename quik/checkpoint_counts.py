@@ -85,7 +85,7 @@ def _suffix_prices(rows):
     return suffixes
 
 
-def _count_checkpoints(menu, limits):
+def _count_checkpoints(menu, limits, *, include_prices=False):
     rows = [Counter(options.values()) for options in menu.choices.values()]
     total = prod(len(options) for options in menu.choices.values())
     dense = prod(
@@ -123,17 +123,33 @@ def _count_checkpoints(menu, limits):
         if not states:
             break
 
-    sizes = [
-        tensors + metadata + _FRAMING - 1 - int(registered)
-        for tensors, metadata, _, registered in states
-    ]
-    return {
+    low, high = None, None
+    prices = Counter()
+    for (tensors, metadata, _, registered), count in states.items():
+        size = tensors + metadata + _FRAMING - 1 - int(registered)
+        if low is None or size < low:
+            low = size
+        if high is None or size > high:
+            high = size
+        if include_prices:
+            prices[tensors, size] += count
+    report = {
         "limits": asdict(limits),
         "total_assignments": _decimal(total),
         "all_dense_assignments": _decimal(dense),
         "eligible_assignments": _decimal(sum(states.values())),
-        "minimum_checkpoint_bytes": min(sizes, default=None),
-        "maximum_checkpoint_bytes": max(sizes, default=None),
+        "minimum_checkpoint_bytes": low,
+        "maximum_checkpoint_bytes": high,
         "peak_states": peak,
         "transitions": transitions,
     }
+    if include_prices:
+        report["prices"] = [
+            {
+                "tensor_bytes": size,
+                "checkpoint_bytes": wire,
+                "assignments": _decimal(count),
+            }
+            for (size, wire), count in sorted(prices.items())
+        ]
+    return report
