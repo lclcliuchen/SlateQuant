@@ -71,9 +71,23 @@ class _FileCounts:
             index -= index & -index
         return total
 
+    def minimum_limit(self, count):
+        """Find the first size where the prefix sum reaches the target."""
+        index = 0
+        bit = 1 << (len(self.tree).bit_length() - 1)
+        while bit:
+            candidate = index + bit
+            if candidate < len(self.tree) and self.tree[candidate] < count:
+                index = candidate
+                count -= self.tree[candidate]
+            bit >>= 1
+        return self.sizes[index] if index < len(self.sizes) else None
 
-def query(counts, limits):
+
+def query(counts, limits, *, target=None):
     """Count assignments for every inclusive cap pair, in request order."""
+    if target is not None and (type(target) is not int or target <= 0):
+        raise ValueError("The requested number of assignments must be positive")
     prices = _table(counts)
     checked = [(_bytes(model), _bytes(wire)) for model, wire in limits]
     for index, name in enumerate(("max_model_bytes", "max_checkpoint_bytes")):
@@ -106,6 +120,15 @@ def query(counts, limits):
             "eligible_assignments": str(Decimal(selected)),
             "excluded_by_file_limit": str(Decimal(affordable - selected)),
         }
+        if target is not None:
+            required = files.minimum_limit(target)
+            rows[index].update(
+                target_assignments=str(Decimal(target)),
+                target_checkpoint_bytes=required,
+                additional_checkpoint_bytes=(
+                    None if required is None else max(0, required - wire)
+                ),
+            )
     return rows
 
 
@@ -138,6 +161,11 @@ def main():
         required=True,
         metavar="MODEL_BYTES,FILE_BYTES",
     )
+    parser.add_argument(
+        "--target",
+        type=_count,
+        help="Find the smallest file limit admitting this many labels at each model cap.",
+    )
     args = parser.parse_args()
     try:
         with args.estimate.open("rb") as source:
@@ -145,7 +173,7 @@ def main():
         if len(raw) > _REPORT_BYTES:
             raise ValueError("Estimate exceeds 32 MiB")
         data = json.loads(raw, object_pairs_hook=_unique)
-        rows = query(data["checkpoint_counts"], args.limit)
+        rows = query(data["checkpoint_counts"], args.limit, target=args.target)
     except (ValueError, OSError, TypeError, KeyError, RecursionError) as exc:
         parser.error(f"Cannot use estimate: {exc}")
     print(json.dumps({"schema": "quik-budget-grid/1", "limits": rows}, indent=2))

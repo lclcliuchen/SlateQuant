@@ -57,6 +57,28 @@ def test_preserve_exact_assignment_counts_beyond_integer_string_limits():
     assert rows[0]["eligible_assignments"] == rows[1]["excluded_by_file_limit"] == exact
 
 
+@pytest.mark.parametrize("target", [1, 2, 4, 7, 20, 21])
+def test_minimum_file_limit_at_each_target_rank_includes_price_ties(target):
+    prices = {(1, 9): 2, (2, 8): 4, (3, 7): 1, (3, 9): 2, (4, 11): 11}
+    pairs = [(4, 9), (1, 8), (3, 11), (0, 0), (2, 8), (3, 8), (4, 9)]
+    rows = query(_report(prices), pairs, target=target)
+    for (m, w), row in zip(pairs, rows, strict=True):
+        sizes = sorted(s for (n, s), k in prices.items() if n <= m for _ in range(k))
+        expected = sizes[target - 1] if target <= len(sizes) else None
+        assert row["target_assignments"] == str(target)
+        assert row["target_checkpoint_bytes"] == expected
+        assert row["additional_checkpoint_bytes"] == (
+            None if expected is None else max(0, expected - w)
+        )
+
+
+def test_empty_price_distribution_and_bad_targets():
+    assert query(_report({}), [(0, 0)], target=1)[0]["target_checkpoint_bytes"] is None
+    for target in (0, -1, True, 1.5):
+        with pytest.raises(ValueError, match="positive"):
+            query(_report({}), [(1, 2)], target=target)
+
+
 def test_grid_cli_matches_independent_decoder_preflights(tmp_path, decoder):
     menu = {
         "fp": None,
