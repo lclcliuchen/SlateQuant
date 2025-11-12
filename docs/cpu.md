@@ -73,11 +73,12 @@ input rows, including layers with mixed weight precisions or sparsity.
 
 On ARM dot-product builds, dense and 2:4 kernels share a W4 or W8 weight
 block across pairs of input rows. Dense pairing starts at a stored group
-width of 16 features, and 2:4 pairing starts at 32 features. With 2:4
-weights and a stored group width of at least 128 features, the kernel
-processes blocks of four rows, then handles any remaining rows in pairs or
-individually. Each row uses its own activation scales and offsets and
-accumulates groups in input order.
+width of 16 features, and 2:4 pairing starts at 32 features. Dense kernels
+share weight blocks across four rows with at least 64 outputs and a stored
+group width of at least 256 features divisible by 32. The 2:4 kernel uses
+four rows with a stored group width of at least 128 features. The kernels
+handle remaining rows in pairs or individually. Each row uses its own
+activation scales and offsets and accumulates groups in input order.
 
 The dense kernel shares activation vectors across four output columns on
 ARM dot-product builds. It uses this path for stored groups of at least
@@ -167,6 +168,15 @@ In the 128-token mixed-width Llama QKV case with A8 activations, grouped
 direct latency went from 1491 to 987 microseconds. The 48-feature W8/A8
 group control used the regular row path and took about 35 microseconds
 across the two builds.
+
+For an eight-row dense W8/A8 affine projection with 4065 inputs, 257
+outputs and 512-feature groups, four-row execution reduced direct latency
+from 139 to 121 microseconds and prepared latency from 109 to 92
+microseconds. The 128-token A8 Llama QKV case with 256-feature groups
+measured 716 and 646 microseconds for grouped direct calls across the two
+builds. Its 64-feature-group control used row pairs and measured 919 and
+922 microseconds. The compared projection outputs matched bitwise on
+PyTorch 2.13 and 2.8.
 
 With the native wheel and pytest available, run the dense column checks to
 compare the kernel against the independent integer and float64 reference.
