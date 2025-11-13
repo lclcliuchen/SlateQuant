@@ -112,17 +112,23 @@ def run_steps(script, folder):
             args[:2] = [sys.executable, str(ROOT / args[1])]
             subprocess.run(args, cwd=folder, check=True, timeout=90)
             continue
-        if len(args) < 2 or args[0] != "quik":
+        if args[:2] == ["python", "../examples/budget_grid.py"]:
+            command = [sys.executable, str(ROOT / "examples" / "budget_grid.py")]
+            options = args[2:]
+        elif len(args) >= 2 and args[0] == "quik":
+            command = [sys.executable, "-m", "quik"]
+            options = args[1:]
+        else:
             raise ValueError(f"Unexpected command in CPU workflow: {line}")
         out = nullcontext()
         if args[-2] == ">":
             if Path(args[-1]).name != args[-1]:
                 raise ValueError("Expected a report filename")
             out = (folder / args[-1]).open("xb")
-            args = args[:-2]
+            options = options[:-2]
         with out as output:
             subprocess.run(
-                [sys.executable, "-m", "quik", *args[1:]],
+                [*command, *options],
                 cwd=folder,
                 stdout=output,
                 check=True,

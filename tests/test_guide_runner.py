@@ -39,6 +39,7 @@ def test_decoder_guides_reject_report_collisions_across_pages():
     ("language", "command", "message"),
     [
         ("sh", "cd ..", "Unexpected command"),
+        ("sh", "python ../examples/not_a_guide.py", "Unexpected command"),
         ("sh", "quik score-stock > ../outside", "report filename"),
         ("sh", "python - <<'PY'\nprint(1)", "Unclosed"),
         ("bash", "echo skip", "language"),

@@ -63,7 +63,7 @@ quik estimate-stock dense --menu menu.json --block 0 \
   --max-rows 64 --headers-only --count-checkpoints \
   --max-model-bytes 112000 --max-checkpoint-bytes 160000 > preview.json
 quik estimate-stock dense --menu menu.json --block 0 \
-  --max-rows 64 --with-source > estimate.json
+  --max-rows 64 --with-source --checkpoint-prices > estimate.json
 quik budget-stock dense fit.jsonl ranking.jsonl \
   --held-out heldout.jsonl --workload byte-suffix \
   --menu menu.json --block 0 --search checkpoint --max-trials 6 \
@@ -95,6 +95,8 @@ loss = read("losses.json")
 summary = preview.pop("source")
 counts = preview.pop("checkpoint_counts")
 verified = estimate.pop("source")
+price_table = estimate.pop("checkpoint_counts")
+assert sum(int(row["assignments"]) for row in price_table["prices"]) == 16
 assert not summary["payload_verified"] and "model_sha256" not in summary
 assert verified["payload_verified"]
 assert preview == estimate
@@ -142,6 +144,39 @@ Exceeding either aborts the estimate without publishing partial counts.
 For Python pass `checkpoint_budget=CheckpointBudget(112000, 160000)` to
 `inspect_stock_model` with the same precision plan and read
 `report["precision"]["checkpoint_counts"]`.
+
+## Test several limits with one price table
+
+`--checkpoint-prices` adds a sorted distribution to the count. Each row
+specifies a tensor size, a checkpoint size and the number of assignments
+with those exact prices. The [grid example](../examples/budget_grid.py)
+uses only the Python standard library and the verified estimate. Run it
+inside `allocation-run` to compare two file limits at a fixed tensor cap.
+
+```sh
+python ../examples/budget_grid.py estimate.json --target 6 \
+  --limit 112000,117000 --limit 112000,160000 --limit 0,160000 > grid.json
+```
+
+```python
+import json
+from pathlib import Path
+
+small, large, empty = json.loads(Path("grid.json").read_bytes())["limits"]
+assert int(small["eligible_assignments"]) + int(small["excluded_by_file_limit"]) == 6
+assert large["eligible_assignments"] == "6"
+assert large["target_checkpoint_bytes"] == small["target_checkpoint_bytes"]
+assert small["additional_checkpoint_bytes"] == small["target_checkpoint_bytes"] - 117000
+assert empty["target_checkpoint_bytes"] is None
+print("Bytes needed for all six assignments", small["target_checkpoint_bytes"])
+```
+
+The target price is the smallest file cap admitting the requested number
+of labels. Tied prices count all matching labels. A null price means the
+table has too few matches at that model limit. The grid refuses requests
+outside the original filters. Use an unfiltered estimate to explore larger
+budgets. Each input report is limited to 32 MiB and each count to 32,768
+decimal digits.
 
 ## Predict the exact checkpoint size
 
