@@ -8,6 +8,7 @@ from .checkpoint import _DEFAULT_TENSOR_LIMIT
 from .checkpoint_counts import CheckpointBudget, _count_checkpoints
 from .generation import _configuration
 from .model_calibration import _positive_integer
+from .precision_identity import _menu_sha256
 from .profile_selection import _profile_report
 from .stock_budget import _price_meta_targets, _pricing_profiles
 from .stock_import import (
@@ -192,9 +193,11 @@ def inspect_stock_model(
             if checkpoint_allocation is not None:
                 report["precision"]["checkpoint"] = menu.measure(checkpoint_allocation)
             if checkpoint_budget is not None:
-                report["precision"]["checkpoint_counts"] = _count_checkpoints(
+                counts = _count_checkpoints(
                     menu, checkpoint_budget, include_prices=checkpoint_prices
                 )
+                counts["menu_sha256"] = _menu_sha256(pricing.targets, pricing.choices)
+                report["precision"]["checkpoint_counts"] = counts
             if checks:
                 report["input_profiles"] = _profile_report(
                     input_profiles, checks, profile_metric
