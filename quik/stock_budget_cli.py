@@ -143,6 +143,7 @@ def _search(args):
         args.ranking,
         **_plan_args(args),
         max_model_bytes=args.max_model_bytes,
+        expected_menu_sha256=args.expect_menu_sha256,
         workload=args.workload,
         context_size=args.context_size,
         stride=args.stride,
@@ -280,6 +281,10 @@ def add_stock_budget_commands(commands):
         help="Rank local decoder precision assignments under a byte budget.",
     )
     _menu_arguments(search)
+    search.add_argument(
+        "--expect-menu-sha256",
+        help="Require the layer bindings and fitting options recorded by --count-checkpoints.",
+    )
     search.add_argument(
         "--output",
         type=Path,

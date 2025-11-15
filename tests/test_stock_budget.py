@@ -437,6 +437,54 @@ def test_checkpoint_search_cli_spends_one_trial_at_the_exact_publication_limit(
     assert saved["checkpoint_bytes"] == result["measured_checkpoint_bytes"] == limit
 
 
+def test_cli_pins_proposed_menu_before_creating_shards(
+    decoder, search_inputs, tmp_path, capsys
+):
+    args = _search_args(decoder, search_inputs)
+    menu = args[args.index("--menu") + 1]
+    assert (
+        main(
+            [
+                "estimate-stock",
+                str(decoder),
+                "--menu",
+                menu,
+                "--layer",
+                _TARGET,
+                "--with-source",
+                "--checkpoint-prices",
+            ]
+        )
+        == 0
+    )
+    rows = json.loads(capsys.readouterr().out)
+    pin = rows["checkpoint_counts"]["menu_sha256"]
+    source = rows["source"]["model_sha256"]
+    path = tmp_path / "pinned"
+    command = [
+        *args,
+        "--output",
+        str(path),
+        "--max-shard-bytes",
+        "8192",
+        "--expect-model-sha256",
+        source,
+        "--expect-menu-sha256",
+        pin,
+    ]
+    wrong = command.copy()
+    wrong[wrong.index(_TARGET)] = "model.layers.0.mlp.gate_proj"
+    with pytest.raises(SystemExit) as error:
+        main(wrong)
+    output = capsys.readouterr()
+    assert error.value.code == 2 and not output.out and not path.exists()
+    assert "menu SHA-256 differs" in output.err
+    assert main(command) == 0
+    accepted = json.loads(capsys.readouterr().out)
+    assert accepted["menu_sha256"] == pin and accepted["model_sha256"] == source
+    assert accepted["checkpoint"]["published"] and path.is_dir()
+
+
 @pytest.mark.parametrize(
     ("flags", "status"),
     [
@@ -636,6 +684,13 @@ def test_profiled_precision_menu_validates_once_for_multiple_residual_widths(
         fixed[label] = replace(option, keep=0, residual_columns=columns[_TARGET])
     manual = plan_stock_budget(decoder, **{**search_inputs, "layers": {_TARGET: fixed}})
     assert manual.plan.report() == result.plan.report()
+    assert manual.menu_sha256 != result.menu_sha256
+    proposed = inspect_stock_model(
+        decoder, precision_plan=search_inputs["layers"], checkpoint_prices=True
+    )
+    assert (
+        result.menu_sha256 == proposed["precision"]["checkpoint_counts"]["menu_sha256"]
+    )
     selected = result.plan.allocation[_TARGET]
     assert result.plan.projections[_TARGET].residual_columns.tolist() == list(
         fixed[selected].residual_columns
