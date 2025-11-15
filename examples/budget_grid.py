@@ -4,6 +4,8 @@ import argparse
 import json
 from bisect import bisect_left, bisect_right
 from decimal import Decimal
+from hashlib import sha256
+from math import isfinite
 from pathlib import Path
 
 _REPORT_BYTES = 32 << 20
@@ -143,8 +145,29 @@ def _limit(text):
 def _unique(pairs):
     obj = dict(pairs)
     if len(obj) != len(pairs):
-        raise ValueError("Duplicate key in the estimate")
+        raise ValueError("Duplicate key in the report")
     return obj
+
+
+def _number(text):
+    value = float(text)
+    if not isfinite(value):
+        raise ValueError("Nonfinite number in the report")
+    return value
+
+
+def read_report(path):
+    """Hash exactly the bounded JSON bytes used for price calculations."""
+    with path.open("rb") as source:
+        raw = source.read(_REPORT_BYTES + 1)
+    if len(raw) > _REPORT_BYTES:
+        raise ValueError("Report exceeds 32 MiB")
+    data = json.loads(
+        raw, object_pairs_hook=_unique, parse_float=_number, parse_constant=_number
+    )
+    if not isinstance(data, dict):
+        raise ValueError("Expected a report object")
+    return data, sha256(raw).hexdigest()
 
 
 def main():
@@ -168,15 +191,16 @@ def main():
     )
     args = parser.parse_args()
     try:
-        with args.estimate.open("rb") as source:
-            raw = source.read(_REPORT_BYTES + 1)
-        if len(raw) > _REPORT_BYTES:
-            raise ValueError("Estimate exceeds 32 MiB")
-        data = json.loads(raw, object_pairs_hook=_unique)
+        data, digest = read_report(args.estimate)
         rows = query(data["checkpoint_counts"], args.limit, target=args.target)
     except (ValueError, OSError, TypeError, KeyError, RecursionError) as exc:
         parser.error(f"Cannot use estimate: {exc}")
-    print(json.dumps({"schema": "quik-budget-grid/1", "limits": rows}, indent=2))
+    print(
+        json.dumps(
+            {"schema": "quik-budget-grid/1", "estimate_sha256": digest, "limits": rows},
+            indent=2,
+        )
+    )
 
 
 if __name__ == "__main__":

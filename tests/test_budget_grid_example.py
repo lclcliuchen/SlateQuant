@@ -5,6 +5,7 @@ import runpy
 import subprocess
 import sys
 from decimal import Decimal
+from hashlib import sha256
 from pathlib import Path
 from random import Random
 
@@ -103,6 +104,7 @@ def test_grid_cli_matches_independent_decoder_preflights(tmp_path, decoder):
         )["precision"]["checkpoint_counts"]
         expected.append(counts["eligible_assignments"])
     report = json.loads(subprocess.check_output(args, cwd=tmp_path, timeout=10))
+    assert report["estimate_sha256"] == sha256(path.read_bytes()).hexdigest()
     assert [r["eligible_assignments"] for r in report["limits"]] == expected
 
 
@@ -123,3 +125,25 @@ def test_no_extrapolation_past_a_filtered_price_table():
     counts["prices"][0]["assignments"] = "7"
     with pytest.raises(ValueError, match="eligible set"):
         query(counts, [(2, 6)])
+
+
+@pytest.mark.parametrize(
+    ("data", "reason"),
+    [
+        (b'{"extra":1,"extra":2}', "Duplicate key"),
+        (b'{"values":[1,1e999]}', "Nonfinite"),
+        (b'{"loss":NaN}', "Nonfinite"),
+        (b"[]", "report object"),
+    ],
+)
+def test_invalid_json_reports_fail_before_grid_output(tmp_path, data, reason):
+    path = tmp_path / "report"
+    path.write_bytes(data)
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), str(path), "--limit", "1,1"],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        cwd=tmp_path,
+    )
+    assert result.returncode == 2 and not result.stdout and reason in result.stderr
