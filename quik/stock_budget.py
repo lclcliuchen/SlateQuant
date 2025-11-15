@@ -10,6 +10,7 @@ from types import MappingProxyType
 
 import torch
 
+from ._shards import _valid_hash
 from ._stock_inputs import _split_limit
 from ._token_records import (
     _DEFAULT_DOCUMENT_TOKENS,
@@ -20,15 +21,16 @@ from .budget import (
     PrecisionBudgetEstimate,
     PrecisionBudgetResult,
     _option_mapping,
+    _original_payload,
     _plan_precision_budget,
     _precision_layout,
-    estimate_precision_budget,
 )
 from .causal import _window_sizes, iter_causal_windows
 from .checkpoint import _DEFAULT_TENSOR_LIMIT
 from .checkpoint_pricing import _checkpoint_menu
 from .generation import _configuration
 from .model_calibration import LayerCalibrationOptions, _positive_integer
+from .precision_identity import _menu_sha256
 from .profile_selection import (
     _profile_choices,
     _profile_metric,
@@ -185,6 +187,7 @@ class StockBudgetResult:
     attention_implementation: str | None = None
     token_split_sha256: str | None = None
     model_sha256: str | None = None
+    menu_sha256: str | None = None
 
     def report(self):
         """Return serializable measurements for the allocation and its inputs."""
@@ -197,6 +200,7 @@ class StockBudgetResult:
             ),
             "model_type": self.model_type,
             **({"model_sha256": self.model_sha256} if self.model_sha256 else {}),
+            **({"menu_sha256": self.menu_sha256} if self.menu_sha256 else {}),
             "attention_implementation": self.attention_implementation,
             **(
                 {"token_split_sha256": self.token_split_sha256}
@@ -270,6 +274,7 @@ def plan_stock_budget(
     token_split=None,
     expected_split_sha256=None,
     expected_model_sha256=None,
+    expected_menu_sha256=None,
     max_split_bytes=None,
     max_held_out_mse=None,
     input_profiles=None,
@@ -307,10 +312,15 @@ def plan_stock_budget(
     Pin its exact manifest with expected_split_sha256.
     Use expected_model_sha256 to require a known source before reading
     any calibration or evaluation rows. Profile model digests also apply.
+    Pin the expanded layer options with expected_menu_sha256 from a
+    checkpoint count. This identifies the requested choices before
+    resolving profile columns. The fit data and profiles remain separate.
     With search="checkpoint", only packed assignments within both byte
     limits consume trials. Their predicted file lengths are checked on the
     bound models before scoring.
     """
+    if expected_menu_sha256 is not None and not _valid_hash(expected_menu_sha256):
+        raise ValueError("Expected a lowercase precision menu SHA-256")
     max_split_bytes = _split_limit(token_split, expected_split_sha256, max_split_bytes)
     if token_split is None:
         if fit_documents is None or ranking_documents is None:
@@ -339,10 +349,18 @@ def plan_stock_budget(
     geometry = _configuration(model.config, 4)
     if context_size > geometry.context:
         raise ValueError(f"Context size exceeds the model limit of {geometry.context}")
+    requested = _option_mapping(_backbone_choices(model, layers))
     choices, profile_info = _profile_choices(
-        model, _backbone_choices(model, layers), input_profiles, profile_metric
+        model, requested, input_profiles, profile_metric
     )
-    estimate = estimate_precision_budget(model, choices, max_rows=max_rows)
+    targets, estimate = _precision_layout(
+        model, _option_mapping(choices), _original_payload(model), max_rows
+    )
+    menu_sha256 = _menu_sha256(targets, requested)
+    if expected_menu_sha256 is not None and menu_sha256 != expected_menu_sha256:
+        raise ValueError(
+            "The selected precision menu SHA-256 differs from the expected digest"
+        )
     paths = {"fit": fit_documents, "ranking": ranking_documents}
     if held_out_documents is not None or token_split is not None:
         paths["held_out"] = held_out_documents
@@ -420,6 +438,7 @@ def plan_stock_budget(
     return StockBudgetResult(
         plan=result,
         model_sha256=model_sha256,
+        menu_sha256=menu_sha256,
         token_split_sha256=checked.report.sha256 if checked is not None else None,
         model_type=model.config.model_type,
         attention_implementation=model.config._attn_implementation,

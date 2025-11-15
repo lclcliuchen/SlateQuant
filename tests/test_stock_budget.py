@@ -9,6 +9,7 @@ import pytest
 import torch
 
 from quik import (
+    CheckpointBudget,
     LayerCalibrationOptions,
     ProfileOrigin,
     StockPrecisionPlan,
@@ -170,6 +171,27 @@ def search_inputs(tmp_path):
         max_windows=5,
         search="joint",
     )
+
+
+def test_pin_search_to_preflight_menu_before_reading_examples(decoder, search_inputs):
+    report = inspect_stock_model(
+        decoder,
+        precision_plan=search_inputs["layers"],
+        checkpoint_budget=CheckpointBudget(),
+    )
+    pin = report["precision"]["checkpoint_counts"]["menu_sha256"]
+    outcome = plan_stock_budget(decoder, expected_menu_sha256=pin, **search_inputs)
+    assert outcome.report()["menu_sha256"] == outcome.menu_sha256 == pin
+    search_inputs["fit_documents"].unlink()
+    # Fitting method changes preserve tensor sizes and option names.
+    choices = search_inputs["layers"][_TARGET]
+    choices["four"] = replace(choices["four"], weight_method="gptq")
+    with pytest.raises(ValueError, match="menu SHA-256 differs"):
+        plan_stock_budget(decoder, expected_menu_sha256=pin, **search_inputs)
+    with pytest.raises(ValueError, match="lowercase precision menu"):
+        plan_stock_budget(
+            decoder / "missing", expected_menu_sha256="Z" * 64, **search_inputs
+        )
 
 
 @torch.no_grad()
