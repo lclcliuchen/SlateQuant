@@ -111,6 +111,7 @@ assert selected["held_out_report"]["error"]["mean_squared_error"] <= 1
 assert estimate["minimum_model_bytes"] <= selected["measured_model_bytes"] <= 112000
 assert selected["measured_checkpoint_bytes"] == inventory["checkpoint_bytes"] <= 160000
 assert counts["total_assignments"] == "16"
+assert counts["menu_sha256"] == price_table["menu_sha256"] == selected["menu_sha256"]
 assert int(counts["eligible_assignments"]) == len(selected["trials"]) == 6
 assert counts["minimum_checkpoint_bytes"] <= inventory["checkpoint_bytes"]
 assert counts["maximum_checkpoint_bytes"] >= inventory["checkpoint_bytes"]
@@ -144,6 +145,26 @@ Exceeding either aborts the estimate without publishing partial counts.
 For Python pass `checkpoint_budget=CheckpointBudget(112000, 160000)` to
 `inspect_stock_model` with the same precision plan and read
 `report["precision"]["checkpoint_counts"]`.
+
+## Pin the requested layer choices
+
+The `menu_sha256` in `checkpoint_counts` binds the expanded layer paths,
+labels, resolved geometry, fitting settings and residual policy. It has
+the same value in the header preview, verified price table and selection
+above. Key ordering does not matter. Automatic defaults and equivalent
+explicit settings such as an activation width of eight for symmetric W4
+produce the same identity.
+
+Pass this value as `--expect-menu-sha256` to `budget-stock` to reject a
+changed menu before consuming calibration windows. In Python, use
+`expected_menu_sha256` with `plan_stock_budget`. For example, moving
+from clipping to GPTQ may leave all byte counts unchanged. The two menus
+still have distinct identities.
+
+The digest describes the menu before resolving columns from saved input
+profiles. It does not cover profile values, source weights, input tokens
+or search limits. Keep the profile with your run and pin the model and
+split separately using `--expect-model-sha256` and `--expect-split-sha256`.
 
 ## Test several limits with one price table
 
