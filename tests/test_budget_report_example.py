@@ -1,0 +1,128 @@
+"""Check the standalone allocation audit against real scored decoder reports."""
+
+import json
+import runpy
+import subprocess
+import sys
+from copy import deepcopy
+from hashlib import sha256
+from pathlib import Path
+
+import pytest
+
+from quik import LayerCalibrationOptions, inspect_stock_model, plan_stock_budget
+
+EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
+SCRIPT = EXAMPLES / "check_budget_report.py"
+
+
+@pytest.fixture
+def scored_pair(decoder, tmp_path):
+    labels = {
+        "fp": None,
+        "eight": LayerCalibrationOptions(bits=8, group_size=8),
+        "four": LayerCalibrationOptions(group_size=8, activation_bits=4),
+    }
+    layers = dict.fromkeys(
+        ["model.layers.0.mlp.down_proj", "model.layers.0.mlp.gate_proj"], labels
+    )
+    data = inspect_stock_model(
+        decoder, precision_plan=layers, checkpoint_prices=True, verify_weights=True
+    )
+    estimate = data.pop("precision")
+    estimate["source"] = data
+    fit = tmp_path / "fit.jsonl"
+    rank = tmp_path / "rank.jsonl"
+    fit.write_text("[1,3,4,5,11,31,22,1]\n")
+    rank.write_text("[2,5,6,9,20,31,6,7]\n")
+    run = dict(
+        fit_documents=fit,
+        ranking_documents=rank,
+        layers=layers,
+        context_size=4,
+        stride=2,
+        search="checkpoint",
+        workload="offline search check",
+        max_model_bytes=estimate["maximum_model_bytes"],
+        max_checkpoint_bytes=estimate["checkpoint_counts"]["maximum_checkpoint_bytes"],
+        max_trials=8,
+        max_rows=8,
+    )
+    return decoder, run, estimate
+
+
+def _serialized(tmp_path, estimate, search):
+    inputs = []
+    for name, data in (("estimate", estimate), ("search", search)):
+        path = tmp_path / (name + ".json")
+        path.write_text(json.dumps(data, allow_nan=False))
+        inputs.append(path)
+    return inputs
+
+
+@pytest.mark.parametrize("metric", ["mse", "logit_kl"])
+def test_reconcile_all_scored_models(scored_pair, tmp_path, metric):
+    decoder, run, estimate = scored_pair
+    result = plan_stock_budget(decoder, **run, ranking_metric=metric)
+    inputs = _serialized(tmp_path, estimate, result.report())
+    receipt = json.loads(
+        subprocess.check_output(
+            [sys.executable, str(SCRIPT), *inputs], cwd=tmp_path, timeout=10
+        )
+    )
+    assert receipt["scored_assignments"] == 8
+    assert receipt["winning_trial"]["allocation"] == result.plan.allocation
+    assert receipt["winning_trial"]["tensor_bytes"] == result.plan.measured_model_bytes
+    assert (
+        receipt["winning_trial"]["checkpoint_bytes"]
+        == result.plan.measured_checkpoint_bytes
+    )
+    assert receipt["estimate_sha256"] == sha256(inputs[0].read_bytes()).hexdigest()
+    assert receipt["search_sha256"] == sha256(inputs[1].read_bytes()).hexdigest()
+
+
+def test_reject_conflicting_or_partial_reports(scored_pair, tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(EXAMPLES))
+    reconcile = runpy.run_path(str(SCRIPT))["reconcile"]
+    decoder, run, estimate = scored_pair
+    base = plan_stock_budget(decoder, **run).report()
+    assert len(reconcile(estimate, base)) == 8
+    for replacement, match in [
+        ({"menu_sha256": "0" * 64}, "menu_sha256"),
+        ({"model_sha256": "0" * 64}, "model_sha256"),
+        ({"search_complete": False}, "complete"),
+        ({"search": "pareto"}, "complete"),
+        ({"status": "held_out_rejected"}, "accepted"),
+        ({"trials": base["trials"][:-1]}, "every priced"),
+        ({"allocations_considered": False}, "nonnegative"),
+        ({"measured_checkpoint_bytes": 0}, "best recorded"),
+        ({"allocation": {}}, "best recorded"),
+    ]:
+        with pytest.raises(ValueError, match=match):
+            reconcile(estimate, {**base, **replacement})
+    for field, value, match in [
+        ("estimated_tensor_bytes", 0, "Trial price"),
+        ("checkpoint_bytes", 1, "distribution"),
+        ("allocation", {}, "Incomplete"),
+        ("ranking_score", -1, "nonnegative"),
+        ("additive_ranking_mse", 1e18, "components"),
+    ]:
+        changed = deepcopy(base)
+        changed["trials"][0][field] = value
+        with pytest.raises(ValueError, match=match):
+            reconcile(estimate, changed)
+    changed = deepcopy(base)
+    changed["trials"] = [changed["trials"][1], *changed["trials"][1:]]
+    with pytest.raises(ValueError, match="Duplicate trial"):
+        reconcile(estimate, changed)
+    estimate["source"]["payload_verified"] = False
+    inputs = _serialized(tmp_path, estimate, base)
+    failure = subprocess.run(
+        [sys.executable, str(SCRIPT), *inputs],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert failure.returncode == 2 and not failure.stdout
+    assert "verified source" in failure.stderr
