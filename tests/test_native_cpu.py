@@ -243,6 +243,89 @@ def test_native_quantizer_rejects_lossy_activation_storage():
         np.testing.assert_array_equal(actual, original)
 
 
+@pytest.mark.parametrize(
+    ("inputs", "width", "columns"),
+    [
+        (133, 65, ()),
+        (19, 19, tuple(range(19))),
+        (65, 32, tuple(range(32))),
+        (133, 65, (0, 64, 65, 130, 132)),
+        (1025, 512, (15, 16, 511, 512, 1024)),
+    ],
+)
+@pytest.mark.parametrize(("bits", "storage_bits"), [(4, 4), (4, 8), (8, 8)])
+@pytest.mark.parametrize("affine", [False, True])
+def test_native_quantizer_zeroes_residuals_without_changing_source(
+    inputs, width, columns, bits, storage_bits, affine
+):
+    rows = 3
+    rng = np.random.default_rng(6912)
+    values = rng.standard_normal((rows, inputs), dtype=np.float32)
+    values[0] += 20
+    values[1] -= 20
+    values[:, columns] = np.float32(70000)
+    original = values.copy()
+    included = np.ones(inputs, dtype=np.bool_)
+    included[list(columns)] = False
+    included.flags.writeable = False
+    zeroed = np.where(included, values, np.float32(0))
+    actual = _quantization_outputs(values, width, storage_bits, affine)
+    expected = _quantization_outputs(values, width, storage_bits, affine)
+    groups = (inputs + width - 1) // width
+    geometry = (rows, inputs, groups, width, bits, affine, storage_bits)
+    native.quantize_activations(zeroed, *expected, *geometry)
+    assert native.quantize_activations(values, *actual, *geometry, included) is None
+    for observed, reference in zip(actual, expected, strict=True):
+        if observed is not None:
+            np.testing.assert_array_equal(
+                observed.view(np.uint8), reference.view(np.uint8)
+            )
+    np.testing.assert_array_equal(values.view(np.uint32), original.view(np.uint32))
+
+
+@pytest.mark.parametrize(
+    ("problem", "message"),
+    [
+        ("size", "Activation mask"),
+        ("stride", None),
+        ("dtype", "Activation mask"),
+        ("overlap", "Activation buffers overlap"),
+        ("columns", "Activation residual geometry"),
+        ("width", "Activation residual geometry"),
+        ("nonfinite", "Activations must be finite"),
+    ],
+)
+def test_native_quantizer_rejects_invalid_residual_masks_before_writes(
+    problem, message
+):
+    width = native.MAX_ZEROED_GROUP_WIDTH + 1 if problem == "width" else 33
+    inputs = max(width, 101)
+    values = np.ones((2, inputs), dtype=np.float32)
+    buffers = _quantization_outputs(values, width, 4, True)
+    originals = [buffer.copy() for buffer in buffers]
+    included = np.ones(inputs, dtype=np.bool_)
+    included[0] = False
+    if problem == "size":
+        included = included[:-1]
+    elif problem == "stride":
+        included = np.ones(2 * inputs, dtype=np.bool_)[::2]
+    elif problem == "dtype":
+        included = included.astype(np.uint8)
+    elif problem == "overlap":
+        included = buffers[0].reshape(-1)[:inputs].view(np.bool_)
+    elif problem == "columns":
+        included[: native.MAX_ZEROED_COLUMNS + 1] = False
+    elif problem == "nonfinite":
+        values[0, 0] = np.inf
+    groups = (inputs + width - 1) // width
+    with pytest.raises((ValueError, BufferError), match=message):
+        native.quantize_activations(
+            values, *buffers, 2, inputs, groups, width, 4, True, 4, included
+        )
+    for observed, original in zip(buffers, originals, strict=True):
+        np.testing.assert_array_equal(observed, original)
+
+
 def test_native_symmetric_a4_stores_signed_nibbles_and_zero_tail():
     values = np.array([[-7, -6, -1, 0, 1, 2, 6, 7, -3]], dtype=np.float32)
     codes, scales, _ = _quantization_outputs(values, 9, 4, False)

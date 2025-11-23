@@ -233,15 +233,18 @@ PyObject *project_row(PyObject *, PyObject *arguments) {
   Py_RETURN_NONE;
 }
 
-template <bool Affine>
+template <bool Affine, bool ZeroResiduals = false>
 void quantize_rows(const quik::cpu::ActivationQuantization &grouping, int bits,
-                   bool packed) {
+                   bool packed,
+                   const quik::cpu::ZeroedColumns *columns = nullptr) {
   if (packed) {
-    quik::cpu::quantize_rows<Affine, true>(grouping);
+    quik::cpu::quantize_rows<Affine, true, 4, ZeroResiduals>(grouping, columns);
   } else if (bits == 4) {
-    quik::cpu::quantize_rows<Affine, false, 4>(grouping);
+    quik::cpu::quantize_rows<Affine, false, 4, ZeroResiduals>(grouping,
+                                                              columns);
   } else {
-    quik::cpu::quantize_rows<Affine, false>(grouping);
+    quik::cpu::quantize_rows<Affine, false, 8, ZeroResiduals>(grouping,
+                                                              columns);
   }
 }
 
@@ -271,12 +274,14 @@ bool disjoint_activation_buffers(
 
 PyObject *quantize_activations(PyObject *, PyObject *arguments) {
   PyObject *values, *codes, *scales, *zero_points;
+  PyObject *included = Py_None;
   Py_ssize_t rows, inputs, groups, width;
   int bits, affine;
   int storage_bits = -1;
-  if (!PyArg_ParseTuple(arguments, "OOOOnnnnii|i:quantize_activations", &values,
-                        &codes, &scales, &zero_points, &rows, &inputs, &groups,
-                        &width, &bits, &affine, &storage_bits)) {
+  if (!PyArg_ParseTuple(arguments, "OOOOnnnnii|iO:quantize_activations",
+                        &values, &codes, &scales, &zero_points, &rows, &inputs,
+                        &groups, &width, &bits, &affine, &storage_bits,
+                        &included)) {
     return nullptr;
   }
   if (storage_bits == -1) {
@@ -297,9 +302,12 @@ PyObject *quantize_activations(PyObject *, PyObject *arguments) {
 
   const bool packed = storage_bits == 4;
   const auto code_width = packed ? (width + 1) / 2 : width;
-  Buffer source, result_codes, result_scales, result_shifts;
+  Buffer source, mask, result_codes, result_scales, result_shifts;
   if (!source.acquire<float>(values, "Activation values", 'f',
                              {rows, inputs}) ||
+      (included != Py_None &&
+       !mask.acquire<std::uint8_t>(included, "Activation mask", '?',
+                                   {inputs})) ||
       !result_codes.acquire<std::uint8_t>(codes, "Activation codes",
                                           packed ? 'B' : 'b',
                                           {rows, groups, code_width}, true) ||
@@ -310,7 +318,7 @@ PyObject *quantize_activations(PyObject *, PyObject *arguments) {
     return nullptr;
   }
   if (!disjoint_activation_buffers(
-          {&source, &result_codes, &result_scales, &result_shifts})) {
+          {&source, &mask, &result_codes, &result_scales, &result_shifts})) {
     return nullptr;
   }
   if (!quik::cpu::finite_activations(source.data<const float>(),
@@ -319,13 +327,34 @@ PyObject *quantize_activations(PyObject *, PyObject *arguments) {
     return nullptr;
   }
 
+  quik::cpu::ZeroedColumns residuals;
+  if (included != Py_None) {
+    const auto *keep = mask.data<const std::uint8_t>();
+    for (std::size_t column = 0; column < std::size_t(inputs); ++column) {
+      if (keep[column]) {
+        continue;
+      }
+      if (residuals.count == residuals.positions.size() ||
+          width > quik::cpu::MaxZeroedGroupWidth) {
+        PyErr_SetString(PyExc_ValueError,
+                        "Activation residual geometry is invalid");
+        return nullptr;
+      }
+      residuals.positions[residuals.count++] = column;
+    }
+  }
+
   const quik::cpu::ActivationQuantization grouping{
       source.data<const float>(),  result_codes.data<std::uint8_t>(),
       result_scales.data<float>(), result_shifts.data<std::int32_t>(),
       std::size_t(rows),           std::size_t(inputs),
       std::size_t(groups),         int(width),
   };
-  if (affine) {
+  if (residuals.count && affine) {
+    quantize_rows<true, true>(grouping, bits, packed, &residuals);
+  } else if (residuals.count) {
+    quantize_rows<false, true>(grouping, bits, packed, &residuals);
+  } else if (affine) {
     quantize_rows<true>(grouping, bits, packed);
   } else {
     quantize_rows<false>(grouping, bits, packed);
@@ -468,7 +497,11 @@ PyMODINIT_FUNC PyInit__native_cpu() {
   if (native != nullptr &&
       (PyModule_AddIntConstant(native, "MAX_ROWS", MaxRows) < 0 ||
        PyModule_AddIntConstant(native, "ARM_DOTPROD", ArmDotProd) < 0 ||
-       PyModule_AddIntConstant(native, "A4_BYTE_ACTIVATIONS", 1) < 0)) {
+       PyModule_AddIntConstant(native, "A4_BYTE_ACTIVATIONS", 1) < 0 ||
+       PyModule_AddIntConstant(native, "MAX_ZEROED_COLUMNS",
+                               quik::cpu::MaxZeroedColumns) < 0 ||
+       PyModule_AddIntConstant(native, "MAX_ZEROED_GROUP_WIDTH",
+                               quik::cpu::MaxZeroedGroupWidth) < 0)) {
     Py_DECREF(native);
     return nullptr;
   }

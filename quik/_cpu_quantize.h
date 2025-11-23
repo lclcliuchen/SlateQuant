@@ -2,6 +2,7 @@
 #define QUIK_CPU_QUANTIZE_H
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -23,6 +24,14 @@ struct ActivationQuantization {
   std::size_t inputs;
   std::size_t groups;
   int width;
+};
+
+inline constexpr std::size_t MaxZeroedColumns = 32;
+inline constexpr int MaxZeroedGroupWidth = 512;
+
+struct ZeroedColumns {
+  std::array<std::size_t, MaxZeroedColumns> positions;
+  std::size_t count = 0;
 };
 
 inline bool finite_activations(const float *values, std::size_t count) {
@@ -217,20 +226,37 @@ inline void quantize_group(const float *values, int live, int width,
   }
 }
 
-template <bool Affine, bool Packed, int Bits = Packed ? 4 : 8>
-inline void quantize_rows(const ActivationQuantization &input) {
+template <bool Affine, bool Packed, int Bits = Packed ? 4 : 8,
+          bool ZeroResiduals = false>
+inline void quantize_rows(const ActivationQuantization &input,
+                          const ZeroedColumns *columns = nullptr) {
   static_assert(Bits == 4 || Bits == 8);
   static_assert(!Packed || Bits == 4);
   const auto width = std::size_t(input.width);
   const auto code_width = Packed ? (width + 1) / 2 : width;
+  std::array<float, ZeroResiduals ? MaxZeroedGroupWidth : 0> scratch;
   for (std::size_t row = 0; row < input.rows; ++row) {
+    std::size_t residual = 0;
     for (std::size_t group = 0; group < input.groups; ++group) {
       const auto index = row * input.groups + group;
-      const auto live = int(std::min(width, input.inputs - group * width));
+      const auto start = group * width;
+      const auto live = int(std::min(width, input.inputs - start));
+      const auto *values = input.values + row * input.inputs + start;
+      if constexpr (ZeroResiduals) {
+        const auto stop = start + std::size_t(live);
+        if (residual < columns->count && columns->positions[residual] < stop) {
+          std::copy_n(values, live, scratch.data());
+          do {
+            scratch[columns->positions[residual] - start] = 0.0F;
+            ++residual;
+          } while (residual < columns->count &&
+                   columns->positions[residual] < stop);
+          values = scratch.data();
+        }
+      }
       quantize_group<Affine, Packed, Bits>(
-          input.values + row * input.inputs + group * width, live, input.width,
-          input.codes + index * code_width, input.scales[index],
-          Affine ? input.zero_points + index : nullptr);
+          values, live, input.width, input.codes + index * code_width,
+          input.scales[index], Affine ? input.zero_points + index : nullptr);
     }
   }
 }
