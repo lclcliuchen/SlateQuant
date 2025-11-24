@@ -112,8 +112,17 @@ def run_steps(script, folder):
             args[:2] = [sys.executable, str(ROOT / args[1])]
             subprocess.run(args, cwd=folder, check=True, timeout=90)
             continue
-        if args[:2] == ["python", "../examples/budget_grid.py"]:
-            command = [sys.executable, str(ROOT / "examples" / "budget_grid.py")]
+        if (
+            len(args) >= 2
+            and args[0] == "python"
+            and args[1]
+            in {
+                "../examples/budget_grid.py",
+                "../examples/check_budget_report.py",
+                "../examples/precision_frontier.py",
+            }
+        ):
+            command = [sys.executable, str(ROOT / "examples" / Path(args[1]).name)]
             options = args[2:]
         elif len(args) >= 2 and args[0] == "quik":
             command = [sys.executable, "-m", "quik"]

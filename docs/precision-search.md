@@ -199,6 +199,52 @@ outside the original filters. Use an unfiltered estimate to explore larger
 budgets. Each input report is limited to 32 MiB and each count to 32,768
 decimal digits.
 
+## Look up the best precision at tighter limits
+
+A complete checkpoint search can answer new questions about the same
+scored models without refitting. Stay in `allocation-run`. First compare
+both reports using the [search checker](../examples/check_budget_report.py).
+Then compute the [frontier](../examples/precision_frontier.py).
+
+```sh
+python ../examples/check_budget_report.py estimate.json selection.json > checked.json
+python ../examples/precision_frontier.py estimate.json selection.json \
+  --limit 112000,160000 --limit 112000,117000 --limit 0,0 > frontier.json
+```
+
+```python
+import json
+from pathlib import Path
+
+audit = json.loads(Path("checked.json").read_bytes())
+curve = json.loads(Path("frontier.json").read_bytes())
+grid = json.loads(Path("grid.json").read_bytes())
+assert curve["search"]["search_sha256"] == audit["search_sha256"]
+assert grid["estimate_sha256"] == audit["estimate_sha256"]
+original, reduced, empty = curve["limits"]
+assert original["scored_assignments"] == 6
+assert original["best_ranked"] == audit["winning_trial"]
+assert reduced["scored_assignments"] == int(grid["limits"][0]["eligible_assignments"])
+assert reduced["best_ranked"]["checkpoint_bytes"] <= 117000
+assert empty["best_ranked"] is None
+for trial in curve["frontier"]:
+    print(trial["tensor_bytes"], trial["checkpoint_bytes"], trial["ranking_score"])
+```
+
+The checker requires a verified estimate and an accepted, complete
+`checkpoint` search. It checks source and menu identities, layer prices,
+unique assignments, the file-size distribution, additive losses and the
+recorded winner. Preserve trusted copies of the two files. Agreement
+between the reports alone cannot authenticate their origin or prove that
+the reported scores reproduce on another machine.
+
+Each frontier item wins for at least one pair of byte limits. Lower
+ranking loss wins first. Ties prefer fewer tensor bytes, then a smaller
+checkpoint and finally the alphabetically first label vector in sorted
+layer order. Limits outside the original search are rejected. The script
+does not open a model or choose by held-out scores. A different winner
+still needs its own export and evaluation on independent data.
+
 ## Predict the exact checkpoint size
 
 Choose one menu label for each selected layer. The assignment JSON must
