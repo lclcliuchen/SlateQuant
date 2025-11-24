@@ -12,6 +12,8 @@ _NATIVE_QUANTIZE = None
 _NATIVE_MIN_OFFSET = None
 _NATIVE_FINITE_FLOAT32 = None
 _NATIVE_A4_BYTES = False
+_NATIVE_MAX_ZEROED_COLUMNS = 0
+_NATIVE_MAX_ZEROED_GROUP_WIDTH = 0
 try:
     from . import _native_cpu
 except ImportError:
@@ -37,6 +39,10 @@ else:
         _NATIVE_MIN_OFFSET = getattr(_native_cpu, "quantize_min_offset", None)
         _NATIVE_FINITE_FLOAT32 = getattr(_native_cpu, "finite_float32", None)
         _NATIVE_A4_BYTES = bool(getattr(_native_cpu, "A4_BYTE_ACTIVATIONS", False))
+        _NATIVE_MAX_ZEROED_COLUMNS = getattr(_native_cpu, "MAX_ZEROED_COLUMNS", 0)
+        _NATIVE_MAX_ZEROED_GROUP_WIDTH = getattr(
+            _native_cpu, "MAX_ZEROED_GROUP_WIDTH", 0
+        )
 
 _INT8_MM = getattr(torch, "_int_mm", None)
 _MAX_INT8_DOT_WIDTH = ((1 << 31) - 1) // (128 * 128)
@@ -166,6 +172,24 @@ def native_float32_isfinite(tensor):
     return _NATIVE_FINITE_FLOAT32(values, count)
 
 
+def native_residual_mask(rows, geometry, columns):
+    """Build an inclusion mask for CPU preparation without an activation copy."""
+    if not (
+        _NATIVE_QUANTIZE is not None
+        and geometry.activation_mode != "min-offset"
+        and 0 < columns.numel() <= _NATIVE_MAX_ZEROED_COLUMNS
+        and geometry.stored_width <= _NATIVE_MAX_ZEROED_GROUP_WIDTH
+        and type(rows) is torch.Tensor
+        and rows.device.type == "cpu"
+        and rows.is_contiguous()
+        and not rows.is_neg()
+    ):
+        return None
+    return torch.ones(geometry.inputs, dtype=torch.bool, device="cpu").index_fill_(
+        0, columns, False
+    )
+
+
 def native_activation_groups(rows, geometry, included=None, *, packed=True):
     """Quantize CPU groups into packed snapshots or signed execution lanes."""
     mode = geometry.activation_mode
@@ -177,6 +201,7 @@ def native_activation_groups(rows, geometry, included=None, *, packed=True):
         or rows.dtype != torch.float32
         or not rows.shape[0]
         or (min_offset and included is None)
+        or (not min_offset and included is not None and not _NATIVE_MAX_ZEROED_COLUMNS)
         or not _numpy_buffers_available()
     ):
         return None
@@ -219,6 +244,8 @@ def native_activation_groups(rows, geometry, included=None, *, packed=True):
         ):
             return None
     else:
+        if included is not None:
+            storage = (storage_bits, included.contiguous().numpy())
         kernel(
             source,
             codes.numpy(),

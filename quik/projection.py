@@ -13,6 +13,7 @@ from ._cpu import (
     integer_mm,
     native_activation_groups,
     native_float32_isfinite,
+    native_residual_mask,
     native_rows,
     use_int8_mm,
     use_native_rows,
@@ -1281,10 +1282,18 @@ class PackedProjection(nn.Module):
         device = self._execution_device(validate_cpu=True)
         layout = self._prepared_layout(device)
         source_rows, input_shape = self._activation_rows(activations, device)
-        rows, included = self._quantization_inputs(source_rows)
-        groups = _packed_activation_groups(
-            rows, self.shape, included, cuda_quantize=cuda_quantize
-        )
+        groups = None
+        if source_rows.shape[0] >= 8 and source_rows.numel() >= 32768:
+            included = native_residual_mask(
+                source_rows, self.shape, self.residual_columns
+            )
+            if included is not None:
+                groups = native_activation_groups(source_rows, self.shape, included)
+        if groups is None:
+            rows, included = self._quantization_inputs(source_rows)
+            groups = _packed_activation_groups(
+                rows, self.shape, included, cuda_quantize=cuda_quantize
+            )
         residual = None
         if layout.residual_columns:
             residual = source_rows.index_select(1, self.residual_columns)
