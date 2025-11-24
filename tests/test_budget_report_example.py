@@ -126,3 +126,45 @@ def test_reject_conflicting_or_partial_reports(scored_pair, tmp_path, monkeypatc
     )
     assert failure.returncode == 2 and not failure.stdout
     assert "verified source" in failure.stderr
+
+
+@pytest.mark.parametrize("metric", ["mse", "logit_kl"])
+def test_each_frontier_query_reproduces_a_fresh_decoder_fit(
+    scored_pair, tmp_path, metric
+):
+    decoder, run, estimate = scored_pair
+    run["ranking_metric"] = metric
+    original = plan_stock_budget(decoder, **run).report()
+    inputs = _serialized(tmp_path, estimate, original)
+    command = [sys.executable, str(EXAMPLES / "precision_frontier.py"), *inputs]
+    limits = [(0, 0)]
+    for row in estimate["checkpoint_counts"]["prices"]:
+        model, wire = row["tensor_bytes"], row["checkpoint_bytes"]
+        limits.append((model, wire))
+        limits.append((model, wire - 1))
+    for m, w in limits:
+        command += ["--limit", f"{m},{w}"]
+    report = json.loads(subprocess.check_output(command, cwd=tmp_path, timeout=10))
+    assert report["search"]["ranking_metric"] == metric
+    for (m, w), answer in zip(limits, report["limits"], strict=True):
+        settings = dict(run, max_model_bytes=m, max_checkpoint_bytes=w)
+        rerun = plan_stock_budget(decoder, **settings).plan
+        best = answer["best_ranked"]
+        assert rerun.search_complete
+        assert answer["scored_assignments"] == len(rerun.trials)
+        if rerun.feasible:
+            assert best["allocation"] == rerun.allocation
+            assert best["tensor_bytes"] == rerun.measured_model_bytes
+            assert best["checkpoint_bytes"] == rerun.measured_checkpoint_bytes
+            assert best["ranking_score"] == min(t.ranking_score for t in rerun.trials)
+        else:
+            assert best is None
+    failure = subprocess.run(
+        [*command, "--limit", f"{run['max_model_bytes'] + 1},0"],
+        capture_output=True,
+        text=True,
+        cwd=tmp_path,
+        timeout=10,
+    )
+    assert not failure.stdout and failure.returncode == 2
+    assert "exceeds the original search" in failure.stderr
