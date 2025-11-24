@@ -16,7 +16,7 @@ from quik import (
 )
 from quik.budget import _option_mapping, _precision_layout
 from quik.checkpoint import _module_groups, _tensor_inventory
-from quik.checkpoint_pricing import _checkpoint_menu
+from quik.checkpoint_pricing import _checkpoint_menu, _resolve_assignment
 from quik.cli import main
 from quik.transformers_cli import _template_bytes
 
@@ -137,6 +137,14 @@ def test_materialized_price_checks_unselected_storage():
     model.register_buffer("view", model[0].weight.detach().view(-1))
     with pytest.raises(ValueError, match="share storage"):
         _price(model, layers, metadata_only=False)
+
+
+def test_resolved_assignment_uses_the_menu_order_and_detaches_from_input():
+    choices = {"a": {"fp": None}, "b": {"x": LayerCalibrationOptions()}}
+    supplied = {"b": "x", "a": "fp"}
+    result = _resolve_assignment(choices, supplied)
+    supplied.clear()
+    assert list(result.items()) == [("a", "fp"), ("b", "x")]
 
 
 def test_price_rejects_unknown_or_incomplete_assignments():

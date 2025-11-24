@@ -18,6 +18,19 @@ from .checkpoint import (
 from .model_calibration import _packing_spec
 
 
+def _resolve_assignment(choices, allocation):
+    """Read each requested option once and require exact layer coverage."""
+    if not isinstance(allocation, Mapping) or allocation.keys() != choices.keys():
+        raise ValueError("Allocation must select exactly one choice per layer")
+    result = {}
+    for name, options in choices.items():
+        label = allocation[name]
+        if not isinstance(label, str) or label not in options:
+            raise ValueError(f"Unknown precision choice for {name!r}")
+        result[name] = label
+    return result
+
+
 @dataclass(frozen=True)
 class _Choice:
     packed: bool
@@ -34,19 +47,12 @@ class _CheckpointMenu:
 
     def measure(self, allocation):
         """Price one complete assignment including framing, metadata and checksum."""
-        if (
-            not isinstance(allocation, Mapping)
-            or allocation.keys() != self.choices.keys()
-        ):
-            raise ValueError("Allocation must select exactly one choice per layer")
+        selected = _resolve_assignment(self.choices, allocation)
         tensors = self.fixed_tensor_bytes
         entries = self.fixed_entry_bytes
         packed = 0
         for name, options in self.choices.items():
-            label = allocation[name]
-            if not isinstance(label, str) or label not in options:
-                raise ValueError(f"Unknown precision choice for {name!r}")
-            choice = options[label]
+            choice = options[selected[name]]
             packed += choice.packed
             tensors += choice.tensor_bytes
             entries += choice.entry_bytes
