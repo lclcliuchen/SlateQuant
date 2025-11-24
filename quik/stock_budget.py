@@ -3,7 +3,7 @@
 from collections.abc import Mapping
 from contextlib import ExitStack, closing
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import islice
 from pathlib import Path
 from types import MappingProxyType
@@ -27,7 +27,7 @@ from .budget import (
 )
 from .causal import _window_sizes, iter_causal_windows
 from .checkpoint import _DEFAULT_TENSOR_LIMIT
-from .checkpoint_pricing import _checkpoint_menu
+from .checkpoint_pricing import _checkpoint_menu, _resolve_assignment
 from .generation import _configuration
 from .model_calibration import LayerCalibrationOptions, _positive_integer
 from .precision_identity import _menu_sha256
@@ -188,6 +188,7 @@ class StockBudgetResult:
     token_split_sha256: str | None = None
     model_sha256: str | None = None
     menu_sha256: str | None = None
+    fixed_allocation: Mapping[str, str] | None = None
 
     def report(self):
         """Return serializable measurements for the allocation and its inputs."""
@@ -201,6 +202,11 @@ class StockBudgetResult:
             "model_type": self.model_type,
             **({"model_sha256": self.model_sha256} if self.model_sha256 else {}),
             **({"menu_sha256": self.menu_sha256} if self.menu_sha256 else {}),
+            **(
+                {"fixed_allocation": dict(self.fixed_allocation)}
+                if self.fixed_allocation is not None
+                else {}
+            ),
             "attention_implementation": self.attention_implementation,
             **(
                 {"token_split_sha256": self.token_split_sha256}
@@ -284,6 +290,7 @@ def plan_stock_budget(
     max_windows=16,
     seed=0,
     search="pareto",
+    fixed_allocation=None,
     ranking_metric="logit_kl",
     max_trials=8,
     frontier_limit=512,
@@ -318,7 +325,12 @@ def plan_stock_budget(
     With search="checkpoint", only packed assignments within both byte
     limits consume trials. Their predicted file lengths are checked on the
     bound models before scoring.
+    Set search="fixed" and fixed_allocation to fit just one complete
+    assignment from the requested menu. The menu digest still covers all
+    requested options. The sample limit covers only the selected choices.
     """
+    if (search == "fixed") != (fixed_allocation is not None):
+        raise ValueError("Use fixed_allocation and search='fixed' together")
     if expected_menu_sha256 is not None and not _valid_hash(expected_menu_sha256):
         raise ValueError("Expected a lowercase precision menu SHA-256")
     max_split_bytes = _split_limit(token_split, expected_split_sha256, max_split_bytes)
@@ -350,9 +362,22 @@ def plan_stock_budget(
     if context_size > geometry.context:
         raise ValueError(f"Context size exceeds the model limit of {geometry.context}")
     requested = _option_mapping(_backbone_choices(model, layers))
+    selected = None
+    if fixed_allocation is not None:
+        selected = _resolve_assignment(requested, fixed_allocation)
+        if not any(
+            requested[name][label] is not None for name, label in selected.items()
+        ):
+            raise ValueError(
+                "A fixed checkpoint requires at least one packed projection"
+            )
     choices, profile_info = _profile_choices(
         model, requested, input_profiles, profile_metric
     )
+    if selected is not None:
+        choices = {
+            name: {label: choices[name][label]} for name, label in selected.items()
+        }
     targets, estimate = _precision_layout(
         model, _option_mapping(choices), _original_payload(model), max_rows
     )
@@ -428,15 +453,18 @@ def plan_stock_budget(
             max_batches=max_windows,
             seed=seed,
             forward=_budget_forward,
-            search=search,
+            search="checkpoint" if selected is not None else search,
             ranking_metric=ranking_metric,
             max_trials=max_trials,
             frontier_limit=frontier_limit,
             max_checkpoint_bytes=max_checkpoint_bytes,
             require_checkpoint=require_checkpoint,
         )
+    if selected is not None:
+        result = replace(result, search="fixed")
     return StockBudgetResult(
         plan=result,
+        fixed_allocation=MappingProxyType(selected) if selected is not None else None,
         model_sha256=model_sha256,
         menu_sha256=menu_sha256,
         token_split_sha256=checked.report.sha256 if checked is not None else None,

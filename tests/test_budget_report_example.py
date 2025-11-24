@@ -168,3 +168,52 @@ def test_each_frontier_query_reproduces_a_fresh_decoder_fit(
     )
     assert not failure.stdout and failure.returncode == 2
     assert "exceeds the original search" in failure.stderr
+
+
+def test_refit_each_recorded_assignment_in_one_pass(scored_pair):
+    decoder, run, _ = scored_pair
+    original = plan_stock_budget(decoder, **run)
+    for trial in original.plan.trials:
+        allocation = dict(trial.allocation)
+        fixed = plan_stock_budget(
+            decoder,
+            **{**run, "search": "fixed", "fixed_allocation": allocation},
+            expected_model_sha256=original.model_sha256,
+            expected_menu_sha256=original.menu_sha256,
+        )
+        allocation.clear()
+        assert fixed.plan.status == "selected" and fixed.plan.search == "fixed"
+        assert fixed.plan.allocations_considered == 1
+        assert fixed.plan.trials == (trial,)
+        assert fixed.plan.allocation == fixed.fixed_allocation == trial.allocation
+        assert fixed.report()["fixed_allocation"] == trial.allocation
+        assert fixed.menu_sha256 == original.menu_sha256
+        assert all(len(row) == 1 for row in fixed.plan.candidates.values())
+        assert fixed.sample_capacity_bytes <= original.sample_capacity_bytes
+        assert set(fixed.plan.projections) == {
+            name for name, label in trial.allocation.items() if label != "fp"
+        }
+        if trial.allocation == original.plan.allocation:
+            assert fixed.plan.ranking_report == original.plan.ranking_report
+
+
+def test_fixed_assignment_requirements_precede_fitting(scored_pair):
+    decoder, run, _ = scored_pair
+    run["fit_documents"].unlink()
+    with pytest.raises(ValueError, match="together"):
+        plan_stock_budget(decoder, **run, fixed_allocation={})
+    run["search"] = "fixed"
+    for allocation, reason in [
+        (None, "together"),
+        ({}, "exactly one"),
+        (dict.fromkeys(run["layers"], "fp"), "packed projection"),
+        (dict.fromkeys(run["layers"], "other"), "Unknown precision"),
+    ]:
+        with pytest.raises(ValueError, match=reason):
+            plan_stock_budget(decoder, **run, fixed_allocation=allocation)
+    run.update(max_checkpoint_bytes=1)
+    choice = dict.fromkeys(run["layers"], "four")
+    result = plan_stock_budget(decoder, **run, fixed_allocation=choice)
+    assert result.plan.status == "checkpoint_infeasible"
+    assert result.report()["fixed_allocation"] == choice
+    assert result.plan.search == "fixed" and not result.plan.trials
