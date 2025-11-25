@@ -84,15 +84,20 @@ def _count_limits(args):
     return None
 
 
+def _read_allocation(path):
+    if path is None:
+        return None
+    allocation = _json_file(path, _ALLOCATION_BYTES, "allocation")
+    if not isinstance(allocation, dict) or not allocation:
+        raise ValueError("An allocation must be a nonempty JSON object")
+    return allocation
+
+
 def _estimate(args):
     limits = _count_limits(args)
     if args.headers_only and args.expect_model_sha256 is not None:
         raise ValueError("--headers-only cannot verify --expect-model-sha256")
-    allocation = None
-    if args.allocation is not None:
-        allocation = _json_file(args.allocation, _ALLOCATION_BYTES, "allocation")
-        if not isinstance(allocation, dict) or not allocation:
-            raise ValueError("An allocation must be a nonempty JSON object")
+    allocation = _read_allocation(args.allocation)
     if (
         args.headers_only
         or args.with_source
@@ -123,6 +128,8 @@ def _estimate(args):
 
 
 def _search(args):
+    if (args.search == "fixed") != (args.allocation is not None):
+        raise ValueError("Use --search fixed and --allocation together")
     destination = args.output
     if args.max_shard_bytes is not None:
         if destination is None:
@@ -155,6 +162,7 @@ def _search(args):
         max_windows=args.max_windows,
         max_trials=args.max_trials,
         search=args.search,
+        fixed_allocation=_read_allocation(args.allocation),
         ranking_metric=args.ranking_metric,
         frontier_limit=args.frontier_limit,
         max_checkpoint_bytes=args.max_checkpoint_bytes,
@@ -343,9 +351,14 @@ def add_stock_budget_commands(commands):
     )
     search.add_argument(
         "--search",
-        choices=("pareto", "joint", "checkpoint"),
+        choices=("pareto", "joint", "checkpoint", "fixed"),
         default="pareto",
-        help="Use checkpoint to prune oversize files before counting joint trials.",
+        help="Use checkpoint to prune oversize files or fixed to fit just one allocation.",
+    )
+    search.add_argument(
+        "--allocation",
+        type=Path,
+        help="With --search fixed, supply one JSON menu label per selected layer.",
     )
     search.add_argument(
         "--ranking-metric", choices=("mse", "logit_kl"), default="logit_kl"

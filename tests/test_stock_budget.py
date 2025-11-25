@@ -437,6 +437,54 @@ def test_checkpoint_search_cli_spends_one_trial_at_the_exact_publication_limit(
     assert saved["checkpoint_bytes"] == result["measured_checkpoint_bytes"] == limit
 
 
+def test_cli_refits_only_the_selected_checkpoint(
+    decoder, search_inputs, tmp_path, capsys
+):
+    args = _search_args(decoder, search_inputs)
+    first = tmp_path / "original"
+    assert main([*args, "--output", str(first)]) == 0
+    original = json.loads(capsys.readouterr().out)
+    args[args.index("joint")] = "fixed"
+    path = tmp_path / "allocation.json"
+    path.write_text(json.dumps(original["allocation"]))
+    second = tmp_path / "second"
+    assert (
+        main(
+            [
+                *args,
+                "--allocation",
+                str(path),
+                "--expect-menu-sha256",
+                original["menu_sha256"],
+                "--expect-model-sha256",
+                original["model_sha256"],
+                "--output",
+                str(second),
+            ]
+        )
+        == 0
+    )
+    refit = json.loads(capsys.readouterr().out)
+    assert refit["search"] == "fixed"
+    assert refit["fixed_allocation"] == original["allocation"]
+    assert refit["allocations_considered"] == len(refit["trials"]) == 1
+    assert refit["trials"][0] in original["trials"]
+    assert refit["ranking_report"] == original["ranking_report"]
+    assert refit["held_out_report"] == original["held_out_report"]
+    assert second.read_bytes() == first.read_bytes()
+    assert refit["checkpoint_sha256"] == original["checkpoint_sha256"]
+
+
+@pytest.mark.parametrize("flags", [["--allocation", "unknown"], ["--search", "fixed"]])
+def test_cli_never_ignores_a_partial_refit_request(
+    decoder, search_inputs, capsys, flags
+):
+    args = _search_args(decoder, search_inputs)
+    with pytest.raises(SystemExit):
+        main([*args, *flags])
+    assert "Use --search fixed and --allocation together" in capsys.readouterr().err
+
+
 def test_cli_pins_proposed_menu_before_creating_shards(
     decoder, search_inputs, tmp_path, capsys
 ):
