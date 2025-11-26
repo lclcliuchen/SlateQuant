@@ -71,6 +71,15 @@ activation work buffer. Prepared snapshots already contain these groups.
 `run_projections` can use the kernel for a compatible bank on the same
 input rows, including layers with mixed weight precisions or sparsity.
 
+On ARM dot-product builds, `prepare_activations` can zero selected residual
+features inside the quantizer for contiguous CPU inputs in symmetric and
+affine modes. This path requires at least eight rows and 32,768 input
+values, up to 32 residual columns, and a stored group width up to 512
+features. It copies only groups containing residual columns into a
+reusable buffer of at most 2 KiB. The snapshot still contains the original
+residual values for the epilogue. Other inputs use the regular preparation
+path.
+
 On ARM dot-product builds, dense and 2:4 kernels share a W4 or W8 weight
 block across pairs of input rows. Dense pairing starts at a stored group
 width of 16 features, and 2:4 pairing starts at 32 features. Dense kernels
@@ -177,6 +186,14 @@ measured 716 and 646 microseconds for grouped direct calls across the two
 builds. Its 64-feature-group control used row pairs and measured 919 and
 922 microseconds. The compared projection outputs matched bitwise on
 PyTorch 2.13 and 2.8.
+
+On PyTorch 2.13, preparing 256 rows with 8193 inputs, 256-feature groups
+and four residual columns saved an 8 MiB input copy. Median affine A4
+preparation went from 1429 to 1328 microseconds, and symmetric A4 went
+from 974 to 830 microseconds. The 128-row, 257-input affine case near
+the eligibility boundary measured 50.5 and 51.3 microseconds while saving
+128.5 KiB. A one-row affine input used regular preparation and measured
+17.6 and 17.7 microseconds.
 
 With the native wheel and pytest available, run the dense column checks to
 compare the kernel against the independent integer and float64 reference.
