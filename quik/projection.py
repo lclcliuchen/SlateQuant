@@ -8,6 +8,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from . import _cpu
 from ._activations import MIN_OFFSET_DTYPES, min_offset_codes
 from ._cpu import (
     integer_mm,
@@ -278,11 +279,18 @@ def _packed_activation_groups(rows, geometry, included, *, cuda_quantize=False):
 
 
 def _cpu_activation_groups(geometry, rows, included, prepared_groups, *, batch_raw):
-    grouped = (
-        _grouped_activation_codes(rows, geometry, included)
-        if batch_raw
-        else prepared_groups
-    )
+    grouped = prepared_groups
+    if (
+        grouped is None
+        and (_cpu._NATIVE_QUANTIZE is not None or _cpu._NATIVE_MIN_OFFSET is not None)
+        and rows.shape[0] > _cpu._NATIVE_ROW_LIMIT
+        and 32768
+        <= rows.shape[0] * geometry.groups * geometry.stored_width
+        <= _CPU_ACTIVATION_TILE_ELEMENTS
+    ):
+        grouped = native_activation_groups(rows, geometry, included, packed=False)
+    if grouped is None and batch_raw:
+        grouped = _grouped_activation_codes(rows, geometry, included)
     if grouped is None:
         for group in range(geometry.groups):
             span = geometry.span(group)
