@@ -287,6 +287,49 @@ must fit 4 MiB. An assignment that keeps all layers dense has no portable
 packed representation, so its manifest and checkpoint lengths are null.
 Prices do not predict which choice will score best.
 
+## Fit just one assignment
+
+Reuse the chosen labels with the original settings. The same fit rows
+are sampled for each layer from a seed and its registered path. Restricting
+the menu avoids fitting the remaining choices. This example rebuilds the
+previous winner as a single file and checks its digest against the
+earlier shards. It uses the ranking partition to check reproduction and
+leaves the held-out file closed.
+
+```sh
+quik budget-stock dense fit.jsonl ranking.jsonl \
+  --search fixed --allocation assignment.json --menu menu.json --block 0 \
+  --context-size 64 --stride 32 --max-rows 64 --max-windows 16 \
+  --workload byte-suffix --ranking-metric logit_kl --seed 1294 \
+  --max-model-bytes 112000 --max-checkpoint-bytes 160000 \
+  --output refit.qmc > refit.json
+```
+
+```python
+import json
+from pathlib import Path
+from quik import inspect_model_checkpoint
+
+original = json.loads(Path("selection.json").read_bytes())
+refit = json.loads(Path("refit.json").read_bytes())
+assert refit["search"] == "fixed" and refit["allocations_considered"] == 1
+assert refit["fixed_allocation"] == original["allocation"]
+assert refit["trials"][0] in original["trials"]
+for key in ("menu_sha256", "model_sha256", "ranking_report", "checkpoint_sha256"):
+    assert refit[key] == original[key]
+assert "held_out" not in refit["streams"]
+saved = inspect_model_checkpoint("refit.qmc", expected_checkpoint_sha256=original["checkpoint_sha256"])
+assert saved["checkpoint_bytes"] == original["measured_checkpoint_bytes"]
+```
+
+For a different budget, use the `allocation` inside the selected
+`best_ranked` entry in `frontier.json`. A fixed run must pack at least
+one projection. Its `search_complete` refers to the requested assignment.
+Use the original menu and both identity pins when rebuilding from a
+saved report. In Python pass `search="fixed"` and `fixed_allocation`
+to `plan_stock_budget`. The reported sample capacity includes only the
+chosen options, while the menu digest covers all the original labels.
+
 ## Configure a run
 
 - Repeat `--layer` with individual backbone paths, repeat `--block` with
