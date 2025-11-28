@@ -70,6 +70,9 @@ For raw inputs, the padded groups across **all rows** must fit the
 activation work buffer. Prepared snapshots already contain these groups.
 `run_projections` can use the kernel for a compatible bank on the same
 input rows, including layers with mixed weight precisions or sparsity.
+When a raw batch exceeds the native row limit, the native quantizer can
+still supply signed byte codes for the Torch grouped products. This path
+uses 32,768 to 262,144 padded activation values across the batch.
 
 On ARM dot-product builds, `prepare_activations` can zero selected residual
 features inside the quantizer for contiguous CPU inputs in symmetric and
@@ -194,6 +197,13 @@ from 974 to 830 microseconds. The 128-row, 257-input affine case near
 the eligibility boundary measured 50.5 and 51.3 microseconds while saving
 128.5 KiB. A one-row affine input used regular preparation and measured
 17.6 and 17.7 microseconds.
+
+For 129 raw rows with 513 inputs, 64 outputs and 64-feature groups,
+native quantization before Torch grouped products reduced A4
+minimum-offset latency from 947 to 510 microseconds on PyTorch 2.13.
+The 128-row control used the full native projection path and measured
+173 microseconds across both builds. The raw projection outputs were
+bitwise identical in each comparison.
 
 With the native wheel and pytest available, run the dense column checks to
 compare the kernel against the independent integer and float64 reference.
