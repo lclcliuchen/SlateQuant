@@ -82,17 +82,24 @@ def test_large_raw_banks_stage_one_native_signed_code_buffer(
 
 
 @pytest.mark.parametrize(
-    ("rows", "inputs", "staged"),
-    [(512, 512, True), (513, 512, False), (129, 65, False)],
+    ("rows", "inputs", "width", "mode", "staged_widths"),
+    [
+        (512, 512, 64, "affine", [512]),
+        (513, 513, 64, "affine", [448, 65]),
+        (513, 449, 64, "affine", [448]),
+        (513, 512, 64, "symmetric", []),
+        (257, 1025, 1024, "affine", []),
+        (129, 65, 64, "affine", []),
+    ],
 )
 def test_native_staging_respects_the_raw_activation_work_budget(
-    monkeypatch, rows, inputs, staged
+    monkeypatch, rows, inputs, width, mode, staged_widths
 ):
     rng = torch.Generator().manual_seed(41586)
     layer = PackedProjection.from_weight(
         torch.randn(33, inputs, generator=rng),
-        group_size=64,
-        activation_mode="affine",
+        group_size=width,
+        activation_mode=mode,
     )
     values = torch.randn(rows, inputs, generator=rng)
     with monkeypatch.context() as torch_only:
@@ -100,24 +107,42 @@ def test_native_staging_respects_the_raw_activation_work_budget(
         torch_only.setattr(_cpu, "_NATIVE_MIN_OFFSET", None)
         expected = layer(values)
     original = projection.native_activation_groups
-    packed_flags = []
+    observed_widths = []
 
     def trace(source, geometry, included, *, packed):
-        packed_flags.append(packed)
+        assert not packed
+        assert rows * geometry.groups * geometry.stored_width <= 262144
+        observed_widths.append(source.shape[1])
         return original(source, geometry, included, packed=packed)
 
     monkeypatch.setattr(projection, "native_activation_groups", trace)
     assert torch.equal(layer(values).view(torch.int32), expected.view(torch.int32))
-    assert packed_flags == ([False] if staged else [])
+    assert observed_widths == staged_widths
 
 
-def test_native_staging_preserves_ambiguous_minimum_offset_fallback(monkeypatch):
-    rows = _cpu._NATIVE_ROW_LIMIT + 1
+@pytest.mark.parametrize("windowed", [False, True])
+def test_native_staging_preserves_ambiguous_minimum_offset_fallback(
+    monkeypatch, windowed
+):
+    if windowed:
+        rows, inputs, width = 513, 513, 64
+        columns = (3, 447, 448, 512)
+        expected_attempts = [(448, False), (65, True)]
+    else:
+        rows, inputs, width = _cpu._NATIVE_ROW_LIMIT + 1, 257, 32
+        columns = (3, 256)
+        expected_attempts = [(inputs, False)]
+    rng = torch.Generator().manual_seed(26841)
     layer = PackedProjection.from_weight(
-        torch.eye(257)[:17], bits=4, group_size=32, activation_mode="min-offset"
+        torch.randn(17, inputs, generator=rng),
+        bits=4,
+        group_size=width,
+        activation_mode="min-offset",
+        residual_columns=columns,
     )
-    values = torch.ones(rows, 257)
+    values = torch.ones(rows, inputs)
     values[0, 1], values[0, 2] = 0.0, -0.0
+    values[:, columns] = 12000
     with monkeypatch.context() as torch_only:
         torch_only.setattr(_cpu, "_NATIVE_MIN_OFFSET", None)
         expected = layer(values)
@@ -126,9 +151,9 @@ def test_native_staging_preserves_ambiguous_minimum_offset_fallback(monkeypatch)
 
     def invoke(*arguments):
         result = kernel(*arguments)
-        attempts.append(result)
+        attempts.append((arguments[0].shape[1], result))
         return result
 
     monkeypatch.setattr(_cpu, "_NATIVE_MIN_OFFSET", invoke)
     assert torch.equal(layer(values).view(torch.int32), expected.view(torch.int32))
-    assert attempts == [False]
+    assert attempts == expected_attempts

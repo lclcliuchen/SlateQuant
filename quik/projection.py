@@ -1,7 +1,7 @@
 """Group quantization and packed CPU and CUDA projections."""
 
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from numbers import Integral, Real
 
 import torch
@@ -280,15 +280,27 @@ def _packed_activation_groups(rows, geometry, included, *, cuda_quantize=False):
 
 def _cpu_activation_groups(geometry, rows, included, prepared_groups, *, batch_raw):
     grouped = prepared_groups
+    mode = geometry.activation_mode
+    quantizer = (
+        _cpu._NATIVE_MIN_OFFSET if mode == "min-offset" else _cpu._NATIVE_QUANTIZE
+    )
     if (
         grouped is None
-        and (_cpu._NATIVE_QUANTIZE is not None or _cpu._NATIVE_MIN_OFFSET is not None)
+        and quantizer is not None
         and rows.shape[0] > _cpu._NATIVE_ROW_LIMIT
-        and 32768
-        <= rows.shape[0] * geometry.groups * geometry.stored_width
-        <= _CPU_ACTIVATION_TILE_ELEMENTS
     ):
-        grouped = native_activation_groups(rows, geometry, included, packed=False)
+        group_elements = rows.shape[0] * geometry.stored_width
+        groups_per_window = _CPU_ACTIVATION_TILE_ELEMENTS // group_elements
+        if geometry.groups <= groups_per_window:
+            if group_elements * geometry.groups >= 32768:
+                grouped = native_activation_groups(
+                    rows, geometry, included, packed=False
+                )
+        elif groups_per_window and mode != "symmetric":
+            yield from _cpu_activation_windows(
+                geometry, rows, included, groups_per_window
+            )
+            return
     if grouped is None and batch_raw:
         grouped = _grouped_activation_codes(rows, geometry, included)
     if grouped is None:
@@ -311,6 +323,18 @@ def _cpu_activation_groups(geometry, rows, included, prepared_groups, *, batch_r
             scales[:, group, None],
             zeros[:, group, None] if zeros is not None else None,
             offsets[:, group, None] if offsets is not None else None,
+        )
+
+
+def _cpu_activation_windows(geometry, rows, included, groups_per_window):
+    for first in range(0, geometry.groups, groups_per_window):
+        last = min(geometry.groups, first + groups_per_window) - 1
+        span = slice(geometry.span(first).start, geometry.span(last).stop)
+        window = replace(geometry, inputs=span.stop - span.start)
+        window_mask = included[span] if included is not None else None
+        # Each window fits the signed-code staging budget.
+        yield from _cpu_activation_groups(
+            window, rows[:, span], window_mask, None, batch_raw=False
         )
 
 
