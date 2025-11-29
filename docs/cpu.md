@@ -66,13 +66,17 @@ and A8 activations in symmetric and affine modes. Minimum-offset mode
 uses matching activation and weight precisions. Residual features and
 bias use the regular float64 epilogue and return float32.
 
-For raw inputs, the padded groups across **all rows** must fit the
-activation work buffer. Prepared snapshots already contain these groups.
+For raw inputs to the native projection kernel, the padded groups across
+**all rows** must fit the activation work buffer. Prepared snapshots
+already contain these groups.
 `run_projections` can use the kernel for a compatible bank on the same
 input rows, including layers with mixed weight precisions or sparsity.
 When a raw batch exceeds the native row limit, the native quantizer can
-still supply signed byte codes for the Torch grouped products. This path
-uses 32,768 to 262,144 padded activation values across the batch.
+still supply signed byte codes for the Torch grouped products. It handles
+32,768 to 262,144 padded activation values across the batch at once.
+Larger affine and minimum-offset workloads quantize consecutive group
+windows within the same budget when a whole group fits. Torch handles
+individual groups when a window falls outside native quantization support.
 
 On ARM dot-product builds, `prepare_activations` can zero selected residual
 features inside the quantizer for contiguous CPU inputs in symmetric and
@@ -204,6 +208,12 @@ minimum-offset latency from 947 to 510 microseconds on PyTorch 2.13.
 The 128-row control used the full native projection path and measured
 173 microseconds across both builds. The raw projection outputs were
 bitwise identical in each comparison.
+
+A4 minimum-offset projection for 257 rows with 4097 inputs, 64 outputs
+and 128-feature groups exceeded the single-window budget. Quantizing
+successive group windows reduced median raw latency from 8.14 to 4.29
+milliseconds on PyTorch 2.13 and from 16.10 to 10.36 milliseconds on
+PyTorch 2.8. The fixed weighted products remained bitwise identical.
 
 With the native wheel and pytest available, run the dense column checks to
 compare the kernel against the independent integer and float64 reference.
