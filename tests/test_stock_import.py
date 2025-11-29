@@ -1081,3 +1081,51 @@ def test_generation_directory_cannot_be_a_symlink(tmp_path):
     folder.symlink_to(actual, target_is_directory=True)
     with pytest.raises(ValueError, match="Cannot open local stock model file"):
         inspect_stock_model(tmp_path)
+
+
+@pytest.mark.parametrize("change", ["metadata", "payload", "root"])
+def test_scan_checks_exact_generation_bytes_even_without_a_model_pin(tmp_path, change):
+    _save(_model("gpt2"), tmp_path, max_shard_size=1024)
+    folder = _store_generation(tmp_path)
+    file = next(folder.glob("*.safetensors"))
+    if change == "root":
+        other = folder.rename(tmp_path / ("model-shards-" + "a" * 64))
+        index = tmp_path / _INDEX
+        index.write_text(
+            index.read_text(encoding="utf-8").replace(folder.name, other.name),
+            encoding="utf-8",
+        )
+    elif change == "payload":
+        data = bytearray(file.read_bytes())
+        data[-4] ^= 1
+        file.write_bytes(data)
+    else:
+        data = file.read_bytes()
+        header_size = struct.unpack("<Q", data[:8])[0]
+        header = json.loads(data[8 : 8 + header_size])
+        header["__metadata__"]["note"] = "one more field"
+        encoded = json.dumps(header).encode()
+        file.write_bytes(
+            struct.pack("<Q", len(encoded)) + encoded + data[8 + header_size :]
+        )
+    assert not inspect_stock_model(tmp_path)["payload_verified"]
+    with pytest.raises(ValueError, match="generation SHA-256"):
+        inspect_stock_model(tmp_path, verify_weights=True)
+    with pytest.raises(ValueError, match="generation SHA-256"):
+        load_stock_model(tmp_path)
+
+
+def test_generation_stream_handles_tiny_tiles_and_index_reordering(
+    tmp_path, monkeypatch
+):
+    reference = _model("llama")
+    _save(reference, tmp_path, max_shard_size=1024)
+    folder = _store_generation(tmp_path)
+    index = tmp_path / _INDEX
+    manifest = json.loads(index.read_bytes())
+    manifest["weight_map"] = dict(reversed(manifest["weight_map"].items()))
+    index.write_text(json.dumps(manifest), encoding="utf-8")
+    monkeypatch.setattr(stock_import, "_IO_BYTES", 32)
+    report = inspect_stock_model(tmp_path, details=True, verify_weights=True)
+    assert report["safetensors"]["shards"] == len(list(folder.iterdir()))
+    _assert_same(reference, load_stock_model(tmp_path))

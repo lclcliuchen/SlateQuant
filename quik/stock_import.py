@@ -72,6 +72,7 @@ class _Shard:
     revision: tuple[int, ...]
     data_offset: int
     tensors: tuple[_Tensor, ...]
+    header_state: object | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -296,7 +297,12 @@ def _read_header(directory, filename, header_budget, tensor_budget):
         raise ValueError(
             f"Safetensors payload has unexpected trailing bytes in {filename!r}"
         )
-    return _Shard(filename, revision, data_offset, tuple(tensors)), width, payload
+    header_state = None
+    if "/" in filename:
+        header_state = hashlib.sha256(prefix)
+        header_state.update(encoded)
+    shard = _Shard(filename, revision, data_offset, tuple(tensors), header_state)
+    return shard, width, payload
 
 
 def _inventory(directory, maximum):
@@ -471,6 +477,45 @@ def _weight_passes(shards, state, deferred):
                 yield shard, records
 
 
+class _GenerationReader:
+    """Cover raw bytes in file order, including bias ranges deferred by profiles."""
+
+    def __init__(self, stream, shard, scratch):
+        self._stream = stream
+        self._scratch = scratch
+        self._digest = shard.header_state.copy()
+        self._offset = stream.seek(shard.data_offset)
+
+    def readinto(self, buffer):
+        size = self._stream.readinto(buffer)
+        self._digest.update(buffer[:size])
+        self._offset += size
+        return size
+
+    def seek(self, position):
+        if position < self._offset:
+            raise ValueError("Generation records must be processed in file order")
+        while self._offset < position:
+            if not self.readinto(self._scratch[: position - self._offset]):
+                raise ValueError("Truncated Safetensors generation shard")
+
+    def finish(self, size):
+        self.seek(size)
+        return self._digest.digest()
+
+
+def _check_generation(digests):
+    if digests:
+        aggregate = hashlib.sha256()
+        for name in sorted(digests):
+            aggregate.update(digests[name])
+        folder = next(iter(digests)).partition("/")[0]
+        if folder != f"model-shards-{aggregate.hexdigest()}":
+            raise ValueError(
+                "Safetensors generation SHA-256 does not match the shard files"
+            )
+
+
 def _load_weights(
     directory,
     source,
@@ -498,8 +543,12 @@ def _load_weights(
         tensor.stop - tensor.start for shard in shards for tensor in shard.tensors
     )
     scratch = memoryview(bytearray(min(_IO_BYTES, largest)))
+    files = {}
     for shard, records in _weight_passes(shards, state, deferred):
-        with _LocalFile(directory, shard.name, shard.revision).open("rb") as stream:
+        with _LocalFile(directory, shard.name, shard.revision).open("rb") as raw:
+            stream = raw
+            if shard.header_state is not None and shard.name not in files:
+                stream = _GenerationReader(raw, shard, scratch)
             position = None
             for tensor in records:
                 if position != tensor.start:
@@ -525,6 +574,9 @@ def _load_weights(
                     raise ValueError(
                         f"Conflicting Safetensors values for tied model tensor {tensor.name!r}"
                     )
+            if stream is not raw:
+                files[shard.name] = stream.finish(shard.revision[2])
+    _check_generation(files)
     for name, (digest, pin) in checks.items():
         if digest.hexdigest() != pin:
             raise ValueError(f"Input profile does not match projection {name!r}")
