@@ -1003,3 +1003,81 @@ def test_checkpoint_price_matches_real_mixed_precision_model(tmp_path, family):
 def test_checkpoint_allocation_needs_a_menu_before_opening_the_source():
     with pytest.raises(ValueError, match="requires a precision plan"):
         inspect_stock_model("missing", checkpoint_allocation={})
+
+
+def _store_generation(path):
+    index = path / _INDEX
+    data = json.loads(index.read_text(encoding="utf-8"))
+    names = sorted(set(data["weight_map"].values()))
+    assert len(names) > 1
+    manifest = sha256()
+    for name in names:
+        manifest.update(sha256((path / name).read_bytes()).digest())
+    folder = path / f"model-shards-{manifest.hexdigest()}"
+    folder.mkdir()
+    for name in names:
+        (path / name).rename(folder / name)
+    data["weight_map"] = {
+        key: f"{folder.name}/{member}" for key, member in data["weight_map"].items()
+    }
+    index.write_text(json.dumps(data), encoding="utf-8")
+    return folder
+
+
+def test_content_addressed_shards_preserve_stock_identity_and_budget(tmp_path):
+    reference = _model("gpt2")
+    _save(reference, tmp_path, max_shard_size=1024)
+    before = inspect_stock_model(tmp_path, verify_weights=True)
+    folder = _store_generation(tmp_path)
+    after = inspect_stock_model(
+        tmp_path, expected_model_sha256=before["model_sha256"], details=True
+    )
+    assert before["safetensors"] == after["safetensors"]
+    assert after["model_sha256"] == before["model_sha256"]
+    assert folder.is_dir()
+    reader, digest = load_verified_stock_model(tmp_path)
+    assert digest == before["model_sha256"]
+    _assert_same(reference, reader)
+    plan = StockPrecisionPlan({"w4": LayerCalibrationOptions(group_size=8)})
+    assert estimate_stock_budget(tmp_path, layers=plan) == estimate_precision_budget(
+        reference, plan.expand(reference.config)
+    )
+    with pytest.raises(ValueError, match="byte limit"):
+        inspect_stock_model(
+            tmp_path, max_tensor_bytes=before["safetensors"]["tensor_bytes"] - 1
+        )
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["mixed", "partial", "extra", "traversal", "prefix", "folder", "ordinal", "escape"],
+)
+def test_generation_has_one_root_and_complete_ordinal_range(tmp_path, change):
+    folder = "model-shards-" + "a" * 64
+    first = f"{folder}/model-00001-of-00002.safetensors"
+    second = f"{folder}/model-00002-of-00002.safetensors"
+    wrong = {
+        "mixed": second.split("/")[-1],
+        "partial": first,
+        "extra": second.replace("of-00002", "of-00003"),
+        "traversal": f"{folder}/../{second}",
+        "prefix": second[1:],
+        "folder": second.replace("a" * 64, "f" * 64),
+        "ordinal": second.replace("model-00002", "model-00000"),
+        "escape": "/" + second,
+    }[change]
+    (tmp_path / _INDEX).write_text(
+        json.dumps({"weight_map": {"x": first, "y": wrong}}), encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="unsafe Safetensors shard path"):
+        stock_import._index(tmp_path, 8192)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires local symlink support")
+def test_generation_directory_cannot_be_a_symlink(tmp_path):
+    _save(_model("llama"), tmp_path, max_shard_size=1024)
+    folder = _store_generation(tmp_path)
+    actual = folder.rename(tmp_path / "other")
+    folder.symlink_to(actual, target_is_directory=True)
+    with pytest.raises(ValueError, match="Cannot open local stock model file"):
+        inspect_stock_model(tmp_path)

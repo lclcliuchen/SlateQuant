@@ -15,7 +15,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from ._members import _open_regular_member
+from ._members import _open_child_member, _open_regular_member
 from ._parameter_digest import _digest_tile
 from ._shards import _MAX_SHARDS, _valid_hash
 from .archive import _unique_object
@@ -117,7 +117,11 @@ class _LocalFile:
     @contextmanager
     def open(self, mode):
         try:
-            stream = _open_regular_member(self.directory, self.name, "Stock model")
+            child, separator, name = self.name.partition("/")
+            if separator:
+                stream = _open_child_member(self.directory, child, name, "Stock model")
+            else:
+                stream = _open_regular_member(self.directory, self.name, "Stock model")
         except OSError as error:
             raise ValueError(
                 f"Cannot open local stock model file {self.name!r}"
@@ -158,6 +162,25 @@ def _member_name(name):
     )
 
 
+def _check_members(groups):
+    """Accept flat shards or exactly one complete Tensorizer generation."""
+    if all(_member_name(name) for name in groups):
+        return
+    folder, _, _ = next(iter(groups)).partition("/")
+    prefix = "model-shards-"
+    count = len(groups)
+    if (
+        folder.startswith(prefix)
+        and _valid_hash(folder[len(prefix) :])
+        and all(
+            f"{folder}/model-{i:05d}-of-{count:05d}.safetensors" in groups
+            for i in range(1, count + 1)
+        )
+    ):
+        return
+    raise ValueError("Invalid or unsafe Safetensors shard path in index")
+
+
 def _index(directory, maximum):
     single, indexed = _exists(directory, _SINGLE), _exists(directory, _INDEX)
     if single == indexed:
@@ -182,13 +205,14 @@ def _index(directory, maximum):
         )
     groups = {}
     for name, filename in weights.items():
-        if not name or name == "__metadata__" or not _member_name(filename):
+        if not name or name == "__metadata__" or not isinstance(filename, str):
             raise ValueError(
                 "Invalid tensor name or unsafe Safetensors shard path in index"
             )
         groups.setdefault(filename, set()).add(name)
     if len(groups) > _MAX_SHARDS:
         raise ValueError("Safetensors index exceeds its shard count limit")
+    _check_members(groups)
     return groups, declared
 
 
