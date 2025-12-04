@@ -125,3 +125,23 @@ def test_native_preparation_keeps_legacy_route_for_other_inputs(monkeypatch, cas
     monkeypatch.setattr(_cpu, "_NATIVE_QUANTIZE", record)
     _equal_snapshots(layer.prepare_activations(values), expected)
     assert calls == [10]
+
+
+def test_native_preparation_preserves_subclass_activation_override():
+    class NegatingProjection(PackedProjection):
+        def _quantization_inputs(self, rows):
+            return super()._quantization_inputs(-rows)
+
+    rng = torch.Generator().manual_seed(2813)
+    weights = torch.randn(9, 257, generator=rng)
+    values = torch.randn(128, 257, generator=rng)
+    columns = (2, 17)
+    weights[:, columns] = 0.0
+    options = dict(group_size=64, activation_mode="affine", residual_columns=columns)
+    base = PackedProjection.from_weight(weights, **options)
+    custom = NegatingProjection.from_weight(weights, **options)
+    expected = base(-values)
+    assert expected.abs().max() > 0
+    assert torch.equal(custom(values).view(torch.int32), expected.view(torch.int32))
+    snapshot = custom.prepare_activations(values)
+    assert torch.equal(custom(snapshot).view(torch.int32), expected.view(torch.int32))

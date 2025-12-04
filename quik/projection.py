@@ -1315,7 +1315,11 @@ class PackedProjection(nn.Module):
         layout = self._prepared_layout(device)
         source_rows, input_shape = self._activation_rows(activations, device)
         groups = None
-        if source_rows.shape[0] >= 8 and source_rows.numel() >= 32768:
+        if (
+            type(self) is PackedProjection
+            and source_rows.shape[0] >= 8
+            and source_rows.numel() >= 32768
+        ):
             included = native_residual_mask(
                 source_rows, self.shape, self.residual_columns
             )
