@@ -170,7 +170,7 @@ def inspect_stock_model(
     )
     with _open_stock_template(
         path, max_template_bytes=max_template_bytes, max_tensor_bytes=max_tensor_bytes
-    ) as (directory, source, model, state, counts):
+    ) as (directory, source, model, state, binding_counts):
         report = {
             "schema": "quik-stock-inspection/1",
             "model_type": model.config.model_type,
@@ -208,7 +208,7 @@ def inspect_stock_model(
                 directory,
                 source,
                 state,
-                counts,
+                binding_counts,
                 fingerprint=True,
                 expected=expected_model_sha256,
                 profile_checks=checks,

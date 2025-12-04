@@ -10,6 +10,7 @@ import pytest
 import torch
 
 from quik import (
+    CheckpointBudget,
     LayerCalibrationOptions,
     PackedProjection,
     StockPrecisionPlan,
@@ -18,6 +19,7 @@ from quik import (
     inspect_stock_model,
     load_verified_stock_model,
     plan_projection_bindings,
+    profile_model_inputs,
     save_model_checkpoint,
     stock_import,
 )
@@ -1129,3 +1131,42 @@ def test_generation_stream_handles_tiny_tiles_and_index_reordering(
     report = inspect_stock_model(tmp_path, details=True, verify_weights=True)
     assert report["safetensors"]["shards"] == len(list(folder.iterdir()))
     _assert_same(reference, load_stock_model(tmp_path))
+
+
+def test_profile_pricing_distinguishes_binding_counts_from_checkpoint_counts(
+    tmp_path, monkeypatch
+):
+    model = _model("gpt2")
+    _save(model, tmp_path, max_shard_size=2048)
+    _store_generation(tmp_path)
+    names = ("transformer.h.0.attn.c_attn", "transformer.h.0.mlp.c_proj")
+    profiles = profile_model_inputs(model, names, [torch.arange(8).reshape(1, 8)])
+    menu = {
+        name: {"f": None, "i": LayerCalibrationOptions(group_size=8, keep=1)}
+        for name in names
+    }
+    actual = stock_import._load_weights
+    observations = []
+
+    def bound(directory, source, state, counts, **options):
+        bindings = {id(state[name]) for name in source.records}
+        assert set(counts) == bindings
+        assert sum(counts.values()) == len(source.records)
+        observations.append(set(options["profile_checks"]))
+        return actual(directory, source, state, counts, **options)
+
+    from quik import stock_inspection
+
+    monkeypatch.setattr(stock_import, "_IO_BYTES", 16)
+    monkeypatch.setattr(stock_inspection, "_load_weights", bound)
+    report = inspect_stock_model(
+        tmp_path,
+        precision_plan=menu,
+        input_profiles=profiles,
+        checkpoint_budget=CheckpointBudget(),
+        checkpoint_prices=True,
+    )
+    assert observations == [set(names)]
+    assert report["payload_verified"]
+    assert report["precision"]["checkpoint_counts"]["menu_sha256"]
+    assert report["model_sha256"] == load_verified_stock_model(tmp_path)[1]
