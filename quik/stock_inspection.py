@@ -213,6 +213,12 @@ def inspect_stock_model(
                 expected=expected_model_sha256,
                 profile_checks=checks,
             )
+        folder, separator, _ = source.shards[0].name.partition("/")
+        if separator:
+            report["shard_generation"] = {
+                "sha256": folder.removeprefix("model-shards-"),
+                "verified": verify_weights,
+            }
         if details:
             if entries is None:
                 entries = _tensor_entries(source, state)

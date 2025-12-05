@@ -1031,11 +1031,16 @@ def test_content_addressed_shards_preserve_stock_identity_and_budget(tmp_path):
     _save(reference, tmp_path, max_shard_size=1024)
     before = inspect_stock_model(tmp_path, verify_weights=True)
     folder = _store_generation(tmp_path)
+    assert "shard_generation" not in before
+    generation = folder.name.removeprefix("model-shards-")
+    summary = inspect_stock_model(tmp_path)
+    assert summary["shard_generation"] == {"sha256": generation, "verified": False}
     after = inspect_stock_model(
         tmp_path, expected_model_sha256=before["model_sha256"], details=True
     )
     assert before["safetensors"] == after["safetensors"]
     assert after["model_sha256"] == before["model_sha256"]
+    assert after["shard_generation"] == {"sha256": generation, "verified": True}
     assert folder.is_dir()
     reader, digest = load_verified_stock_model(tmp_path)
     assert digest == before["model_sha256"]
