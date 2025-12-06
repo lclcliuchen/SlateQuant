@@ -87,6 +87,12 @@ reusable buffer of at most 2 KiB. The snapshot still contains the original
 residual values for the epilogue. Other inputs use the regular preparation
 path.
 
+Raw symmetric and affine projections can use the same residual zeroing
+when the input has at least eight rows, its contiguous float32 tensor is
+at least 512 KiB, and the padded batch fits the existing activation work
+buffer. The projection still takes residual values from the original
+input for the epilogue.
+
 On ARM dot-product builds, dense and 2:4 kernels share a W4 or W8 weight
 block across pairs of input rows. Dense pairing starts at a stored group
 width of 16 features, and 2:4 pairing starts at 32 features. Dense kernels
@@ -201,6 +207,13 @@ from 974 to 830 microseconds. The 128-row, 257-input affine case near
 the eligibility boundary measured 50.5 and 51.3 microseconds while saving
 128.5 KiB. A one-row affine input used regular preparation and measured
 17.6 and 17.7 microseconds.
+
+For a 64-row affine A4 raw projection with 4096 inputs, 128 outputs and
+128-feature groups, native residual zeroing removed a 1 MiB activation
+copy. Median latency went from 824 to 775 microseconds on PyTorch 2.13
+and from 709 to 695 microseconds on PyTorch 2.8. The 128-row, 1024-input
+case removed a 512 KiB copy. A nearby 1023-input control kept the regular
+route and measured 345 microseconds on both revisions with PyTorch 2.13.
 
 For 129 raw rows with 513 inputs, 64 outputs and 64-feature groups,
 native quantization before Torch grouped products reduced A4
