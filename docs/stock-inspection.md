@@ -133,3 +133,26 @@ This calculation reproduces the digest from a verified inventory. To
 detect corruption in the actual files, scan them again with a trusted
 `--expect-model-sha256`. The model digest does not cover the tokenizer,
 the input corpus, package versions or a packed output checkpoint.
+
+## Shard generations
+
+A Safetensors index can point to a complete Tensorizer export. The
+directory name is `model-shards-` followed by 64 lowercase hex digits.
+Its members run from `model-00001-of-00004.safetensors` through
+`model-00004-of-00004.safetensors` for a four-file export. Every member
+must belong to that one directory. Flat indexes still work. Combining
+the two layouts, skipping an ordinal, supplying a link or nesting another
+directory fails before allocation.
+
+For these exports, `inspect-stock` reports the directory suffix in
+`shard_generation.sha256` and sets `verified` to false on a header scan.
+Use `--verify-weights` to stream each shard, hashing the length prefix,
+header including padding, and raw tensor payload. The generation digest
+is SHA-256 over the concatenated **binary** SHA-256 digests of the files
+in ordinal order. It excludes the index and configuration. A mismatched
+generation stops both full inspection and loading.
+
+The generation changes when you repack the same tensors into different
+files. Pin the independent `model_sha256` from a trusted decoder with
+`--expect-model-sha256` to require the same logical weights, shared
+parameters and configuration across layouts.
