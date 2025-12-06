@@ -225,6 +225,8 @@ def _activation_parameters(values, geometry, included):
         return min_offset_codes(
             values, included, geometry.activation_bits, geometry.activation_dtype
         )
+    if included is not None:
+        values = values.masked_fill(~included, 0.0)
     codes, scales, zeros = _quantize_activations(
         values, geometry.activation_mode, geometry.activation_bits
     )
@@ -1283,6 +1285,20 @@ class PackedProjection(nn.Module):
             rows.index_fill_(1, self.residual_columns, 0.0)
         return rows, None
 
+    def _raw_quantization_inputs(self, rows):
+        geometry = self.shape
+        if (
+            rows.numel() >= 131072
+            and rows.shape[0] >= 8
+            and type(self) is PackedProjection
+            and rows.shape[0] * geometry.groups * geometry.stored_width
+            <= _CPU_ACTIVATION_TILE_ELEMENTS
+        ):
+            included = native_residual_mask(rows, geometry, self.residual_columns)
+            if included is not None:
+                return rows, included
+        return self._quantization_inputs(rows)
+
     def _prepared_layout(self, device):
         geometry = self.shape
         columns = (
@@ -1390,7 +1406,7 @@ class PackedProjection(nn.Module):
             if device.type == "cuda":
                 self._validate_residual_columns(self.residual_columns)
             source_rows, input_shape = self._activation_rows(activations, device)
-            rows, included = self._quantization_inputs(source_rows)
+            rows, included = self._raw_quantization_inputs(source_rows)
             prepared_groups = None
             residual_input = None
             if residual_count and not fused_residual:
@@ -1506,7 +1522,7 @@ def run_projections(
         rows, included = None, None
     else:
         source, input_shape = first._activation_rows(activations, layout.device)
-        rows, included = first._quantization_inputs(source)
+        rows, included = first._raw_quantization_inputs(source)
         groups = None
         residual = (
             source.index_select(1, first.residual_columns)
