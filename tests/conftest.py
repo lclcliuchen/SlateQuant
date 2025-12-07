@@ -1,6 +1,7 @@
 """Offline stock decoder assets shared by calibration and inference tests."""
 
 import json
+import runpy
 from hashlib import sha256
 from pathlib import Path
 
@@ -88,3 +89,22 @@ def byte_decoder(tmp_path):
         (training / f"{role}.jsonl").write_text(json.dumps(value) + "\n")
     (training / "training.json").write_text(json.dumps(receipt) + "\n")
     return training
+
+
+@pytest.fixture
+def byte_ranking(tmp_path, byte_examples, byte_decoder):
+    args = (byte_decoder, byte_decoder / "gpt2", tmp_path / "options")
+    pack = runpy.run_path(str(byte_examples / "fit_byte_candidates.py"))["pack"]
+    pack(
+        byte_decoder,
+        "gpt2",
+        args[1],
+        args[2],
+        names=["gptq", "w4a4"],
+        seed=591,
+        progressive=True,
+    )
+    rank = runpy.run_path(str(byte_examples / "rank_byte_candidates.py"))["rank"]
+    selection = tmp_path / "selection.json"
+    selection.write_text(json.dumps(rank(*args), sort_keys=True) + "\n")
+    return (*args, selection)
