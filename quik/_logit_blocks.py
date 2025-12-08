@@ -52,6 +52,28 @@ def _check_labels(labels, size):
         raise ValueError("Expected nonempty CPU target IDs in the vocabulary")
 
 
+@dataclass(frozen=True)
+class _LogNormalizer:
+    maximum: torch.Tensor
+    log_mass: torch.Tensor
+
+    def log_probabilities(self, logits):
+        """Normalize any group of columns after the complete first pass."""
+        if (
+            logits.ndim != 2
+            or logits.shape[0] != len(self.maximum)
+            or not logits.shape[1]
+            or logits.device.type != "cpu"
+            or logits.dtype != torch.float32
+        ):
+            raise ValueError("Expected FP32 CPU logits for every target row")
+        low, high = torch.aminmax(logits)
+        if not torch.isfinite(low) or not torch.isfinite(high):
+            raise ValueError("Scored logits must be finite")
+        values = logits.detach().double()
+        return values.sub_(self.maximum[:, None]).sub_(self.log_mass[:, None])
+
+
 class _VocabularyReduction:
     """Combine disjoint, ascending vocabulary slices for the same target rows.
 
@@ -102,12 +124,16 @@ class _VocabularyReduction:
         self._max = current
         self._next += logits.shape[1]
 
-    def finish(self):
+    def normalizer(self):
         if self._next != self.size:
             raise ValueError("Cannot score an incomplete vocabulary")
+        return _LogNormalizer(self._max, self._mass.log())
+
+    def finish(self):
+        stats = self.normalizer()
         # Subtract before adding log(mass). The opposite order loses the
         # probability of ties when the common maximum is very large.
-        return (self._max - self._target) + self._mass.log(), self._winner
+        return (stats.maximum - self._target) + stats.log_mass, self._winner
 
 
 def _stock_hidden(model, window):

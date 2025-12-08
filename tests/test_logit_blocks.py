@@ -177,3 +177,47 @@ def test_replaced_parameters_cannot_silently_truncate_the_vocabulary(parameter):
     with pytest.raises(ValueError, match="dimensions"):
         scorer.score(head, torch.ones(1, 5), torch.tensor([0]), torch.tensor([1]))
     assert scorer.calls == 0
+
+
+@pytest.mark.parametrize("width", [1, 5, 13, 19])
+def test_normalized_log_probs_are_independent_of_replay_partition(width):
+    rng = torch.Generator().manual_seed(18)
+    data = torch.randn(5, 19, generator=rng) * 18
+    data[0].fill_(1e32)
+    data[1, 0] = data[1, -1] = torch.finfo(torch.float32).max
+    labels = torch.tensor([5, 18, 9, 3, 0])
+    reference = data.clone()
+    state = _VocabularyReduction(labels, 19)
+    for start in range(0, 19, 7):
+        state.add(start, data[:, start : start + 7])
+    normalizer = state.normalizer()
+    result = torch.cat(
+        [
+            normalizer.log_probabilities(data[:, first : first + width])
+            for first in range(0, 19, width)
+        ],
+        dim=1,
+    )
+    torch.testing.assert_close(
+        result, F.log_softmax(reference.double(), dim=1), rtol=1e-13, atol=1e-12
+    )
+    torch.testing.assert_close(result.exp().sum(1), torch.ones(5, dtype=torch.float64))
+    torch.testing.assert_close(-result[torch.arange(5), labels], state.finish()[0])
+    assert torch.equal(data, reference)
+
+
+def test_replay_requires_a_complete_first_pass_and_matching_logit_rows():
+    state = _VocabularyReduction(torch.tensor([0, 1]), 3)
+    state.add(0, torch.ones(2, 2))
+    with pytest.raises(ValueError, match="incomplete"):
+        state.normalizer()
+    state.add(2, torch.ones(2, 1))
+    for invalid in (
+        torch.ones(1, 3),
+        torch.empty(2, 0),
+        torch.ones(2, 1).double(),
+        torch.ones(2),
+        torch.full((2, 3), torch.inf),
+    ):
+        with pytest.raises(ValueError):
+            state.normalizer().log_probabilities(invalid)
