@@ -221,3 +221,20 @@ def test_replay_requires_a_complete_first_pass_and_matching_logit_rows():
     ):
         with pytest.raises(ValueError):
             state.normalizer().log_probabilities(invalid)
+
+
+@pytest.mark.parametrize("capacity", [24, 47, 253, 49152, 500000])
+def test_layout_accounts_for_three_simultaneous_double_matrices(capacity):
+    paired = _block_layout(9, 8193, capacity, bytes_per_logit=24)
+    assert paired.matrix_bytes == 24 * paired.rows * paired.columns <= capacity
+    ordinary = _block_layout(9, 8193, capacity // 2)
+    assert (paired.rows, paired.columns) == (ordinary.rows, ordinary.columns)
+    assert paired.matrix_bytes == 2 * ordinary.matrix_bytes
+
+
+def test_concurrent_storage_must_fit_at_least_one_cell():
+    with pytest.raises(ValueError, match="at least 24"):
+        _block_layout(1, 1, 23, bytes_per_logit=24)
+    for value in (True, -1, 24.0):
+        with pytest.raises(ValueError):
+            _block_layout(1, 3, 48, bytes_per_logit=value)

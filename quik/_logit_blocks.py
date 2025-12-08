@@ -11,33 +11,37 @@ _LOGIT_PAIR_BYTES = 4 + 8
 _TARGET_TILE_ROWS = 32
 
 
-def _block_capacity(max_logit_bytes):
+def _block_capacity(max_logit_bytes, *, bytes_per_logit=_LOGIT_PAIR_BYTES):
     maximum = _positive_integer(max_logit_bytes, "Logit matrix byte limit")
-    if maximum < _LOGIT_PAIR_BYTES:
-        raise ValueError(f"Logit blocks need at least {_LOGIT_PAIR_BYTES} bytes")
-    return maximum // _LOGIT_PAIR_BYTES
+    width = _positive_integer(bytes_per_logit, "Concurrent logit storage")
+    if maximum < width:
+        raise ValueError(f"Logit blocks need at least {width} bytes")
+    return maximum // width
 
 
 @dataclass(frozen=True)
 class _BlockLayout:
     rows: int
     columns: int
+    bytes_per_logit: int = _LOGIT_PAIR_BYTES
 
     @property
     def matrix_bytes(self):
-        return self.rows * self.columns * _LOGIT_PAIR_BYTES
+        return self.rows * self.columns * self.bytes_per_logit
 
 
-def _block_layout(targets, vocabulary_size, max_logit_bytes):
+def _block_layout(
+    targets, vocabulary_size, max_logit_bytes, *, bytes_per_logit=_LOGIT_PAIR_BYTES
+):
     """Keep a few target vectors together for each vocabulary read."""
     count = _positive_integer(targets, "Target count")
     size = _positive_integer(vocabulary_size, "Vocabulary size")
-    elements = _block_capacity(max_logit_bytes)
+    elements = _block_capacity(max_logit_bytes, bytes_per_logit=bytes_per_logit)
     # Avoid splitting a row unless required or it leaves at least 1,024
     # contiguous vocabulary entries per matrix multiplication.
     minimum_width = min(1024, size)
     rows = min(count, _TARGET_TILE_ROWS, max(1, elements // minimum_width))
-    return _BlockLayout(rows, min(size, elements // rows))
+    return _BlockLayout(rows, min(size, elements // rows), int(bytes_per_logit))
 
 
 def _check_labels(labels, size):
