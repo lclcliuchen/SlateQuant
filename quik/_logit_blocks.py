@@ -40,6 +40,18 @@ def _block_layout(targets, vocabulary_size, max_logit_bytes):
     return _BlockLayout(rows, min(size, elements // rows))
 
 
+def _check_labels(labels, size):
+    if (
+        labels.ndim != 1
+        or labels.device.type != "cpu"
+        or labels.dtype != torch.long
+        or not labels.numel()
+        or labels.min() < 0
+        or labels.max() >= size
+    ):
+        raise ValueError("Expected nonempty CPU target IDs in the vocabulary")
+
+
 class _VocabularyReduction:
     """Combine disjoint, ascending vocabulary slices for the same target rows.
 
@@ -50,15 +62,7 @@ class _VocabularyReduction:
 
     def __init__(self, labels, vocabulary_size):
         size = _positive_integer(vocabulary_size, "Vocabulary size")
-        if (
-            labels.ndim != 1
-            or labels.device.type != "cpu"
-            or labels.dtype != torch.long
-            or not labels.numel()
-            or labels.min() < 0
-            or labels.max() >= size
-        ):
-            raise ValueError("Expected nonempty CPU target IDs in the vocabulary")
+        _check_labels(labels, size)
         self.labels = labels
         self.size = size
         self._next = 0
@@ -120,6 +124,40 @@ def _stock_hidden(model, window):
     return hidden[0]
 
 
+def _check_head(head, hidden, positions, labels):
+    if type(head) is not torch.nn.Linear:
+        raise ValueError("Block scoring requires a dense linear decoder head")
+    if any(
+        value.device.type != "cpu" or value.dtype != torch.float32
+        for value in (hidden, head.weight, head.bias)
+        if value is not None
+    ):
+        raise ValueError("Block scoring requires FP32 CPU states and head")
+    if hidden.ndim != 2 or hidden.shape[1] != head.in_features:
+        raise ValueError("Hidden states do not match the decoder head")
+    if (
+        positions.device.type != "cpu"
+        or positions.dtype != torch.long
+        or positions.ndim != 1
+        or not positions.numel()
+        or labels.shape != positions.shape
+        or positions.min() < 0
+        or positions.max() >= hidden.shape[0]
+    ):
+        raise ValueError("Expected one valid hidden position per target")
+    if head.weight.shape != (head.out_features, head.in_features) or (
+        head.bias is not None and head.bias.shape != (head.out_features,)
+    ):
+        raise ValueError("Decoder head parameters disagree with its dimensions")
+    _check_labels(labels, head.out_features)
+
+
+def _linear_block(head, inputs, first, width):
+    columns = slice(first, first + width)
+    bias = None if head.bias is None else head.bias[columns]
+    return torch.nn.functional.linear(inputs, head.weight[columns], bias)
+
+
 class _HeadScorer:
     """Project only selected context rows and account for the two logit buffers."""
 
@@ -146,26 +184,7 @@ class _HeadScorer:
 
     @torch.no_grad()
     def score(self, head, hidden, positions, labels):
-        if type(head) is not torch.nn.Linear:
-            raise ValueError("Block scoring requires a dense linear decoder head")
-        if any(
-            value.device.type != "cpu" or value.dtype != torch.float32
-            for value in (hidden, head.weight, head.bias)
-            if value is not None
-        ):
-            raise ValueError("Block scoring requires FP32 CPU states and head")
-        if hidden.ndim != 2 or hidden.shape[1] != head.in_features:
-            raise ValueError("Hidden states do not match the decoder head")
-        if (
-            positions.device.type != "cpu"
-            or positions.dtype != torch.long
-            or positions.ndim != 1
-            or not positions.numel()
-            or labels.shape != positions.shape
-            or positions.min() < 0
-            or positions.max() >= hidden.shape[0]
-        ):
-            raise ValueError("Expected one valid hidden position per target")
+        _check_head(head, hidden, positions, labels)
         size = head.out_features
         block = _block_layout(len(labels), size, self.limit)
         predictions = torch.empty_like(positions)
@@ -176,12 +195,9 @@ class _HeadScorer:
                 reduction = _VocabularyReduction(labels[selection], size)
                 inputs = hidden.index_select(0, positions[selection])
                 for first in range(0, size, block.columns):
-                    columns = slice(first, first + block.columns)
-                    bias = None if head.bias is None else head.bias[columns]
                     # Release both matrices before starting the next multiplication.
                     reduction.add(
-                        first,
-                        torch.nn.functional.linear(inputs, head.weight[columns], bias),
+                        first, _linear_block(head, inputs, first, block.columns)
                     )
                     self.calls += 1
                 losses[selection], predictions[selection] = reduction.finish()

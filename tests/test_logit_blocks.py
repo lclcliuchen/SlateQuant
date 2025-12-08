@@ -155,3 +155,25 @@ def test_validate_head_and_position_geometry():
         with pytest.raises(ValueError):
             scorer.score(layer, states, selected, labels)
     assert scorer.calls == 0
+
+
+def test_late_out_of_vocabulary_label_stops_before_any_matrix_product():
+    scorer = _HeadScorer(12)
+    head = torch.nn.Linear(5, 9)
+    positions = torch.arange(8)
+    labels = positions.clone()
+    labels[-1] = 9
+    with pytest.raises(ValueError, match="target IDs"):
+        scorer.score(head, torch.ones(8, 5), positions, labels)
+    assert scorer.calls == scorer.projected_rows == 0
+
+
+@pytest.mark.parametrize("parameter", ["weight", "bias"])
+def test_replaced_parameters_cannot_silently_truncate_the_vocabulary(parameter):
+    scorer = _HeadScorer(12)
+    head = torch.nn.Linear(5, 9)
+    target = getattr(head, parameter)
+    setattr(head, parameter, torch.nn.Parameter(target[:-1]))
+    with pytest.raises(ValueError, match="dimensions"):
+        scorer.score(head, torch.ones(1, 5), torch.tensor([0]), torch.tensor([1]))
+    assert scorer.calls == 0
