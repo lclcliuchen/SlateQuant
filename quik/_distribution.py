@@ -1,8 +1,20 @@
 """Paired vocabulary statistics for bounded CPU decoder evaluation."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 
 import torch
+
+from ._logit_blocks import (
+    _block_capacity,
+    _block_layout,
+    _check_head,
+    _linear_block,
+    _VocabularyReduction,
+)
+
+# During comparison the two FP64 log probabilities coexist with one
+# FP64 difference. Scoring and normalization require less space.
+_DISTANCE_BYTES = 3 * 8
 
 
 @dataclass(frozen=True)
@@ -83,3 +95,91 @@ class _DistanceReduction:
             self._hellinger.clamp_max(1),
             self._maximum.clamp_max(1),
         )
+
+
+class _PairedHeads:
+    """Scan each decoder head twice and reuse its hidden states across both passes."""
+
+    def __init__(self, max_logit_bytes):
+        _block_capacity(max_logit_bytes, bytes_per_logit=_DISTANCE_BYTES)
+        self.limit = int(max_logit_bytes)
+        self.calls = 0
+        self.peak = 0
+        self.projected_rows = 0
+
+    def _columns(self, head, rows, start, width):
+        result = _linear_block(head, rows, start, width)
+        self.calls += 1
+        return result
+
+    def _first_pass(self, head, inputs, labels, width):
+        reduction = _VocabularyReduction(labels, head.out_features)
+        for first in range(0, head.out_features, width):
+            reduction.add(first, self._columns(head, inputs, first, width))
+        return reduction
+
+    def _tile(self, dense, packed, positions, labels, width):
+        source, left = dense
+        deployed, right = packed
+        x = left.index_select(0, positions)
+        y = right.index_select(0, positions)
+        p = self._first_pass(source, x, labels, width)
+        q = self._first_pass(deployed, y, labels, width)
+        ref, alt = p.normalizer(), q.normalizer()
+        reducer = _DistanceReduction(len(labels), source.out_features)
+        for first in range(0, source.out_features, width):
+            reducer.consume(
+                first,
+                ref.log_probabilities(self._columns(source, x, first, width)),
+                alt.log_probabilities(self._columns(deployed, y, first, width)),
+            )
+        return p.finish(), q.finish(), reducer.finish()
+
+    @torch.no_grad()
+    def score(self, dense, packed, positions, labels):
+        for head, hidden in (dense, packed):
+            _check_head(head, hidden, positions, labels)
+        size = dense[0].out_features
+        if packed[0].out_features != size:
+            raise ValueError("Paired heads require the same vocabulary")
+        block = _block_layout(
+            len(labels), size, self.limit, bytes_per_logit=_DISTANCE_BYTES
+        )
+        output = [
+            (
+                torch.empty_like(labels, dtype=torch.float64),
+                torch.empty_like(labels),
+                size,
+            )
+            for _ in range(2)
+        ]
+        changes = _Distances(
+            *(torch.empty_like(labels, dtype=torch.float64) for _ in fields(_Distances))
+        )
+        with torch.autocast("cpu", enabled=False):
+            for row in range(0, len(labels), block.rows):
+                selection = slice(row, row + block.rows)
+                p, q, distances = self._tile(
+                    dense,
+                    packed,
+                    positions[selection],
+                    labels[selection],
+                    block.columns,
+                )
+                for target, values in zip(output, (p, q)):
+                    target[0][selection], target[1][selection] = values
+                for field in fields(changes):
+                    getattr(changes, field.name)[selection] = getattr(
+                        distances, field.name
+                    )
+        self.peak = max(self.peak, block.matrix_bytes)
+        self.projected_rows += 4 * len(labels)
+        return output[0], output[1], changes
+
+    def report(self):
+        return {
+            "max_logit_bytes": self.limit,
+            "peak_logit_bytes": self.peak,
+            "head_blocks": self.calls,
+            "projected_rows": self.projected_rows,
+        }

@@ -5,7 +5,7 @@ from dataclasses import fields
 import pytest
 import torch
 
-from quik._distribution import _DistanceReduction
+from quik._distribution import _DistanceReduction, _PairedHeads
 
 
 def _reference(dense, packed):
@@ -85,3 +85,65 @@ def test_gap_overlap_and_invalid_blocks_cannot_produce_partial_scores():
     state.consume(2, bad, bad.clone())
     with pytest.raises(ValueError, match="Non-finite"):
         state.finish()
+
+
+@pytest.mark.parametrize("limit", [24, 59, 9 * 24, 17 * 24, 9 * 17 * 24, 1024 * 1024])
+def test_paired_decoder_matrices_are_bounded_with_mixed_input_widths(
+    monkeypatch, limit
+):
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(994)
+        heads = [
+            (torch.nn.Linear(9, 17), torch.randn(9, 32).T),
+            (torch.nn.Linear(7, 17, bias=False), torch.randn(7, 32).T),
+        ]
+    positions = torch.arange(1, 32, 3)
+    labels = positions.remainder(17)
+    expected = [
+        head(states).index_select(0, positions).double().log_softmax(1)
+        for head, states in heads
+    ]
+    counters = []
+    original = torch.nn.functional.linear
+
+    def measure(rows, weights, bias):
+        result = original(rows, weights, bias)
+        counters.append(result.numel() * 24)
+        assert counters[-1] <= limit
+        return result
+
+    monkeypatch.setattr(torch.nn.functional, "linear", measure)
+    for _, states in heads:
+        states[0].fill_(torch.nan)
+    scorer = _PairedHeads(limit)
+    with torch.autocast("cpu", dtype=torch.bfloat16):
+        left, right, metrics = scorer.score(*heads, positions, labels)
+    for (loss, ids, size), reference in zip((left, right), expected):
+        assert size == 17
+        assert not loss.requires_grad
+        assert torch.equal(ids, reference.argmax(dim=1))
+        torch.testing.assert_close(
+            loss, -reference[torch.arange(len(labels)), labels], atol=2e-6, rtol=2e-6
+        )
+    for name, reference in _reference(*expected).items():
+        vector = getattr(metrics, name)
+        torch.testing.assert_close(vector, reference, atol=2e-6, rtol=2e-6)
+        assert not vector.requires_grad
+    assert scorer.report() == {
+        "max_logit_bytes": limit,
+        "peak_logit_bytes": max(counters),
+        "head_blocks": len(counters),
+        "projected_rows": 4 * len(labels),
+    }
+    assert sum(counters) == 4 * len(labels) * 17 * 24
+
+
+def test_invalid_second_head_does_not_multiply_the_first():
+    with pytest.raises(ValueError, match="at least 24"):
+        _PairedHeads(23)
+    scorer = _PairedHeads(24)
+    dense = (torch.nn.Linear(2, 5), torch.zeros(1, 2))
+    packed = (torch.nn.Linear(3, 6), torch.zeros(1, 3))
+    with pytest.raises(ValueError, match="same vocabulary"):
+        scorer.score(dense, packed, torch.tensor([0]), torch.tensor([1]))
+    assert scorer.calls == 0
