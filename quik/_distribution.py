@@ -119,11 +119,21 @@ class _PairedHeads:
         return reduction
 
     def _complete_rows(self, head, inputs, labels):
-        # Drop the FP32 product before the paired distance calculation.
+        # Release the FP32 product before computing the partition function.
+        # During the second head we can keep one FP64 reference matrix,
+        # one working matrix and one temporary for exponentials.
         logits = self._columns(head, inputs, 0, head.out_features)
-        reduction = _VocabularyReduction(labels, head.out_features)
-        reduction.add(0, logits)
-        return reduction.finish(), reduction.normalizer().log_probabilities(logits)
+        low, high = torch.aminmax(logits)
+        if not torch.isfinite(low) or not torch.isfinite(high):
+            raise ValueError("Scored logits must be finite")
+        values = logits.double()
+        del logits
+        maximum, winners = values.max(1)
+        targets = values.gather(1, labels[:, None]).flatten()
+        values.sub_(maximum[:, None])
+        log_mass = values.exp().sum(1).log_()
+        loss = (maximum - targets) + log_mass
+        return (loss, winners), values.sub_(log_mass[:, None])
 
     def _tile(self, dense, packed, positions, labels, width):
         source, left = dense

@@ -172,3 +172,26 @@ def test_full_row_threshold_avoids_second_product_but_keeps_distances():
             atol=1e-6,
             rtol=1e-6,
         )
+
+
+def test_complete_rows_check_every_logit_and_keep_large_ties():
+    head = torch.nn.Linear(4, 7)
+    with torch.no_grad():
+        head.weight.zero_()
+        head.bias.fill_(-1e32)
+        head.bias[[1, 3, 6]] = 1e32
+    states = (head, torch.ones(4, 4))
+    scorer = _PairedHeads(1 << 20)
+    positions = torch.arange(4)
+    labels = torch.tensor([6, 3, 1, 0])
+    left, right, change = scorer.score(states, states, positions, labels)
+    for scores, ids, _ in (left, right):
+        assert ids.tolist() == [1] * 4
+        assert scores[:3].tolist() == pytest.approx([1.0986122886681098] * 3)
+        assert scores[3] > 1e32
+    for item in fields(change):
+        assert torch.count_nonzero(getattr(change, item.name)) == 0
+    with torch.no_grad():
+        head.bias[5] = torch.inf
+    with pytest.raises(ValueError, match="finite"):
+        scorer.score(states, states, positions, labels)
