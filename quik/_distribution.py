@@ -98,7 +98,7 @@ class _DistanceReduction:
 
 
 class _PairedHeads:
-    """Scan each decoder head twice and reuse its hidden states across both passes."""
+    """Reuse hidden states and repeat the head only for split vocabularies."""
 
     def __init__(self, max_logit_bytes):
         _block_capacity(max_logit_bytes, bytes_per_logit=_DISTANCE_BYTES)
@@ -118,15 +118,27 @@ class _PairedHeads:
             reduction.add(first, self._columns(head, inputs, first, width))
         return reduction
 
+    def _complete_rows(self, head, inputs, labels):
+        # Drop the FP32 product before the paired distance calculation.
+        logits = self._columns(head, inputs, 0, head.out_features)
+        reduction = _VocabularyReduction(labels, head.out_features)
+        reduction.add(0, logits)
+        return reduction.finish(), reduction.normalizer().log_probabilities(logits)
+
     def _tile(self, dense, packed, positions, labels, width):
         source, left = dense
         deployed, right = packed
         x = left.index_select(0, positions)
         y = right.index_select(0, positions)
+        reducer = _DistanceReduction(len(labels), source.out_features)
+        if width == source.out_features:
+            first, dense_log = self._complete_rows(source, x, labels)
+            second, packed_log = self._complete_rows(deployed, y, labels)
+            reducer.consume(0, dense_log, packed_log)
+            return first, second, reducer.finish()
         p = self._first_pass(source, x, labels, width)
         q = self._first_pass(deployed, y, labels, width)
         ref, alt = p.normalizer(), q.normalizer()
-        reducer = _DistanceReduction(len(labels), source.out_features)
         for first in range(0, source.out_features, width):
             reducer.consume(
                 first,
@@ -173,7 +185,7 @@ class _PairedHeads:
                         distances, field.name
                     )
         self.peak = max(self.peak, block.matrix_bytes)
-        self.projected_rows += 4 * len(labels)
+        self.projected_rows += (2 if block.columns == size else 4) * len(labels)
         return output[0], output[1], changes
 
     def report(self):

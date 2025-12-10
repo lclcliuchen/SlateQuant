@@ -133,9 +133,9 @@ def test_paired_decoder_matrices_are_bounded_with_mixed_input_widths(
         "max_logit_bytes": limit,
         "peak_logit_bytes": max(counters),
         "head_blocks": len(counters),
-        "projected_rows": 4 * len(labels),
+        "projected_rows": (2 if limit >= 17 * 24 else 4) * len(labels),
     }
-    assert sum(counters) == 4 * len(labels) * 17 * 24
+    assert sum(counters) == scorer.report()["projected_rows"] * 17 * 24
 
 
 def test_invalid_second_head_does_not_multiply_the_first():
@@ -147,3 +147,28 @@ def test_invalid_second_head_does_not_multiply_the_first():
     with pytest.raises(ValueError, match="same vocabulary"):
         scorer.score(dense, packed, torch.tensor([0]), torch.tensor([1]))
     assert scorer.calls == 0
+
+
+def test_full_row_threshold_avoids_second_product_but_keeps_distances():
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(89)
+        left = (torch.nn.Linear(16, 37), torch.randn(7, 16))
+        right = (torch.nn.Linear(16, 37), torch.randn(7, 16))
+    labels = torch.arange(7)
+    split = _PairedHeads(37 * 24 - 1)
+    whole = _PairedHeads(37 * 24)
+    args = (left, right, labels, labels)
+    old = split.score(*args)
+    new = whole.score(*args)
+    assert split.projected_rows == 28 and whole.projected_rows == 14
+    assert split.calls == 56 and whole.calls == 14
+    for (old_loss, old_ids, _), (new_loss, new_ids, _) in zip(old[:2], new[:2]):
+        torch.testing.assert_close(old_loss, new_loss, atol=1e-6, rtol=1e-6)
+        assert torch.equal(old_ids, new_ids)
+    for field in fields(new[2]):
+        torch.testing.assert_close(
+            getattr(old[2], field.name),
+            getattr(new[2], field.name),
+            atol=1e-6,
+            rtol=1e-6,
+        )
