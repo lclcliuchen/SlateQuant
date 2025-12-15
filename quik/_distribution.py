@@ -1,6 +1,6 @@
 """Paired vocabulary statistics for bounded CPU decoder evaluation."""
 
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 
 import torch
 
@@ -11,6 +11,7 @@ from ._logit_blocks import (
     _linear_block,
     _VocabularyReduction,
 )
+from .causal import _CompensatedSum
 
 # During comparison the two FP64 log probabilities coexist with one
 # FP64 difference. Scoring and normalization require less space.
@@ -204,4 +205,53 @@ class _PairedHeads:
             "peak_logit_bytes": self.peak,
             "head_blocks": self.calls,
             "projected_rows": self.projected_rows,
+        }
+
+
+@dataclass
+class _Metric:
+    total: _CompensatedSum = field(default_factory=_CompensatedSum)
+    maximum: float = -1.0
+    location: dict | None = None
+
+    def update(self, values, positions, document, start):
+        self.total.add(values.sum().item())
+        peak, index = values.max(0)
+        if peak.item() > self.maximum:
+            self.maximum = peak.item()
+            self.location = {
+                "document": document,
+                "window_start": start,
+                "target": start + positions[index].item() + 1,
+            }
+
+    def report(self, count):
+        return {
+            "mean": self.total.total / count,
+            "maximum": self.maximum,
+            "first_maximum": self.location,
+        }
+
+
+class _DistanceSummary:
+    """Accumulate target-weighted distances without retaining logits or token IDs."""
+
+    def __init__(self):
+        self._metrics = {item.name: _Metric() for item in fields(_Distances)}
+        self.count = 0
+
+    def update(self, values, positions, *, document, start):
+        for name, metric in self._metrics.items():
+            metric.update(getattr(values, name), positions, document, start)
+        self.count += len(positions)
+
+    def report(self):
+        if not self.count:
+            raise ValueError("No paired vocabulary rows were scored")
+        return {
+            "scored_tokens": self.count,
+            **{
+                name: metric.report(self.count)
+                for name, metric in self._metrics.items()
+            },
         }

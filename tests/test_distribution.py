@@ -5,7 +5,12 @@ from dataclasses import fields
 import pytest
 import torch
 
-from quik._distribution import _DistanceReduction, _PairedHeads
+from quik._distribution import (
+    _DistanceReduction,
+    _Distances,
+    _DistanceSummary,
+    _PairedHeads,
+)
 
 
 def _reference(dense, packed):
@@ -195,3 +200,38 @@ def test_complete_rows_check_every_logit_and_keep_large_ties():
         head.bias[5] = torch.inf
     with pytest.raises(ValueError, match="finite"):
         scorer.score(states, states, positions, labels)
+
+
+def test_summary_weights_targets_and_reports_earliest_maximum_in_document_coordinates():
+    summary = _DistanceSummary()
+    with pytest.raises(ValueError, match="No paired"):
+        summary.report()
+    for positions, doc, start, values in [
+        ([0], 1, 0, [0.5]),
+        ([3, 5, 6], 2, 16, [0.75, 1.0, 1.0]),
+        ([2, 4], 3, 32, [0.5, 1.0]),
+    ]:
+        changes = _Distances(
+            *(torch.tensor(values, dtype=torch.float64) / (i + 1) for i in range(5))
+        )
+        summary.update(changes, torch.tensor(positions), document=doc, start=start)
+    report = summary.report()
+    assert report["scored_tokens"] == 6
+    for i, item in enumerate(fields(_Distances)):
+        result = report[item.name]
+        assert result["mean"] == pytest.approx(4.75 / (6 * (i + 1)))
+        assert result["maximum"] == pytest.approx(1 / (i + 1))
+        assert result["first_maximum"] == {
+            "document": 2,
+            "window_start": 16,
+            "target": 22,
+        }
+
+
+def test_zero_drift_still_has_a_first_scored_location():
+    summary = _DistanceSummary()
+    equal = _Distances(*(torch.zeros(2, dtype=torch.float64) for _ in range(5)))
+    summary.update(equal, torch.tensor([1, 2]), document=3, start=10)
+    result = summary.report()["total_variation"]
+    assert result["mean"] == result["maximum"] == 0
+    assert result["first_maximum"] == {"document": 3, "window_start": 10, "target": 12}
