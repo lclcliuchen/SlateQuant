@@ -9,9 +9,11 @@ from ._logit_blocks import (
     _block_layout,
     _check_head,
     _linear_block,
+    _stock_hidden,
     _VocabularyReduction,
 )
 from .causal import _CompensatedSum
+from .model_calibration import _run_batch
 
 # During comparison the two FP64 log probabilities coexist with one
 # FP64 difference. Scoring and normalization require less space.
@@ -255,3 +257,24 @@ class _DistanceSummary:
                 for name, metric in self._metrics.items()
             },
         }
+
+
+class _DistributionScorer:
+    """Run each backbone once per scored window and retain only row statistics."""
+
+    def __init__(self, max_logit_bytes):
+        self.heads = _PairedHeads(max_logit_bytes)
+        self.summary = _DistanceSummary()
+
+    def __call__(self, dense, packed, window, positions, labels, index, document):
+        def states(model, name):
+            hidden = _run_batch(
+                model, window, _stock_hidden, f"{name} decoder backbone", index
+            )
+            return model.get_output_embeddings(), hidden
+
+        reference, candidate, changes = self.heads.score(
+            states(dense, "Dense"), states(packed, "Packed"), positions, labels
+        )
+        self.summary.update(changes, positions, document=document, start=window.start)
+        return reference, candidate

@@ -5,6 +5,7 @@ from pathlib import Path
 
 import torch
 
+from ._distribution import _DistributionScorer
 from ._logit_blocks import _HeadScorer
 from ._stock_inputs import StockInput
 from ._token_records import (
@@ -150,6 +151,7 @@ def score_stock_checkpoint(
     expected_split_sha256=None,
     max_split_bytes=None,
     max_logit_bytes=None,
+    compare_distributions=False,
     max_tensor_bytes=_DEFAULT_TENSOR_LIMIT,
     max_shard_bytes=None,
     max_template_bytes=_TEMPLATE_LIMIT,
@@ -166,6 +168,10 @@ def score_stock_checkpoint(
     head output and FP64 reduction block). This excludes model parameters,
     hidden states, attention, per-target vectors and library workspace.
 
+    With compare_distributions=True, supply a dense reference. The scorer
+    measures the full vocabulary at each selected target in natural log
+    units. It budgets three FP64 matrices, defaulting to 4 MiB combined.
+
     Pass token_split instead of documents to score only the held-out role
     after verifying the complete directory against the model vocabulary.
     """
@@ -177,7 +183,17 @@ def score_stock_checkpoint(
         max_line_bytes=max_line_bytes,
         max_document_tokens=max_document_tokens,
     )
-    scorer = None if max_logit_bytes is None else _HeadScorer(max_logit_bytes)
+    if type(compare_distributions) is not bool:
+        raise ValueError("compare_distributions must be a boolean")
+    scoring_pair = scorer = None
+    if compare_distributions:
+        if reference is None:
+            raise ValueError("Distribution comparison requires a dense reference")
+        scoring_pair = _DistributionScorer(
+            (4 << 20) if max_logit_bytes is None else max_logit_bytes
+        )
+    elif max_logit_bytes is not None:
+        scorer = _HeadScorer(max_logit_bytes)
     context_size, stride = _window_sizes(context_size, stride)
     if not isinstance(workload, str) or not workload.strip():
         raise ValueError("Workload must be a nonempty name")
@@ -202,6 +218,7 @@ def score_stock_checkpoint(
         "stride": stride,
         "max_windows": max_windows,
         "score_window": scorer or _window_scorer(stock_causal_forward, None),
+        "score_pair": scoring_pair,
     }
     with inputs.open("held_out", geometry.vocabulary) as (corpus, provenance):
         report = _evaluate_windows(
@@ -220,6 +237,9 @@ def score_stock_checkpoint(
     report.update(identities)
     if scorer is not None:
         report["logit_blocks"] = scorer.report()
+    if scoring_pair is not None:
+        report["logit_blocks"] = scoring_pair.heads.report()
+        report["distribution"] = scoring_pair.summary.report()
     return report
 
 

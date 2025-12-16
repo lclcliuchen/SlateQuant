@@ -308,6 +308,7 @@ def _evaluate_windows(
     max_windows,
     score_window,
     packed_model=None,
+    score_pair=None,
 ):
     if not isinstance(workload, str) or not workload.strip():
         raise ValueError("Workload must be a nonempty name")
@@ -349,21 +350,32 @@ def _evaluate_windows(
             scored_tokens += len(labels)
             model_input_tokens += length
             reused_context += window.prefix_tokens
-            dense_scores = score_window(
-                model, window, positions, labels, "Dense", window_count
-            )
-            packed_scores = (
-                score_window(
+            if score_pair is not None:
+                dense_scores, packed_scores = score_pair(
+                    model,
                     packed,
                     window,
                     positions,
                     labels,
-                    "Packed",
                     window_count,
+                    documents_seen,
                 )
-                if packed is not None
-                else None
-            )
+            else:
+                dense_scores = score_window(
+                    model, window, positions, labels, "Dense", window_count
+                )
+                packed_scores = (
+                    score_window(
+                        packed,
+                        window,
+                        positions,
+                        labels,
+                        "Packed",
+                        window_count,
+                    )
+                    if packed is not None
+                    else None
+                )
             comparison.update(dense_scores, packed_scores, labels)
     if scored_tokens == 0:
         raise ValueError(

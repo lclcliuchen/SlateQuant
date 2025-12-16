@@ -674,3 +674,87 @@ def test_score_cli_checks_both_weight_pins_before_reporting(tmp_path, capsys):
             main([*args, *bad])
         result = capsys.readouterr()
         assert error.value.code == 2 and not result.out and label in result.err
+
+
+@torch.no_grad()
+def _independent_variation(dense, packed):
+    expected = []
+    for doc, (tokens, mask) in enumerate(_DOCUMENTS, 1):
+        for position in range(1, len(tokens)):
+            if not mask[position]:
+                continue
+            start = max(0, 1 + (position - _CONTEXT) // _STRIDE) * _STRIDE
+            prefix = torch.tensor([tokens[start:position]])
+            p, q = [
+                model(input_ids=prefix, use_cache=False)
+                .logits[0, -1]
+                .double()
+                .softmax(-1)
+                for model in (dense, packed)
+            ]
+            expected.append(
+                (
+                    float((p - q).abs().sum() / 2),
+                    {"document": doc, "target": position, "window_start": start},
+                )
+            )
+    return expected
+
+
+@pytest.mark.parametrize("family,storage", [("gpt2", "file"), ("mistral", "shards")])
+def test_paired_distribution_matches_independent_prefix_distributions(
+    tmp_path, family, storage
+):
+    dense, packed, paths = _files(tmp_path, family, storage)
+    reference = tmp_path / "source"
+    save_stock_model(reference, dense)
+    oracle = _independent_variation(dense, packed)
+    expected_peak, where = max(oracle, key=lambda item: item[0])
+    options = dict(
+        workload="texts", context_size=_CONTEXT, stride=_STRIDE, reference=reference
+    )
+    ordinary = score_stock_checkpoint(*paths, **options)
+    assert "distribution" not in ordinary
+    for limit in (None, 144):
+        report = score_stock_checkpoint(
+            *paths, **options, compare_distributions=True, max_logit_bytes=limit
+        )
+        metrics = report.pop("distribution")
+        counters = report.pop("logit_blocks")
+        assert counters["max_logit_bytes"] == (limit or 4 << 20)
+        assert counters["peak_logit_bytes"] <= counters["max_logit_bytes"]
+        assert metrics["scored_tokens"] == report["scored_tokens"] == len(oracle)
+        assert counters["projected_rows"] == len(oracle) * (4 if limit else 2)
+        total = metrics["total_variation"]
+        assert total["mean"] == pytest.approx(
+            fsum(v for v, _ in oracle) / len(oracle), abs=5e-7
+        )
+        assert total["maximum"] == pytest.approx(expected_peak, abs=5e-7)
+        assert total["first_maximum"] == where
+        for key in ("dense", "packed"):
+            assert report[key]["perplexity"] == pytest.approx(
+                ordinary[key]["perplexity"], rel=1e-6
+            )
+            assert report[key]["top1_correct"] == ordinary[key]["top1_correct"]
+
+
+@pytest.mark.parametrize(
+    "settings,match",
+    [
+        ({"compare_distributions": 1}, "boolean"),
+        ({"compare_distributions": True}, "dense reference"),
+        (
+            {
+                "compare_distributions": True,
+                "reference": "absent",
+                "max_logit_bytes": 23,
+            },
+            "at least 24",
+        ),
+    ],
+)
+def test_distribution_options_checked_before_model_access(settings, match):
+    with pytest.raises(ValueError, match=match):
+        score_stock_checkpoint(
+            "absent", "absent", "absent", workload="test", context_size=8, **settings
+        )
