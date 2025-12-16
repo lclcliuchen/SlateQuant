@@ -758,3 +758,45 @@ def test_distribution_options_checked_before_model_access(settings, match):
         score_stock_checkpoint(
             "absent", "absent", "absent", workload="test", context_size=8, **settings
         )
+
+
+def test_score_cli_full_distribution_respects_logit_limit(tmp_path, capsys):
+    from quik.cli import main
+
+    dense, _, paths = _files(tmp_path)
+    directory = tmp_path / "dense"
+    save_stock_model(directory, dense)
+    args = [
+        "score-stock",
+        *map(str, paths),
+        "--workload",
+        "decoder",
+        "--context-size",
+        "5",
+        "--compare-distributions",
+    ]
+    with pytest.raises(SystemExit) as error:
+        main(args)
+    assert error.value.code == 2
+    failure = capsys.readouterr()
+    assert "dense reference" in failure.err and not failure.out
+
+    args.extend(["--reference", str(directory)])
+    assert main(args) == 0
+    full = json.loads(capsys.readouterr().out)
+    assert full["logit_blocks"]["max_logit_bytes"] == 4 << 20
+    assert main([*args, "--max-logit-bytes", "24"]) == 0
+    tiled = json.loads(capsys.readouterr().out)
+    assert tiled["logit_blocks"]["peak_logit_bytes"] == 24
+    assert tiled["distribution"]["scored_tokens"] == 6
+    assert tiled["logit_blocks"]["head_blocks"] == 6 * 4 * 37
+    for metric in (
+        "dense_to_packed_kl",
+        "packed_to_dense_kl",
+        "squared_hellinger",
+        "total_variation",
+        "max_probability_delta",
+    ):
+        assert tiled["distribution"][metric]["mean"] == pytest.approx(
+            full["distribution"][metric]["mean"], abs=1e-7
+        )

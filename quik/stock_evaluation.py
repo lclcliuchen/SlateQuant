@@ -259,6 +259,7 @@ def _score_stock(args):
         expected_split_sha256=args.expect_split_sha256,
         max_split_bytes=args.max_split_bytes,
         max_logit_bytes=args.max_logit_bytes,
+        compare_distributions=args.compare_distributions,
         max_tensor_bytes=args.max_tensor_bytes,
         max_shard_bytes=args.max_shard_bytes,
         max_template_bytes=args.max_template_bytes,
@@ -305,8 +306,17 @@ def add_stock_evaluation_command(commands):
         "--max-logit-bytes",
         type=int,
         help=(
-            "Project only selected targets. Limit the paired FP32 and FP64 logit "
-            "matrices in bytes (minimum 12). Excludes the model and attention."
+            "Project only selected targets. Bound scoring matrices in bytes "
+            "(minimum 12, or 24 for distribution comparison). Excludes the "
+            "model and attention."
+        ),
+    )
+    parser.add_argument(
+        "--compare-distributions",
+        action="store_true",
+        help=(
+            "Measure full-vocabulary distances against --reference. "
+            "Defaults to a 4 MiB scoring matrix budget."
         ),
     )
     _comparison_arguments(parser)
