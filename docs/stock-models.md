@@ -9,6 +9,8 @@ tokenizer, load a Python module from the model directory, or load pickle files.
 For a corpus of separate documents, the [token split guide](token-splits.md)
 shows how to use a single manifest for fitting and evaluation. Two-way splits
 support fixed precision. Three-way splits add an independent ranking set.
+The [distribution guide](distribution-comparison.md) uses the same files
+to measure probability shifts at the scored positions.
 
 ## Run the whole pipeline
 

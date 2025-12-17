@@ -21,6 +21,7 @@ DECODER_GUIDES = (
     "token-splits.md",
     "input-profiles.md",
     "stock-smoothing.md",
+    "distribution-comparison.md",
 )
 
 

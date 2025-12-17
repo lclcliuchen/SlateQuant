@@ -12,6 +12,7 @@ loss and stream greedy decoding.
 | --- | --- |
 | Fit one linear layer and select an activation format | [Projection packing](docs/projections.md) |
 | Run an offline GPT-2, Llama, Mistral, OPT or Falcon workflow | [Stock decoder guide](docs/stock-models.md) |
+| Find the largest changes in next-token probabilities | [Distribution comparison](docs/distribution-comparison.md) |
 | Train two byte decoders and check a Tensorizer round trip under disk budgets | [Decoder exchange](docs/decoder-exchange.md) |
 | Size a decoder before allocating weights and verify a saved model digest | [Stock model inspection](docs/stock-inspection.md) |
 | Check a packed model and locate tensor bytes across shards | [Checkpoint inspection](docs/checkpoint-inspection.md) |
@@ -96,6 +97,8 @@ quik score-stock packed dense/config.json heldout.jsonl \
 
 The score report includes the number of evaluated targets, perplexity,
 top-1 accuracy and agreement, and the change in mean negative log likelihood.
+Add `--compare-distributions` to measure vocabulary-wide changes even when
+both models predict the same token.
 When working from one corpus, use [a verified split](docs/token-splits.md)
 to give calibration and scoring separate inputs. Pin its manifest in both
 commands to detect a changed dataset between runs.
