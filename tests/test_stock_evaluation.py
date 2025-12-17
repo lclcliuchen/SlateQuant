@@ -800,3 +800,57 @@ def test_score_cli_full_distribution_respects_logit_limit(tmp_path, capsys):
         assert tiled["distribution"][metric]["mean"] == pytest.approx(
             full["distribution"][metric]["mean"], abs=1e-7
         )
+
+
+@pytest.mark.parametrize("family", ["gpt2", "mistral"])
+def test_distribution_skips_masked_windows_and_reuses_decoder_states(
+    tmp_path, monkeypatch, family
+):
+    dense, _, paths = _files(tmp_path, family, "shards")
+    reference = tmp_path / "reference"
+    save_stock_model(reference, dense)
+    hidden_class = type(dense.base_model)
+    original = hidden_class.forward
+    calls = []
+
+    def observe(model, *args, **kwargs):
+        calls.append((id(model), kwargs["input_ids"].tolist()))
+        return original(model, *args, **kwargs)
+
+    monkeypatch.setattr(hidden_class, "forward", observe)
+    # Entire document 1 and the first window of document 2 supply no targets.
+    paths[2].write_text(
+        json.dumps({"tokens": [1, 2], "score_mask": [True, False]})
+        + "\n"
+        + json.dumps(
+            {
+                "tokens": [3, 4, 5, 6, 7, 8, 9, 10],
+                "score_mask": [False] * 6 + [True, True],
+            }
+        )
+        + "\n"
+        + "must not read the suffix\n"
+    )
+    result = score_stock_checkpoint(
+        *paths,
+        context_size=5,
+        stride=2,
+        workload="suffix",
+        reference=reference,
+        compare_distributions=True,
+        max_windows=3,
+        max_logit_bytes=24,
+    )
+    assert result["documents"] == 2 and result["windows"] == 3
+    assert result["scored_windows"] == result["scored_tokens"] == 1
+    assert result["logit_blocks"]["head_blocks"] == 4 * 37
+    assert len(calls) == 2 and calls[0][0] != calls[1][0]
+    assert calls[0][1] == calls[1][1] == [[5, 6, 7, 8, 9]]
+    for name, summary in result["distribution"].items():
+        if name != "scored_tokens":
+            assert summary["mean"] == summary["maximum"]
+            assert summary["first_maximum"] == {
+                "document": 2,
+                "window_start": 2,
+                "target": 6,
+            }
