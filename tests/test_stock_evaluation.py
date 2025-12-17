@@ -854,3 +854,41 @@ def test_distribution_skips_masked_windows_and_reuses_decoder_states(
                 "window_start": 2,
                 "target": 6,
             }
+
+
+def test_distribution_report_binds_heldout_role_and_both_weight_identities(tmp_path):
+    weights, config, folder, split = _split_inputs(tmp_path)
+    reference = tmp_path / "reference"
+    dense, _ = _fixture("gpt2")
+    save_stock_model(reference, dense)
+    settings = dict(
+        workload="evaluation",
+        context_size=4,
+        reference=reference,
+        compare_distributions=True,
+        max_logit_bytes=240,
+    )
+    unpinned = score_stock_checkpoint(
+        weights, config, folder / "heldout.jsonl", **settings
+    )
+    pinned = dict(
+        expected_checkpoint_sha256=unpinned["checkpoint_sha256"],
+        expected_reference_sha256=unpinned["reference_sha256"],
+        token_split=folder,
+        expected_split_sha256=split.sha256,
+    )
+    result = score_stock_checkpoint(weights, config, **settings, **pinned)
+    assert result.pop("token_split_role") == "held_out"
+    assert result.pop("token_split_sha256") == split.sha256
+    assert result == unpinned
+    assert (
+        result["distribution"]["scored_tokens"] == split.outputs.held_out.scored_tokens
+    )
+    # Even a prefix run validates the files that are excluded from scoring.
+    fit = folder / "fit.jsonl"
+    original = fit.read_bytes()
+    changed = b"".join(reversed(original.splitlines(keepends=True)))
+    assert changed != original and len(changed) == len(original)
+    fit.write_bytes(changed)
+    with pytest.raises(ValueError, match="bytes or counts differ for fit"):
+        score_stock_checkpoint(weights, config, **settings, **pinned, max_windows=1)
