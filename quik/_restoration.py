@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import torch
 
 from .checkpoint import _module_groups, _tensor_inventory, _topology
+from .evaluation import _storage_report
 from .model import LinearBinding, _binding_slots, _resolve_targets
 from .projection import PackedProjection
 
@@ -64,6 +65,23 @@ class _RestorationPlan:
         self._slots = {
             name: _binding_slots(paths, entry.binding, entry.packed)
             for name, entry in self.matches.items()
+        }
+        self._costs = {
+            name: _storage_report(
+                entry.packed, entry.original.weight, entry.original.bias
+            )
+            for name, entry in self.matches.items()
+        }
+
+    def price(self, names):
+        """Count each distinct module once, even when several paths refer to it."""
+        selected = [self._costs[name] for name in dict.fromkeys(names)]
+        before = sum(cost["packed_payload_bytes"] for cost in selected)
+        after = sum(cost["dense_float32_payload_bytes"] for cost in selected)
+        return {
+            "removed_packed_bytes": before,
+            "restored_dense_bytes": after,
+            "tensor_byte_delta": after - before,
         }
 
     @contextmanager

@@ -8,6 +8,7 @@ from torch import nn
 
 from quik import PackedProjection, plan_projection_bindings
 from quik._restoration import _matching_projections, _RestorationPlan
+from quik.causal import _registered_payload
 
 
 def _models():
@@ -113,3 +114,35 @@ def test_noncanonical_or_empty_replacements_leave_all_slots_unchanged(names):
         with plan.restore(names):
             pytest.fail("invalid trial")
     assert before == dict(packed.named_modules(remove_duplicate=False))
+
+
+@pytest.mark.parametrize("layers", [("0",), ("2.0",), ("0", "2.0")])
+def test_trial_price_agrees_with_live_unique_tensors(layers):
+    dense, packed = _models()
+    plan = _RestorationPlan(dense, packed)
+    price = plan.price(layers)
+    before = _registered_payload(packed)["logical_tensor_bytes"]
+    with plan.restore(layers):
+        after = _registered_payload(packed)["logical_tensor_bytes"]
+    assert price["tensor_byte_delta"] == after - before
+    assert price["restored_dense_bytes"] == sum(
+        4 * parameter.numel()
+        for name in layers
+        for parameter in dense.get_submodule(name).parameters()
+    )
+    assert price["removed_packed_bytes"] == sum(
+        buf.element_size() * buf.numel()
+        for name in layers
+        for buf in packed.get_submodule(name).buffers()
+    )
+
+
+def test_cost_can_fall_when_restoring_high_residual_layers():
+    dense = nn.Sequential(nn.Linear(8, 8, bias=False)).eval()
+    packed = deepcopy(dense)
+    projection = PackedProjection.from_linear(
+        dense[0], bits=8, group_size=4, residual_columns=tuple(range(7))
+    )
+    plan_projection_bindings(packed, {"0": projection}).apply()
+    plan = _RestorationPlan(dense, packed)
+    assert plan.price(("0",))["tensor_byte_delta"] < 0
