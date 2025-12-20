@@ -1,11 +1,12 @@
 """Match a packed decoder with the exact parts kept at source precision."""
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 import torch
 
 from .checkpoint import _module_groups, _tensor_inventory, _topology
-from .model import LinearBinding, _resolve_targets
+from .model import LinearBinding, _binding_slots, _resolve_targets
 from .projection import PackedProjection
 
 
@@ -52,3 +53,38 @@ def _matching_projections(dense, packed):
                 f"Unpacked tensor differs from reference at {path}.{field}"
             )
     return matches
+
+
+class _RestorationPlan:
+    """Borrow reference modules inside a trial on a private loaded checkpoint."""
+
+    def __init__(self, dense, packed):
+        self.matches = _matching_projections(dense, packed)
+        paths = dict(packed.named_modules(remove_duplicate=False))
+        self._slots = {
+            name: _binding_slots(paths, entry.binding, entry.packed)
+            for name, entry in self.matches.items()
+        }
+
+    @contextmanager
+    def restore(self, names):
+        # Resolve every slot before replacing any of them. A shared parent
+        # can give multiple paths for the same slot.
+        slots = {}
+        for name in names:
+            if name not in self.matches:
+                raise ValueError(f"No packed projection at {name!r}")
+            entry = self.matches[name]
+            for owner, key in self._slots[name]:
+                if owner._modules.get(key) is not entry.packed:
+                    raise ValueError(f"Packed layer changed before trial at {name!r}")
+                slots[id(owner), key] = (owner, entry)
+        if not slots:
+            raise ValueError("Select at least one packed projection")
+        try:
+            for (_, key), (owner, entry) in slots.items():
+                owner._modules[key] = entry.original
+            yield
+        finally:
+            for (_, key), (owner, entry) in slots.items():
+                owner._modules[key] = entry.packed

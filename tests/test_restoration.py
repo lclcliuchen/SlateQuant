@@ -7,7 +7,7 @@ import torch
 from torch import nn
 
 from quik import PackedProjection, plan_projection_bindings
-from quik._restoration import _matching_projections
+from quik._restoration import _matching_projections, _RestorationPlan
 
 
 def _models():
@@ -73,3 +73,43 @@ def test_dense_only_and_wrong_projection_shapes_are_rejected():
     packed[2][0] = PackedProjection.from_linear(nn.Linear(8, 8), bits=4, group_size=4)
     with pytest.raises(ValueError, match="shape or bias"):
         _matching_projections(dense, packed)
+
+
+def test_repeated_joint_trials_restore_both_models_even_on_error():
+    dense, packed = _models()
+    plan = _RestorationPlan(dense, packed)
+    before = dict(packed.named_modules(remove_duplicate=False))
+    source = dict(dense.named_modules(remove_duplicate=False))
+    for _ in range(2):
+        with pytest.raises(RuntimeError, match="head failure"):
+            with plan.restore(("0", "2.0")):
+                assert packed[0] is packed.backup is dense[0]
+                assert packed[2][0] is dense[2][0]
+                assert packed[2][1] is before["2.1"]
+                raise RuntimeError("head failure")
+        assert before == dict(packed.named_modules(remove_duplicate=False))
+        assert source == dict(dense.named_modules(remove_duplicate=False))
+
+
+def test_overlapping_nested_trial_cannot_displace_the_outer_replacement():
+    dense, packed = _models()
+    plan = _RestorationPlan(dense, packed)
+    first, second = packed[0], packed[2][0]
+    with plan.restore(("2.0",)):
+        with pytest.raises(ValueError, match="changed before trial"):
+            with plan.restore(("0", "2.0")):
+                pytest.fail("overlap should prevent execution")
+        assert packed[2][0] is dense[2][0]
+        assert packed[0] is packed.backup is first
+    assert packed[2][0] is second
+
+
+@pytest.mark.parametrize("names", [(), ("0", "1"), ("backup",)])
+def test_noncanonical_or_empty_replacements_leave_all_slots_unchanged(names):
+    dense, packed = _models()
+    plan = _RestorationPlan(dense, packed)
+    before = dict(packed.named_modules(remove_duplicate=False))
+    with pytest.raises(ValueError, match="packed projection"):
+        with plan.restore(names):
+            pytest.fail("invalid trial")
+    assert before == dict(packed.named_modules(remove_duplicate=False))
