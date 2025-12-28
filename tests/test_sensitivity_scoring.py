@@ -108,3 +108,33 @@ def test_streamed_restorations_match_isolated_two_model_runs(limit):
         assert all(
             isinstance(packed.get_submodule(name), PackedProjection) for name in names
         )
+
+
+def test_trial_backbone_failure_rolls_back_before_caller_catches_it(monkeypatch):
+    dense, packed = _pair()
+    plan = _RestorationPlan(dense, packed)
+    scorer = _SensitivityScorer(plan, [(_NAMES[0],), (_NAMES[1],)], 512)
+    snapshots = [
+        [(child, child.training) for child in model.modules()]
+        for model in (dense, packed)
+    ]
+    forward = packed.base_model.forward
+
+    def fail_on_second_trial(*args, **kwargs):
+        if packed.base_model.layers[2] is dense.base_model.layers[2]:
+            raise ArithmeticError("non-finite restoration")
+        return forward(*args, **kwargs)
+
+    with monkeypatch.context() as hooks:
+        hooks.setattr(packed.base_model, "forward", fail_on_second_trial)
+        with pytest.raises(
+            RuntimeError,
+            match="Restoration trial 2 decoder backbone forward failed at batch 1",
+        ) as error:
+            _evaluate(dense, packed, scorer)
+        assert isinstance(error.value.__cause__, ArithmeticError)
+        for model, snapshot in zip((dense, packed), snapshots):
+            assert [(child, child.training) for child in model.modules()] == snapshot
+    assert _evaluate(dense, packed, _DistributionScorer(512)) == _evaluate(
+        *_pair(), _DistributionScorer(512)
+    )
