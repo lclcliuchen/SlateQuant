@@ -1,0 +1,110 @@
+"""One-pass decoder restoration compared with independent full passes."""
+
+from copy import deepcopy
+from types import SimpleNamespace
+
+import pytest
+import torch
+from torch import nn
+
+from quik import PackedProjection, plan_projection_bindings
+from quik._distribution import _DistributionScorer
+from quik._restoration import _RestorationPlan
+from quik._sensitivity import _SensitivityScorer
+from quik.causal import CausalDocument, _evaluate_windows
+
+
+class _Backbone(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.embedding = nn.Embedding(17, 8)
+        self.layers = nn.Sequential(nn.Linear(8, 8), nn.Tanh(), nn.Linear(8, 8))
+        self.calls = 0
+
+    def forward(self, input_ids, **options):
+        self.calls += 1
+        value = self.layers(self.embedding(input_ids))
+        return SimpleNamespace(last_hidden_state=value)
+
+
+class _Decoder(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.base_model = _Backbone()
+        self.head = nn.Linear(8, 17)
+
+    def get_output_embeddings(self):
+        return self.head
+
+
+_NAMES = ("base_model.layers.0", "base_model.layers.2")
+
+
+def _pair():
+    torch.manual_seed(41)
+    dense = _Decoder().eval()
+    packed = deepcopy(dense)
+    plan_projection_bindings(
+        packed,
+        {
+            name: PackedProjection.from_linear(
+                dense.get_submodule(name), bits=4, group_size=4
+            )
+            for name in _NAMES
+        },
+    ).apply()
+    return dense, packed
+
+
+def _evaluate(dense, packed, scorer):
+    documents = [
+        CausalDocument(
+            [1, 5, 6, 7, 3, 14, 4], [True, False, True, True, False, False, True]
+        ),
+        CausalDocument([8, 1, 2]),
+    ]
+    return _evaluate_windows(
+        dense,
+        None,
+        iter(documents),
+        workload="test",
+        context_size=4,
+        stride=2,
+        max_windows=None,
+        score_window=None,
+        packed_model=packed,
+        score_pair=scorer,
+    )
+
+
+@pytest.mark.parametrize("limit", [72, 4096])
+def test_streamed_restorations_match_isolated_two_model_runs(limit):
+    dense, packed = _pair()
+    plan = _RestorationPlan(dense, packed)
+    groups = [(_NAMES[0],), (_NAMES[1],), _NAMES]
+    scorer = _SensitivityScorer(plan, groups, limit)
+    baseline = _evaluate(dense, packed, scorer)
+    reports = scorer.reports()
+    assert baseline["scored_tokens"] == 5 and baseline["scored_windows"] == 3
+    assert dense.base_model.calls == 3
+    assert packed.base_model.calls == 12
+    assert baseline == _evaluate(dense, packed, _DistributionScorer(limit))
+    assert reports[-1]["distribution"]["total_variation"]["maximum"] == 0
+    for names, entry in zip(groups, reports, strict=True):
+        candidate = deepcopy(packed)
+        for name in names:
+            path, _, key = name.rpartition(".")
+            setattr(
+                candidate.get_submodule(path), key, deepcopy(dense.get_submodule(name))
+            )
+        independent = _DistributionScorer(limit)
+        direct = _evaluate(dense, candidate, independent)
+        assert entry["restored"] == direct["packed"]
+        assert entry["comparison"] == direct["comparison"]
+        assert entry["distribution"] == independent.summary.report()
+        assert entry["layers"] == list(names)
+        assert entry["logit_blocks"] == independent.heads.report()
+        assert entry["storage"] == plan.price(names)
+        assert all(
+            isinstance(packed.get_submodule(name), PackedProjection) for name in names
+        )

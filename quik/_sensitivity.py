@@ -1,5 +1,7 @@
 """Compare local precision changes on the same decoder inputs."""
 
+from ._distribution import _decoder_states, _DistributionScorer
+from .causal import _CausalComparison
 from .model_calibration import _positive_integer
 from .stock_blocks import StockBlockPlan
 
@@ -47,3 +49,56 @@ def _trial_layers(config, packed_names, *, group_by, layers, max_trials):
             f"Requested {len(groups)} restoration trials, above the limit of {limit}"
         )
     return tuple(groups)
+
+
+class _Trial:
+    def __init__(self, names, max_logit_bytes):
+        self.names = names
+        self.probabilities = _DistributionScorer(max_logit_bytes)
+        self.metrics = _CausalComparison(paired=True)
+
+    def report(self):
+        summary = self.probabilities.summary.report()
+        scores = self.metrics.report(summary["scored_tokens"])
+        return {
+            "layers": list(self.names),
+            "distribution": summary,
+            "logit_blocks": self.probabilities.heads.report(),
+            "restored": scores["packed"],
+            "comparison": scores["comparison"],
+        }
+
+
+class _SensitivityScorer:
+    """Score all variants before advancing the document stream."""
+
+    def __init__(self, plan, groups, max_logit_bytes):
+        self.plan = plan
+        self.baseline = _DistributionScorer(max_logit_bytes)
+        self.trials = [_Trial(group, max_logit_bytes) for group in groups]
+
+    def __call__(self, dense, packed, window, positions, labels, index, document):
+        source = _decoder_states(dense, window, "Dense", index)
+
+        def score(scorer, name):
+            return scorer.compare(
+                source,
+                _decoder_states(packed, window, name, index),
+                positions,
+                labels,
+                document=document,
+                start=window.start,
+            )
+
+        baseline = score(self.baseline, "Packed")
+        for number, trial in enumerate(self.trials, 1):
+            with self.plan.restore(trial.names):
+                result = score(trial.probabilities, f"Restoration trial {number}")
+            trial.metrics.update(*result, labels)
+        return baseline
+
+    def reports(self):
+        return [
+            {**trial.report(), "storage": self.plan.price(trial.names)}
+            for trial in self.trials
+        ]
