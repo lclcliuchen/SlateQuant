@@ -259,6 +259,11 @@ class _DistanceSummary:
         }
 
 
+def _decoder_states(model, window, name, index):
+    hidden = _run_batch(model, window, _stock_hidden, f"{name} decoder backbone", index)
+    return model.get_output_embeddings(), hidden
+
+
 class _DistributionScorer:
     """Run each backbone once per scored window and retain only row statistics."""
 
@@ -267,14 +272,19 @@ class _DistributionScorer:
         self.summary = _DistanceSummary()
 
     def __call__(self, dense, packed, window, positions, labels, index, document):
-        def states(model, name):
-            hidden = _run_batch(
-                model, window, _stock_hidden, f"{name} decoder backbone", index
-            )
-            return model.get_output_embeddings(), hidden
-
-        reference, candidate, changes = self.heads.score(
-            states(dense, "Dense"), states(packed, "Packed"), positions, labels
+        return self.compare(
+            _decoder_states(dense, window, "Dense", index),
+            _decoder_states(packed, window, "Packed", index),
+            positions,
+            labels,
+            document=document,
+            start=window.start,
         )
-        self.summary.update(changes, positions, document=document, start=window.start)
+
+    def compare(self, source, deployed, positions, labels, *, document, start):
+        """Reuse a source forward pass across candidates from one window."""
+        reference, candidate, changes = self.heads.score(
+            source, deployed, positions, labels
+        )
+        self.summary.update(changes, positions, document=document, start=start)
         return reference, candidate

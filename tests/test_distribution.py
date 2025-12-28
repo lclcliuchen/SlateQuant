@@ -235,3 +235,28 @@ def test_zero_drift_still_has_a_first_scored_location():
     result = summary.report()["total_variation"]
     assert result["mean"] == result["maximum"] == 0
     assert result["first_maximum"] == {"document": 3, "window_start": 10, "target": 12}
+
+
+def test_repeated_comparisons_cannot_consume_shared_dense_states():
+    from quik._distribution import _DistributionScorer
+
+    torch.manual_seed(905)
+    head = torch.nn.Linear(8, 37)
+    states = torch.randn(5, 8)
+    original = states.clone()
+    positions, labels = torch.tensor([1, 3]), torch.tensor([15, 30])
+    for change in (1.0, 0.0, -1.0):
+        for budget in (24 * 8, 24 * 37 * 2):
+            trial = _DistributionScorer(budget)
+            dense, _ = trial.compare(
+                (head, states),
+                (head, states + change),
+                positions,
+                labels,
+                document=2,
+                start=3,
+            )
+            assert torch.equal(states, original)
+            assert torch.equal(dense[1], head(original[positions]).argmax(-1))
+            variation = trial.summary.report()["total_variation"]["mean"]
+            assert (variation == 0.0) == (change == 0.0)
