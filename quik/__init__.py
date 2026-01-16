@@ -87,6 +87,7 @@ from .stock_export import StockExport, StockFile, save_stock_model
 from .stock_import import load_stock_model, load_verified_stock_model
 from .stock_inspection import inspect_stock_model
 from .stock_profiles import profile_stock_inputs
+from .stock_sensitivity import analyze_stock_sensitivity
 from .stock_smoothing import (
     SmoothedStockModel,
     SmoothingValidationError,
@@ -157,6 +158,7 @@ __all__ = [
     "TokenSplit",
     "TokenSplitReport",
     "VerifiedTokenSplit",
+    "analyze_stock_sensitivity",
     "benchmark_cached_continuation",
     "benchmark_projection",
     "bind_input_profiles",
