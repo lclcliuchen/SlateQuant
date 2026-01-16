@@ -92,3 +92,55 @@ def test_sensitivity_starts_at_deployed_model_and_can_restore_all(tmp_path, shar
         == reference["storage"]["dense_model"]["logical_tensor_bytes"]
     )
     json.dumps(result, allow_nan=False)
+
+
+def test_verified_sensitivity_only_scores_the_ranking_role(tmp_path):
+    from quik import TokenSplit, split_token_documents
+
+    (archive, config, combined), options = _inputs(tmp_path)
+    combined.write_bytes(b"".join(f"[{n},2,1]\n".encode() for n in range(37)))
+    folder = tmp_path / "split"
+    split = split_token_documents(
+        combined, folder, split=TokenSplit(fit=2, ranking=1, seed=7), vocabulary_size=37
+    )
+    pinned = dict(token_split=folder, expected_split_sha256=split.sha256)
+    result = analyze_stock_sensitivity(archive, config, **pinned, **options)
+    assert result.pop("token_split_sha256") == split.sha256
+    assert result.pop("token_split_role") == "ranking"
+    assert result == analyze_stock_sensitivity(
+        archive, config, folder / "ranking.jsonl", **options
+    )
+    assert (
+        result["baseline"]["scored_tokens"] == split.outputs.ranking.scored_tokens > 0
+    )
+    held = folder / "heldout.jsonl"
+    held.write_bytes(held.read_bytes() + b"\n")
+    with pytest.raises(ValueError, match="held_out"):
+        analyze_stock_sensitivity(archive, config, **pinned, **options, max_windows=1)
+
+
+def test_two_way_split_cannot_substitute_a_heldout_role_for_ranking(tmp_path):
+    from quik import TokenSplit, split_token_documents
+
+    (archive, config, combined), options = _inputs(tmp_path)
+    combined.write_bytes(b"[1,2]\n[12,2]\n[0,2]\n[1,23]\n")
+    folder = tmp_path / "split"
+    split = split_token_documents(
+        combined, folder, split=TokenSplit(fit=9, ranking=0, seed=7), vocabulary_size=37
+    )
+    with pytest.raises(ValueError, match="disabled token split role.*ranking"):
+        analyze_stock_sensitivity(
+            archive,
+            config,
+            token_split=folder,
+            expected_split_sha256=split.sha256,
+            **options,
+        )
+    with pytest.raises(ValueError, match="Manifest SHA"):
+        analyze_stock_sensitivity(
+            archive,
+            config,
+            token_split=folder,
+            expected_split_sha256="a" * 64,
+            **options,
+        )
