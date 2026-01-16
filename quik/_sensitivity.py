@@ -102,3 +102,52 @@ class _SensitivityScorer:
             {**trial.report(), "storage": self.plan.price(trial.names)}
             for trial in self.trials
         ]
+
+
+def _changes(baseline, trial):
+    """Report restored minus deployed. Preserve penalties as well as improvements."""
+    before = baseline["packed"]
+    after = trial["restored"]
+    deltas = {
+        metric: after[metric] - before[metric]
+        for metric in ("mean_negative_log_likelihood", "top1_correct")
+    }
+    deltas["top1_agreement_count"] = (
+        trial["comparison"]["top1_agreement_count"]
+        - baseline["comparison"]["top1_agreement_count"]
+    )
+    deltas["distribution"] = {
+        name: {
+            field: metric[field] - baseline["distribution"][name][field]
+            for field in ("mean", "maximum")
+        }
+        for name, metric in trial["distribution"].items()
+        if name != "scored_tokens"
+    }
+    return deltas
+
+
+def _sensitivity_report(result, scorer):
+    """Use one paired baseline for every trial, including joint restorations."""
+    baseline = {
+        **result,
+        "logit_blocks": scorer.baseline.heads.report(),
+        "distribution": scorer.baseline.summary.report(),
+    }
+    deployed_bytes = baseline["storage"]["packed_model"]["logical_tensor_bytes"]
+    trials = scorer.reports()
+    for trial in trials:
+        if trial["distribution"]["scored_tokens"] != baseline["scored_tokens"]:
+            raise ValueError("Restoration trial coverage differs from the baseline")
+        storage = trial["storage"]
+        storage["logical_tensor_bytes"] = deployed_bytes + storage["tensor_byte_delta"]
+        trial["change_from_packed"] = _changes(baseline, trial)
+    return {
+        "baseline": baseline,
+        "trials": trials,
+        "decoder_passes": {
+            "dense": baseline["scored_windows"],
+            "packed": baseline["scored_windows"],
+            "restored": baseline["scored_windows"] * len(trials),
+        },
+    }

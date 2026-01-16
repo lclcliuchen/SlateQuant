@@ -138,3 +138,40 @@ def test_trial_backbone_failure_rolls_back_before_caller_catches_it(monkeypatch)
     assert _evaluate(dense, packed, _DistributionScorer(512)) == _evaluate(
         *_pair(), _DistributionScorer(512)
     )
+
+
+def test_changes_use_packed_baseline_and_keep_unfavorable_signs():
+    from quik._sensitivity import _sensitivity_report
+
+    dense, packed = _pair()
+    plan = _RestorationPlan(dense, packed)
+    scorer = _SensitivityScorer(plan, [(_NAMES[0],), (_NAMES[1],), _NAMES], 384)
+    initial = _evaluate(dense, packed, scorer)
+    summary = _sensitivity_report(initial, scorer)
+    baseline = summary["baseline"]
+    assert summary["decoder_passes"] == {"dense": 3, "packed": 3, "restored": 9}
+    assert "distribution" not in initial and "logit_blocks" not in initial
+    assert summary == _sensitivity_report(initial, scorer)
+    for trial in summary["trials"]:
+        delta = trial["change_from_packed"]
+        for name in ("top1_correct", "mean_negative_log_likelihood"):
+            assert delta[name] + baseline["packed"][name] == pytest.approx(
+                trial["restored"][name]
+            )
+        for name, metric in delta["distribution"].items():
+            for field, value in metric.items():
+                assert value + baseline["distribution"][name][field] == pytest.approx(
+                    trial["distribution"][name][field]
+                )
+    final = summary["trials"][-1]
+    assert (
+        final["storage"]["logical_tensor_bytes"]
+        == baseline["storage"]["dense_model"]["logical_tensor_bytes"]
+    )
+    assert final["change_from_packed"]["distribution"]["total_variation"]["mean"] < 0
+    assert (
+        final["change_from_packed"]["top1_agreement_count"]
+        == 5 - baseline["comparison"]["top1_agreement_count"]
+    )
+    with pytest.raises(ValueError, match="trial coverage"):
+        _sensitivity_report({**initial, "scored_tokens": 4}, scorer)
