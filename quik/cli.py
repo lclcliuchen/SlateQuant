@@ -31,6 +31,7 @@ from .stock_inspection import (
     _source_options,
     add_stock_inspection_command,
 )
+from .stock_sensitivity import add_sensitivity_command
 from .stock_smoothing_cli import add_smoothing_commands
 from .text_cli import _split_arguments, add_text_command
 from .transformers_cli import add_decode_command
@@ -592,6 +593,7 @@ def main(argv=None):
     add_stock_inspection_command(commands)
     add_stock_budget_commands(commands)
     add_stock_evaluation_command(commands)
+    add_sensitivity_command(commands)
     add_profile_commands(commands)
     add_smoothing_commands(commands)
     add_text_command(commands)

@@ -1,5 +1,7 @@
 """Rank local restoration experiments against a fixed compressed decoder."""
 
+import json
+
 from ._distribution import _DISTANCE_BYTES
 from ._logit_blocks import _block_capacity
 from ._restoration import _RestorationPlan
@@ -14,7 +16,12 @@ from ._token_records import _DEFAULT_DOCUMENT_TOKENS, _DEFAULT_LINE_BYTES
 from .causal import _evaluate_windows, _window_sizes
 from .checkpoint import _DEFAULT_TENSOR_LIMIT
 from .model_calibration import _positive_integer
-from .stock_evaluation import _check_reference, _load_score_pair
+from .stock_evaluation import (
+    _check_reference,
+    _load_score_pair,
+    _score_arguments,
+    _score_options,
+)
 from .transformers_cli import _TEMPLATE_LIMIT
 
 
@@ -114,3 +121,49 @@ def analyze_stock_sensitivity(
         **provenance,
         **_sensitivity_report(baseline, scorer),
     }
+
+
+def _analyze(args):
+    report = analyze_stock_sensitivity(
+        args.checkpoint,
+        args.config,
+        args.documents,
+        **_score_options(args),
+        group_by=args.group_by,
+        layers=tuple(args.layer) if args.layer else None,
+        max_trials=args.max_trials,
+    )
+    print(json.dumps(report, indent=2, allow_nan=False))
+
+
+def add_sensitivity_command(commands):
+    parser = commands.add_parser(
+        "sensitivity-stock",
+        help="Measure the cost and accuracy of restoring decoder layers on ranking data.",
+    )
+    _score_arguments(parser, role="ranking", require_reference=True)
+    parser.add_argument(
+        "--layer",
+        action="append",
+        metavar="PATH",
+        help="Packed projection to examine. Repeat to select a subset.",
+    )
+    parser.add_argument(
+        "--group-by",
+        choices=("layer", "block", "joint"),
+        default="layer",
+        help="Restore one projection, a block, or all selected layers per trial.",
+    )
+    parser.add_argument(
+        "--max-trials",
+        type=int,
+        default=32,
+        help="Reject requests above this many restorations (default 32).",
+    )
+    parser.add_argument(
+        "--max-logit-bytes",
+        type=int,
+        default=4 << 20,
+        help="Combined scoring matrix limit in bytes (minimum 24, default 4 MiB).",
+    )
+    parser.set_defaults(handler=_analyze)

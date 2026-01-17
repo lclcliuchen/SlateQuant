@@ -175,3 +175,60 @@ def test_trial_limits_and_pins_are_enforced_before_corpus_io(tmp_path):
     ]:
         with pytest.raises(ValueError, match=error):
             analyze_stock_sensitivity(archive, config, documents, **options, **controls)
+
+
+def test_selected_trial_cli_checks_pins_and_actual_limit(tmp_path, capsys):
+    from quik.cli import main
+
+    files, options = _inputs(tmp_path, shards=True)
+    focus = (_LAYERS[2], _LAYERS[0])
+    request = [
+        "sensitivity-stock",
+        *map(str, files),
+        "--workload",
+        options["workload"],
+        "--context-size",
+        "5",
+        "--stride",
+        "2",
+        "--layer",
+        focus[0],
+        "--layer",
+        focus[1],
+        "--max-trials",
+        "1",
+        "--group-by",
+        "joint",
+        "--max-logit-bytes",
+        "192",
+    ]
+    with pytest.raises(SystemExit) as error:
+        main(request)
+    assert error.value.code == 2 and "--reference" in capsys.readouterr().err
+    expected = analyze_stock_sensitivity(
+        *files,
+        **options,
+        layers=focus,
+        max_trials=1,
+        group_by="joint",
+        max_logit_bytes=192,
+    )
+    args = [
+        *request,
+        "--reference",
+        str(options["reference"]),
+        "--expect-reference-sha256",
+        expected["reference_sha256"],
+        "--expect-checkpoint-sha256",
+        expected["checkpoint_sha256"],
+    ]
+    assert main(args) == 0
+    assert json.loads(capsys.readouterr().out) == expected
+    for suffix in [
+        ["--group-by", "layer"],
+        ["--layer", focus[0]],
+        ["--max-logit-bytes", "23"],
+    ]:
+        with pytest.raises(SystemExit) as error:
+            main([*args, *suffix])
+        assert error.value.code == 2 and not capsys.readouterr().out
