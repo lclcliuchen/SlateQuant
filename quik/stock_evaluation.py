@@ -243,11 +243,8 @@ def score_stock_checkpoint(
     return report
 
 
-def _score_stock(args):
-    report = score_stock_checkpoint(
-        args.checkpoint,
-        args.config,
-        args.documents,
+def _score_options(args):
+    return dict(
         workload=args.workload,
         context_size=args.context_size,
         stride=args.stride,
@@ -259,20 +256,32 @@ def _score_stock(args):
         expected_split_sha256=args.expect_split_sha256,
         max_split_bytes=args.max_split_bytes,
         max_logit_bytes=args.max_logit_bytes,
-        compare_distributions=args.compare_distributions,
         max_tensor_bytes=args.max_tensor_bytes,
         max_shard_bytes=args.max_shard_bytes,
         max_template_bytes=args.max_template_bytes,
         max_line_bytes=args.max_line_bytes,
         max_document_tokens=args.max_document_tokens,
     )
+
+
+def _score_stock(args):
+    report = score_stock_checkpoint(
+        args.checkpoint,
+        args.config,
+        args.documents,
+        **_score_options(args),
+        compare_distributions=args.compare_distributions,
+    )
     print(json.dumps(report, indent=2, allow_nan=False))
 
 
-def _comparison_arguments(parser):
+def _comparison_arguments(parser, *, require_reference=False):
     _checkpoint_digest_argument(parser)
     parser.add_argument(
-        "--reference", type=Path, help="Local original stock Safetensors directory."
+        "--reference",
+        type=Path,
+        required=require_reference,
+        help="Local original stock Safetensors directory.",
     )
     parser.add_argument(
         "--expect-reference-sha256",
@@ -280,10 +289,7 @@ def _comparison_arguments(parser):
     )
 
 
-def add_stock_evaluation_command(commands):
-    parser = commands.add_parser(
-        "score-stock", help="Score a saved QUIK model on local next-token documents."
-    )
+def _score_arguments(parser, *, role, require_reference=False):
     parser.add_argument(
         "checkpoint", type=Path, help="QUIK checkpoint file or shard directory."
     )
@@ -294,7 +300,7 @@ def add_stock_evaluation_command(commands):
         "documents", type=Path, nargs="?", help="Local JSONL token documents."
     )
     _split_arguments(
-        parser, "Score the held-out role of a verified split instead of a JSONL file."
+        parser, f"Score the {role} role of a verified split instead of a JSONL file."
     )
     parser.add_argument(
         "--workload", required=True, help="Name of the evaluation workload."
@@ -302,6 +308,21 @@ def add_stock_evaluation_command(commands):
     parser.add_argument("--context-size", type=int, required=True)
     parser.add_argument("--stride", type=int)
     parser.add_argument("--max-windows", type=int)
+    _comparison_arguments(parser, require_reference=require_reference)
+    parser.add_argument("--max-tensor-bytes", type=int, default=_DEFAULT_TENSOR_LIMIT)
+    parser.add_argument("--max-shard-bytes", type=int)
+    parser.add_argument("--max-template-bytes", type=int, default=_TEMPLATE_LIMIT)
+    parser.add_argument("--max-line-bytes", type=int, default=_DEFAULT_LINE_BYTES)
+    parser.add_argument(
+        "--max-document-tokens", type=int, default=_DEFAULT_DOCUMENT_TOKENS
+    )
+
+
+def add_stock_evaluation_command(commands):
+    parser = commands.add_parser(
+        "score-stock", help="Score a saved QUIK model on local next-token documents."
+    )
+    _score_arguments(parser, role="held-out")
     parser.add_argument(
         "--max-logit-bytes",
         type=int,
@@ -318,13 +339,5 @@ def add_stock_evaluation_command(commands):
             "Measure full-vocabulary distances against --reference. "
             "Defaults to a 4 MiB scoring matrix budget."
         ),
-    )
-    _comparison_arguments(parser)
-    parser.add_argument("--max-tensor-bytes", type=int, default=_DEFAULT_TENSOR_LIMIT)
-    parser.add_argument("--max-shard-bytes", type=int)
-    parser.add_argument("--max-template-bytes", type=int, default=_TEMPLATE_LIMIT)
-    parser.add_argument("--max-line-bytes", type=int, default=_DEFAULT_LINE_BYTES)
-    parser.add_argument(
-        "--max-document-tokens", type=int, default=_DEFAULT_DOCUMENT_TOKENS
     )
     parser.set_defaults(handler=_score_stock)
