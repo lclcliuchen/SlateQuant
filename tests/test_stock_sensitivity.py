@@ -144,3 +144,34 @@ def test_two_way_split_cannot_substitute_a_heldout_role_for_ranking(tmp_path):
             expected_split_sha256="a" * 64,
             **options,
         )
+
+
+@pytest.mark.parametrize(
+    "changes, message",
+    [
+        ({"max_windows": 0}, "Window limit"),
+        ({"context_size": 1}, "at least two"),
+        ({"workload": "  "}, "nonempty"),
+        ({"reference": None}, "dense reference"),
+        ({"max_logit_bytes": 23}, "24"),
+        ({"layers": ("a", "a")}, "distinct"),
+        ({"max_trials": False}, "trial limit"),
+    ],
+)
+def test_invalid_work_requests_do_not_touch_models(changes, message):
+    options = dict(reference="missing", workload="test", context_size=5)
+    with pytest.raises(ValueError, match=message):
+        analyze_stock_sensitivity("archive", "config", "ranking", **(options | changes))
+
+
+def test_trial_limits_and_pins_are_enforced_before_corpus_io(tmp_path):
+    (archive, config, documents), options = _inputs(tmp_path)
+    documents.unlink()
+    for controls, error in [
+        (dict(max_trials=2), "3 restoration trials"),
+        (dict(layers=(_LAYERS[1], "lm_head")), "unexpected names"),
+        (dict(expected_reference_sha256="a" * 64), "Stock model SHA"),
+        (dict(expected_checkpoint_sha256="b" * 64), "Checkpoint SHA"),
+    ]:
+        with pytest.raises(ValueError, match=error):
+            analyze_stock_sensitivity(archive, config, documents, **options, **controls)
