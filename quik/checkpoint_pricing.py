@@ -75,8 +75,8 @@ class _CheckpointMenu:
         }
 
 
-def _checkpoint_menu(model, groups, targets, estimate, *, metadata_only=True):
-    """Charge each optional dense or packed declaration to a single projection."""
+def _dense_declarations(model, targets, *, metadata_only):
+    """Price tensor declarations by owner, retaining aliases as a single entry."""
     modules = _module_groups(model)
     inventory = _tensor_inventory(modules, set(), metadata_only=metadata_only)
     base = len(_checkpoint_manifest(model, _topology(modules), [], []))
@@ -86,8 +86,22 @@ def _checkpoint_menu(model, groups, targets, estimate, *, metadata_only=True):
         for tensor in layer.parameters(recurse=False)
     }
     dense_entries = defaultdict(int)
+    fixed_payload = 0
     for record, tensor in inventory:
-        dense_entries[owners.get(id(tensor))] += len(_metadata(record)) + 1
+        name = owners.get(id(tensor))
+        dense_entries[name] += len(_metadata(record)) + 1
+        if name is None:
+            fixed_payload += tensor.numel() * tensor.element_size()
+    return base, dense_entries, fixed_payload
+
+
+def _checkpoint_menu(model, groups, targets, estimate, *, metadata_only=True):
+    """Charge each optional dense or packed declaration to a single projection."""
+    base, dense_entries, fixed_payload = _dense_declarations(
+        model, targets, metadata_only=metadata_only
+    )
+    if fixed_payload != estimate.fixed_model_bytes:
+        raise ValueError("Precision estimate disagrees with fixed checkpoint tensors")
 
     choices = {}
     for binding, _ in targets:

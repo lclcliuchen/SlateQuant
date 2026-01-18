@@ -221,3 +221,24 @@ def test_invalid_allocation_is_not_treated_as_an_ordinary_estimate(
     error_output = capsys.readouterr()
     assert error.value.code == 2 and not error_output.out
     assert reason in error_output.err
+
+
+@pytest.mark.parametrize("device", ["meta", "cpu"])
+def test_precision_estimate_must_include_all_fixed_storage(device):
+    from dataclasses import replace
+
+    model = _decoder(device)
+    groups = _option_mapping({"0": {"int4": LayerCalibrationOptions(group_size=8)}})
+    targets, estimate = _precision_layout(
+        model, groups, _template_bytes(model), 11, metadata_only=device == "meta"
+    )
+    # A duplicate buffer alias needs one registration record and one payload.
+    assert estimate.fixed_model_bytes == 16 * 8 + 2 * 9 * 4
+    with pytest.raises(ValueError, match="fixed checkpoint tensors"):
+        _checkpoint_menu(
+            model,
+            groups,
+            targets,
+            replace(estimate, fixed_model_bytes=16 * 8 * 2 + 2 * 9 * 4),
+            metadata_only=device == "meta",
+        )
