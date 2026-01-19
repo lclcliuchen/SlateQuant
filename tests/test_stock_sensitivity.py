@@ -232,3 +232,34 @@ def test_selected_trial_cli_checks_pins_and_actual_limit(tmp_path, capsys):
         with pytest.raises(SystemExit) as error:
             main([*args, *suffix])
         assert error.value.code == 2 and not capsys.readouterr().out
+
+
+@pytest.mark.parametrize("shards", [False, True])
+def test_sensitivity_report_prices_every_checkpoint_against_fresh_writes(
+    tmp_path, shards
+):
+    from quik import inspect_model_checkpoint, load_model_checkpoint, load_stock_model
+
+    paths, options = _inputs(tmp_path, shards=shards)
+    report = analyze_stock_sensitivity(*paths, **options)
+    source = load_stock_model(options["reference"])
+    original = inspect_model_checkpoint(paths[0])
+    for key in ("tensor_bytes", "checkpoint_bytes"):
+        assert report["baseline_checkpoint"][key] == original[key]
+    for index, trial in enumerate(report["trials"]):
+        deployed = load_model_checkpoint(paths[0], source)
+        (layer,) = trial["layers"]
+        path, _, key = layer.rpartition(".")
+        setattr(
+            deployed.get_submodule(path), key, deepcopy(source.get_submodule(layer))
+        )
+        saved = tmp_path / f"trial-{index}"
+        save_model_checkpoint(saved, deployed)
+        observed = inspect_model_checkpoint(saved)
+        price = trial["checkpoint"]
+        assert price["packed_projections"] == observed["projections"] == 2
+        assert price["checkpoint_bytes"] == saved.stat().st_size
+        assert price["tensor_bytes"] == observed["tensor_bytes"]
+        assert price["manifest_within_limit"]
+    restored = analyze_stock_sensitivity(*paths, **options, group_by="joint")
+    assert restored["trials"][0]["checkpoint"]["checkpoint_bytes"] is None

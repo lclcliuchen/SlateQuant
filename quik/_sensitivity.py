@@ -135,15 +135,23 @@ def _sensitivity_report(result, scorer):
         "distribution": scorer.baseline.summary.report(),
     }
     deployed_bytes = baseline["storage"]["packed_model"]["logical_tensor_bytes"]
+    original_price = scorer.plan.checkpoint_price(())
+    if original_price["tensor_bytes"] != deployed_bytes:
+        raise ValueError("Baseline price differs from registered storage")
     trials = scorer.reports()
     for trial in trials:
         if trial["distribution"]["scored_tokens"] != baseline["scored_tokens"]:
             raise ValueError("Restoration trial coverage differs from the baseline")
         storage = trial["storage"]
         storage["logical_tensor_bytes"] = deployed_bytes + storage["tensor_byte_delta"]
+        price = scorer.plan.checkpoint_price(trial["layers"])
+        if price["tensor_bytes"] != storage["logical_tensor_bytes"]:
+            raise ValueError("Restoration price differs from registered storage")
+        trial["checkpoint"] = price
         trial["change_from_packed"] = _changes(baseline, trial)
     return {
         "baseline": baseline,
+        "baseline_checkpoint": original_price,
         "trials": trials,
         "decoder_passes": {
             "dense": baseline["scored_windows"],
