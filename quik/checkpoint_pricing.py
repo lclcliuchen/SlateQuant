@@ -126,3 +126,34 @@ def _checkpoint_menu(model, groups, targets, estimate, *, metadata_only=True):
         bool(dense_entries[None]),
         MappingProxyType(choices),
     )
+
+
+def _restoration_menu(model, matches, costs):
+    """Price the original packed records without inferring fitting options."""
+    targets = tuple((entry.binding, entry.original) for entry in matches.values())
+    base, dense_entries, fixed = _dense_declarations(
+        model, targets, metadata_only=False
+    )
+    choices = {}
+    for name, entry in matches.items():
+        layer = entry.packed
+        record = _projection_metadata(
+            name, layer.shape, layer.residual_columns.numel(), layer.bias is not None
+        )
+        cost = costs[name]
+        choices[name] = MappingProxyType(
+            {
+                "packed": _Choice(
+                    True, cost["packed_payload_bytes"], len(_metadata(record)) + 1
+                ),
+                "dense": _Choice(
+                    False, cost["dense_float32_payload_bytes"], dense_entries[name]
+                ),
+            }
+        )
+    return _CheckpointMenu(
+        fixed,
+        base + dense_entries[None],
+        bool(dense_entries[None]),
+        MappingProxyType(choices),
+    )

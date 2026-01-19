@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import torch
 
 from .checkpoint import _module_groups, _tensor_inventory, _topology
+from .checkpoint_pricing import _restoration_menu
 from .evaluation import _storage_report
 from .model import LinearBinding, _binding_slots, _resolve_targets
 from .projection import PackedProjection
@@ -72,6 +73,18 @@ class _RestorationPlan:
             )
             for name, entry in self.matches.items()
         }
+
+        self._menu = _restoration_menu(dense, self.matches, self._costs)
+
+    def checkpoint_price(self, names):
+        """Return the complete single-file size, or None for a fully dense model."""
+        selected = set(names)
+        if not selected.issubset(self.matches):
+            raise ValueError("Unknown packed layer in checkpoint estimate")
+        assignment = {
+            name: "dense" if name in selected else "packed" for name in self.matches
+        }
+        return self._menu.measure(assignment)
 
     def price(self, names):
         """Count each distinct module once, even when several paths refer to it."""

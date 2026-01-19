@@ -146,3 +146,34 @@ def test_cost_can_fall_when_restoring_high_residual_layers():
     plan_projection_bindings(packed, {"0": projection}).apply()
     plan = _RestorationPlan(dense, packed)
     assert plan.price(("0",))["tensor_byte_delta"] < 0
+
+
+@pytest.mark.parametrize("names", [(), ("0",), ("2.0",), ("0", "2.0")])
+def test_restoration_prices_match_exported_checkpoint_with_aliases(tmp_path, names):
+    from contextlib import nullcontext
+
+    from quik import save_model_checkpoint
+
+    dense, packed = _models()
+    plan = _RestorationPlan(dense, packed)
+    estimate = plan.checkpoint_price(names)
+    with plan.restore(names) if names else nullcontext():
+        assert (
+            estimate["tensor_bytes"]
+            == _registered_payload(packed)["logical_tensor_bytes"]
+        )
+        assert estimate["packed_projections"] == 2 - len(names)
+        if len(names) == 2:
+            assert estimate["manifest_bytes"] is estimate["checkpoint_bytes"] is None
+            return
+        output = tmp_path / "weights"
+        save_model_checkpoint(output, packed)
+        binary = output.read_bytes()
+        assert len(binary) == estimate["checkpoint_bytes"]
+        assert int.from_bytes(binary[8:16], "little") == estimate["manifest_bytes"]
+
+
+def test_checkpoint_price_refuses_unpacked_names():
+    dense, packed = _models()
+    with pytest.raises(ValueError, match="Unknown packed layer"):
+        _RestorationPlan(dense, packed).checkpoint_price(("2.1",))
