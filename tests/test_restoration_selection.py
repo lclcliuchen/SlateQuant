@@ -90,3 +90,20 @@ def test_invalid_measurement_cannot_bias_the_objective():
     report["trials"][2]["restored"]["mean_negative_log_likelihood"] = float("nan")
     with pytest.raises(ValueError, match="finite"):
         _Selection("mean_nll", None, None).choose(report)
+
+
+def test_equal_scores_break_ties_by_model_file_and_path_without_copying_state():
+    result = _case()
+    first, second, third, _ = result["trials"]
+    for row in (first, second, third):
+        row["distribution"]["dense_to_packed_kl"]["mean"] = 0.2
+    select = _Selection("mean_kl", None, None).choose
+    assert select(result)["winner"]["layers"] == ["b"]
+    second["checkpoint"]["tensor_bytes"] = 105
+    assert select(result)["winner"]["layers"] == ["a"]
+    second["checkpoint"]["checkpoint_bytes"] = 206
+    result["trials"].reverse()
+    assert select(result)["winner"]["layers"] == ["a"]
+    result["baseline_checkpoint"].update(tensor_bytes=105, checkpoint_bytes=206)
+    result["baseline"]["distribution"]["dense_to_packed_kl"]["mean"] = 0.2
+    assert select(result)["winner"]["trial"] == 0
