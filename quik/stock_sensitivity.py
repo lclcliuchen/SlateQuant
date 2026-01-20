@@ -1,7 +1,9 @@
 """Rank local restoration experiments against a fixed compressed decoder."""
 
 import json
+from contextlib import nullcontext
 
+from ._checkpoint_output import _new_destination
 from ._distribution import _DISTANCE_BYTES
 from ._logit_blocks import _block_capacity
 from ._restoration import _RestorationPlan
@@ -15,7 +17,11 @@ from ._sensitivity import (
 from ._stock_inputs import StockInput
 from ._token_records import _DEFAULT_DOCUMENT_TOKENS, _DEFAULT_LINE_BYTES
 from .causal import _evaluate_windows, _window_sizes
-from .checkpoint import _DEFAULT_TENSOR_LIMIT
+from .checkpoint import (
+    _DEFAULT_TENSOR_LIMIT,
+    _model_checkpoint_bytes,
+    save_model_checkpoint,
+)
 from .model_calibration import _positive_integer
 from .stock_evaluation import (
     _check_reference,
@@ -24,6 +30,22 @@ from .stock_evaluation import (
     _score_options,
 )
 from .transformers_cli import _TEMPLATE_LIMIT
+
+
+def _publish_selected(destination, result, plan, packed, max_tensor_bytes):
+    winner = result["selection"]["winner"]
+    if winner is None:
+        return {"published": False, "format": "single"}
+    # Ensure the measurements can be serialized before committing any output.
+    json.dumps(result, allow_nan=False)
+    layers = winner["layers"]
+    with plan.restore(layers) if layers else nullcontext():
+        if _model_checkpoint_bytes(packed) != winner["checkpoint_bytes"]:
+            raise RuntimeError("Selected checkpoint differs from its measured price")
+        digest = save_model_checkpoint(
+            destination, packed, max_tensor_bytes=max_tensor_bytes, overwrite=False
+        )
+    return {"published": True, "format": "single", "checkpoint_sha256": digest}
 
 
 def analyze_stock_sensitivity(
@@ -42,6 +64,7 @@ def analyze_stock_sensitivity(
     objective="mean_kl",
     max_model_bytes=None,
     max_checkpoint_bytes=None,
+    output=None,
     max_logit_bytes=4 << 20,
     token_split=None,
     expected_split_sha256=None,
@@ -69,6 +92,9 @@ def analyze_stock_sensitivity(
     on model tensors and logical checkpoint bytes. The original packed
     model competes as trial zero. Fully dense results are diagnostic only.
     If no eligible candidate exists, selection.winner is None.
+
+    Pass output to save the chosen checkpoint in a new file. Selection uses
+    only ranking documents. Evaluate the saved file on held-out data later.
     """
     if reference is None:
         raise ValueError("Sensitivity analysis requires a dense reference")
@@ -80,6 +106,7 @@ def analyze_stock_sensitivity(
     _block_capacity(max_logit_bytes, bytes_per_logit=_DISTANCE_BYTES)
     max_trials = _trial_options(group_by, layers, max_trials)
     policy = _Selection(objective, max_model_bytes, max_checkpoint_bytes)
+    destination = _new_destination(output, checkpoint, reference, token_split)
     inputs = StockInput(
         documents=documents,
         token_split=token_split,
@@ -132,6 +159,10 @@ def analyze_stock_sensitivity(
         **_sensitivity_report(baseline, scorer),
     }
     result["selection"] = policy.choose(result)
+    if destination is not None:
+        result["output"] = _publish_selected(
+            destination, result, plan, packed, max_tensor_bytes
+        )
     return result
 
 

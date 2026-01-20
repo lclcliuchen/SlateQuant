@@ -351,3 +351,56 @@ def test_cli_budget_exit_code_distinguishes_no_fit_from_invalid_input(tmp_path, 
             main([*args, limit, "-1"])
         assert invalid.value.code == 2
         assert not capsys.readouterr().out
+
+
+@pytest.mark.parametrize("joint", [False, True])
+def test_publish_selected_checkpoint_and_rescore_it_under_its_new_digest(
+    tmp_path, joint
+):
+    from hashlib import sha256
+
+    from quik import inspect_model_checkpoint
+
+    files, options = _inputs(tmp_path, shards=True)
+    target = tmp_path / "winner.quik"
+    result = analyze_stock_sensitivity(
+        *files, **options, group_by="joint" if joint else "layer", output=target
+    )
+    selected = result["selection"]["winner"]
+    digest = sha256(target.read_bytes()).hexdigest()
+    assert result["output"] == {
+        "format": "single",
+        "published": True,
+        "checkpoint_sha256": digest,
+    }
+    assert target.stat().st_size == selected["checkpoint_bytes"]
+    assert inspect_model_checkpoint(target)["tensor_bytes"] == selected["tensor_bytes"]
+    check = score_stock_checkpoint(
+        target,
+        *files[1:],
+        **options,
+        compare_distributions=True,
+        expected_checkpoint_sha256=digest,
+        expected_reference_sha256=result["reference_sha256"],
+    )
+    assert check["distribution"]["dense_to_packed_kl"]["mean"] == selected["score"]
+    if joint:
+        assert selected["trial"] == 0
+        assert digest == result["checkpoint_sha256"]
+        assert check["packed"] == result["baseline"]["packed"]
+    else:
+        assert selected["trial"] > 0
+        assert digest != result["checkpoint_sha256"]
+        trial = result["trials"][selected["trial"] - 1]
+        assert check["packed"] == trial["restored"]
+        assert check["distribution"] == trial["distribution"]
+
+
+def test_infeasible_restoration_never_creates_a_file(tmp_path):
+    files, options = _inputs(tmp_path)
+    target = tmp_path / "not-selected"
+    result = analyze_stock_sensitivity(
+        *files, **options, output=target, max_model_bytes=1
+    )
+    assert result["output"] == {"published": False, "format": "single"}
+    assert not target.exists()
