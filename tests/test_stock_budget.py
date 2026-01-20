@@ -1184,3 +1184,25 @@ def test_inventory_pricing_requires_consistent_verification_choices(
     output = capsys.readouterr()
     assert error.value.code == 2 and output.out == ""
     assert message in output.err
+
+
+@pytest.mark.parametrize("nested", ["direct", "parent_link", "split_link"])
+def test_budget_publication_leaves_all_input_directories_untouched(
+    decoder, search_inputs, tmp_path, nested, capsys
+):
+    args = _search_args(decoder, search_inputs)
+    parent = decoder
+    if nested == "parent_link":
+        parent = tmp_path / "linked-parent"
+        parent.symlink_to(decoder, target_is_directory=True)
+    elif nested == "split_link":
+        parent = tmp_path / "split"
+        parent.mkdir()
+        alias = tmp_path / "linked-input"
+        alias.symlink_to(parent, target_is_directory=True)
+        args.extend(["--token-split", str(alias)])
+    output = parent / "reserved"
+    with pytest.raises(SystemExit):
+        main([*args, "--output", str(output)])
+    assert "outside input directories" in capsys.readouterr().err
+    assert not output.exists()

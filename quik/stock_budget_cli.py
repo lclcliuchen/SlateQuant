@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 
+from ._checkpoint_output import _new_destination
 from ._shards import _shard_limit
 from ._token_records import _DEFAULT_DOCUMENT_TOKENS, _DEFAULT_LINE_BYTES
 from .checkpoint import (
@@ -135,15 +136,7 @@ def _search(args):
         if destination is None:
             raise ValueError("--max-shard-bytes requires --output")
         _shard_limit(args.max_shard_bytes)
-    if destination is not None:
-        if destination.exists() or destination.is_symlink():
-            raise FileExistsError(
-                f"Checkpoint destination already exists: {destination}"
-            )
-        if not destination.parent.is_dir():
-            raise ValueError(
-                "Checkpoint destination needs an existing parent directory"
-            )
+    _new_destination(destination, args.source, args.token_split)
     result = plan_stock_budget(
         args.source,
         args.fit,
