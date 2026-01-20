@@ -263,3 +263,91 @@ def test_sensitivity_report_prices_every_checkpoint_against_fresh_writes(
         assert price["manifest_within_limit"]
     restored = analyze_stock_sensitivity(*paths, **options, group_by="joint")
     assert restored["trials"][0]["checkpoint"]["checkpoint_bytes"] is None
+
+
+@pytest.mark.parametrize("choice", ["mean_kl", "peak_kl", "mean_tv", "mean_nll"])
+def test_selected_trial_matches_independent_ranking(tmp_path, choice):
+    paths, options = _inputs(tmp_path)
+    report = analyze_stock_sensitivity(*paths, **options, objective=choice)
+    baseline = report["baseline"]
+    price = report["baseline_checkpoint"]
+
+    def score(row):
+        if choice == "mean_nll":
+            return (row.get("packed") or row["restored"])[
+                "mean_negative_log_likelihood"
+            ]
+        if choice == "mean_tv":
+            return row["distribution"]["total_variation"]["mean"]
+        key = "maximum" if choice == "peak_kl" else "mean"
+        return row["distribution"]["dense_to_packed_kl"][key]
+
+    ranked = [
+        (score(baseline), price["tensor_bytes"], price["checkpoint_bytes"], [], 0)
+    ]
+    for i, row in enumerate(report["trials"], 1):
+        cost = row["checkpoint"]
+        ranked.append(
+            (
+                score(row),
+                cost["tensor_bytes"],
+                cost["checkpoint_bytes"],
+                row["layers"],
+                i,
+            )
+        )
+    value, _, _, layers, number = min(ranked)
+    selection = report["selection"]
+    assert selection["winner"]["trial"] == number
+    assert selection["winner"]["layers"] == layers
+    assert selection["winner"]["score"] == value
+    assert selection["eligible"] == 4 and not selection["excluded"]
+
+
+def test_keep_current_model_or_report_no_eligible_checkpoint(tmp_path):
+    paths, options = _inputs(tmp_path)
+    initial = analyze_stock_sensitivity(*paths, **options, group_by="joint")
+    assert initial["selection"]["winner"]["trial"] == 0
+    assert initial["selection"]["excluded"] == [{"trial": 1, "reason": "fully_dense"}]
+    for cap, key in [
+        ("max_model_bytes", "tensor_bytes"),
+        ("max_checkpoint_bytes", "checkpoint_bytes"),
+    ]:
+        threshold = initial["baseline_checkpoint"][key]
+        exact = analyze_stock_sensitivity(*paths, **options, **{cap: threshold})
+        assert exact["selection"]["winner"]["trial"] == 0
+        below = analyze_stock_sensitivity(*paths, **options, **{cap: threshold - 1})
+        assert below["selection"]["winner"] is None
+        assert len(below["trials"]) == len(_LAYERS)
+
+
+def test_cli_budget_exit_code_distinguishes_no_fit_from_invalid_input(tmp_path, capsys):
+    from quik.cli import main
+
+    paths, options = _inputs(tmp_path)
+    args = [
+        "sensitivity-stock",
+        *map(str, paths),
+        "--workload",
+        "test",
+        "--context-size",
+        "5",
+        "--objective",
+        "peak_kl",
+        "--reference",
+        str(options["reference"]),
+    ]
+    assert main([*args, "--require-eligible"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["selection"]["objective"] == "peak_kl"
+    assert result["selection"]["winner"] is not None
+    for limit in ("--max-model-bytes", "--max-checkpoint-bytes"):
+        assert main([*args, limit, "1"]) == 0
+        rejected = json.loads(capsys.readouterr().out)
+        assert rejected["selection"]["winner"] is None
+        assert main([*args, limit, "1", "--require-eligible"]) == 1
+        assert json.loads(capsys.readouterr().out) == rejected
+        with pytest.raises(SystemExit) as invalid:
+            main([*args, limit, "-1"])
+        assert invalid.value.code == 2
+        assert not capsys.readouterr().out

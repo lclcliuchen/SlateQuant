@@ -5,6 +5,7 @@ import json
 from ._distribution import _DISTANCE_BYTES
 from ._logit_blocks import _block_capacity
 from ._restoration import _RestorationPlan
+from ._restoration_selection import _OBJECTIVES, _Selection
 from ._sensitivity import (
     _sensitivity_report,
     _SensitivityScorer,
@@ -38,6 +39,9 @@ def analyze_stock_sensitivity(
     layers=None,
     group_by="layer",
     max_trials=32,
+    objective="mean_kl",
+    max_model_bytes=None,
+    max_checkpoint_bytes=None,
     max_logit_bytes=4 << 20,
     token_split=None,
     expected_split_sha256=None,
@@ -60,6 +64,11 @@ def analyze_stock_sensitivity(
     Use the actual packing source as the dense reference. Unpacked tensors
     must agree exactly. Provide expected digests from the original fit to
     verify the source and the packed model independently.
+
+    Minimize mean_kl, peak_kl, mean_tv or mean_nll subject to the limits
+    on model tensors and logical checkpoint bytes. The original packed
+    model competes as trial zero. Fully dense results are diagnostic only.
+    If no eligible candidate exists, selection.winner is None.
     """
     if reference is None:
         raise ValueError("Sensitivity analysis requires a dense reference")
@@ -70,6 +79,7 @@ def analyze_stock_sensitivity(
         max_windows = _positive_integer(max_windows, "Window limit")
     _block_capacity(max_logit_bytes, bytes_per_logit=_DISTANCE_BYTES)
     max_trials = _trial_options(group_by, layers, max_trials)
+    policy = _Selection(objective, max_model_bytes, max_checkpoint_bytes)
     inputs = StockInput(
         documents=documents,
         token_split=token_split,
@@ -112,7 +122,7 @@ def analyze_stock_sensitivity(
             packed_model=packed,
             score_pair=scorer,
         )
-    return {
+    result = {
         "model_type": packed.config.model_type,
         "attention_implementation": packed.config._attn_implementation,
         "group_by": group_by,
@@ -121,6 +131,8 @@ def analyze_stock_sensitivity(
         **provenance,
         **_sensitivity_report(baseline, scorer),
     }
+    result["selection"] = policy.choose(result)
+    return result
 
 
 def _analyze(args):
@@ -132,8 +144,12 @@ def _analyze(args):
         group_by=args.group_by,
         layers=tuple(args.layer) if args.layer else None,
         max_trials=args.max_trials,
+        objective=args.objective,
+        max_model_bytes=args.max_model_bytes,
+        max_checkpoint_bytes=args.max_checkpoint_bytes,
     )
     print(json.dumps(report, indent=2, allow_nan=False))
+    return int(args.require_eligible and report["selection"]["winner"] is None)
 
 
 def add_sensitivity_command(commands):
@@ -142,6 +158,28 @@ def add_sensitivity_command(commands):
         help="Measure the cost and accuracy of restoring decoder layers on ranking data.",
     )
     _score_arguments(parser, role="ranking", require_reference=True)
+    choice = parser.add_argument_group("selection")
+    choice.add_argument(
+        "--objective",
+        choices=_OBJECTIVES,
+        default="mean_kl",
+        help="Minimize this ranking score, including the unchanged packed model.",
+    )
+    choice.add_argument(
+        "--max-model-bytes",
+        type=int,
+        help="Inclusive limit on registered tensors.",
+    )
+    choice.add_argument(
+        "--max-checkpoint-bytes",
+        type=int,
+        help="Inclusive logical file size limit.",
+    )
+    choice.add_argument(
+        "--require-eligible",
+        action="store_true",
+        help="Exit with status 1 after reporting if no checkpoint fits the limits.",
+    )
     parser.add_argument(
         "--layer",
         action="append",
