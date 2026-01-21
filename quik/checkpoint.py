@@ -433,8 +433,10 @@ def _checkpoint_layout(packed_model, maximum):
     return packed, inventory, encoded, expected
 
 
-def _model_checkpoint_bytes(packed_model):
-    _, _, encoded, payload = _checkpoint_layout(packed_model, _DEFAULT_TENSOR_LIMIT)
+def _model_checkpoint_bytes(packed_model, *, max_tensor_bytes=_DEFAULT_TENSOR_LIMIT):
+    _, _, encoded, payload = _checkpoint_layout(
+        packed_model, _tensor_limit(max_tensor_bytes)
+    )
     return _checkpoint_size(encoded, payload)
 
 

@@ -242,3 +242,21 @@ def test_precision_estimate_must_include_all_fixed_storage(device):
             replace(estimate, fixed_model_bytes=16 * 8 * 2 + 2 * 9 * 4),
             metadata_only=device == "meta",
         )
+
+
+def test_live_size_check_honors_the_exact_tensor_limit(tmp_path):
+    from quik.checkpoint import _model_checkpoint_bytes
+
+    model = _choice_stack("cpu", True)
+    projection = PackedProjection.from_linear(model[1], bits=4, group_size=8)
+    plan_projection_bindings(model, {"1": projection}).apply()
+    count = sum(
+        t.numel() * t.element_size() for t in [*model.parameters(), *model.buffers()]
+    )
+    output = tmp_path / "actual"
+    save_model_checkpoint(output, model, max_tensor_bytes=count)
+    assert (
+        _model_checkpoint_bytes(model, max_tensor_bytes=count) == output.stat().st_size
+    )
+    with pytest.raises(ValueError, match="(limit|maximum|exceed)"):
+        _model_checkpoint_bytes(model, max_tensor_bytes=count - 1)

@@ -40,7 +40,10 @@ def _publish_selected(destination, result, plan, packed, max_tensor_bytes):
     json.dumps(result, allow_nan=False)
     layers = winner["layers"]
     with plan.restore(layers) if layers else nullcontext():
-        if _model_checkpoint_bytes(packed) != winner["checkpoint_bytes"]:
+        if (
+            _model_checkpoint_bytes(packed, max_tensor_bytes=max_tensor_bytes)
+            != winner["checkpoint_bytes"]
+        ):
             raise RuntimeError("Selected checkpoint differs from its measured price")
         digest = save_model_checkpoint(
             destination, packed, max_tensor_bytes=max_tensor_bytes, overwrite=False
@@ -106,6 +109,9 @@ def analyze_stock_sensitivity(
     _block_capacity(max_logit_bytes, bytes_per_logit=_DISTANCE_BYTES)
     max_trials = _trial_options(group_by, layers, max_trials)
     policy = _Selection(objective, max_model_bytes, max_checkpoint_bytes)
+    max_tensor_bytes = _positive_integer(
+        max_tensor_bytes, "Checkpoint tensor byte limit"
+    )
     destination = _new_destination(output, checkpoint, reference, token_split)
     inputs = StockInput(
         documents=documents,
