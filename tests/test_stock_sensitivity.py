@@ -404,3 +404,49 @@ def test_infeasible_restoration_never_creates_a_file(tmp_path):
     )
     assert result["output"] == {"published": False, "format": "single"}
     assert not target.exists()
+
+
+def test_export_shard_size_independent_of_import_limit(tmp_path):
+    from quik import inspect_sharded_model_checkpoint
+
+    paths, options = _inputs(tmp_path, shards=True)
+    single = tmp_path / "one"
+    shards = tmp_path / "many"
+    a = analyze_stock_sensitivity(
+        *paths, **options, output=single, max_shard_bytes=1024
+    )
+    b = analyze_stock_sensitivity(
+        *paths, **options, output=shards, max_shard_bytes=1024, output_shard_bytes=2099
+    )
+    assert b["output"]["format"] == "sharded"
+    assert a["output"]["checkpoint_sha256"] == b["output"]["checkpoint_sha256"]
+    assert a["selection"] == b["selection"]
+    cost = inspect_sharded_model_checkpoint(shards, max_shard_bytes=2099)
+    assert single.stat().st_size == cost["checkpoint_bytes"]
+    assert max(part.stat().st_size for part in shards.glob("part-*.qmc")) == 2099
+    with pytest.raises(ValueError, match="shard"):
+        inspect_sharded_model_checkpoint(shards, max_shard_bytes=1024)
+
+
+@pytest.mark.parametrize(
+    "destination,limit,reason",
+    [
+        (False, 10, "destination"),
+        (True, -1, "positive integer"),
+        (True, False, "positive integer"),
+    ],
+)
+def test_output_shard_settings_checked_before_model_io(
+    tmp_path, destination, limit, reason
+):
+    with pytest.raises(ValueError, match=reason):
+        analyze_stock_sensitivity(
+            "missing",
+            "missing",
+            "missing",
+            reference="missing",
+            workload="rank",
+            context_size=5,
+            output=(tmp_path / "target") if destination else None,
+            output_shard_bytes=limit,
+        )

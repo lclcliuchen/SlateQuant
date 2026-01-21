@@ -14,6 +14,7 @@ from ._sensitivity import (
     _trial_layers,
     _trial_options,
 )
+from ._shards import _shard_limit
 from ._stock_inputs import StockInput
 from ._token_records import _DEFAULT_DOCUMENT_TOKENS, _DEFAULT_LINE_BYTES
 from .causal import _evaluate_windows, _window_sizes
@@ -21,6 +22,7 @@ from .checkpoint import (
     _DEFAULT_TENSOR_LIMIT,
     _model_checkpoint_bytes,
     save_model_checkpoint,
+    save_sharded_model_checkpoint,
 )
 from .model_calibration import _positive_integer
 from .stock_evaluation import (
@@ -32,10 +34,13 @@ from .stock_evaluation import (
 from .transformers_cli import _TEMPLATE_LIMIT
 
 
-def _publish_selected(destination, result, plan, packed, max_tensor_bytes):
+def _publish_selected(
+    destination, result, plan, packed, max_tensor_bytes, output_shard_bytes
+):
+    layout = "single" if output_shard_bytes is None else "sharded"
     winner = result["selection"]["winner"]
     if winner is None:
-        return {"published": False, "format": "single"}
+        return {"published": False, "format": layout}
     # Ensure the measurements can be serialized before committing any output.
     json.dumps(result, allow_nan=False)
     layers = winner["layers"]
@@ -45,10 +50,18 @@ def _publish_selected(destination, result, plan, packed, max_tensor_bytes):
             != winner["checkpoint_bytes"]
         ):
             raise RuntimeError("Selected checkpoint differs from its measured price")
-        digest = save_model_checkpoint(
-            destination, packed, max_tensor_bytes=max_tensor_bytes, overwrite=False
-        )
-    return {"published": True, "format": "single", "checkpoint_sha256": digest}
+        if output_shard_bytes is None:
+            digest = save_model_checkpoint(
+                destination, packed, max_tensor_bytes=max_tensor_bytes, overwrite=False
+            )
+        else:
+            digest = save_sharded_model_checkpoint(
+                destination,
+                packed,
+                max_tensor_bytes=max_tensor_bytes,
+                max_shard_bytes=output_shard_bytes,
+            )
+    return {"published": True, "format": layout, "checkpoint_sha256": digest}
 
 
 def analyze_stock_sensitivity(
@@ -68,6 +81,7 @@ def analyze_stock_sensitivity(
     max_model_bytes=None,
     max_checkpoint_bytes=None,
     output=None,
+    output_shard_bytes=None,
     max_logit_bytes=4 << 20,
     token_split=None,
     expected_split_sha256=None,
@@ -96,8 +110,9 @@ def analyze_stock_sensitivity(
     model competes as trial zero. Fully dense results are diagnostic only.
     If no eligible candidate exists, selection.winner is None.
 
-    Pass output to save the chosen checkpoint in a new file. Selection uses
-    only ranking documents. Evaluate the saved file on held-out data later.
+    Pass output to save the chosen checkpoint in a new file. Supplying
+    output_shard_bytes writes a new directory instead. max_shard_bytes
+    limits the input only. Evaluate the result on held-out data later.
     """
     if reference is None:
         raise ValueError("Sensitivity analysis requires a dense reference")
@@ -113,6 +128,10 @@ def analyze_stock_sensitivity(
         max_tensor_bytes, "Checkpoint tensor byte limit"
     )
     destination = _new_destination(output, checkpoint, reference, token_split)
+    if output_shard_bytes is not None:
+        if destination is None:
+            raise ValueError("Output shard size requires a checkpoint destination")
+        _shard_limit(output_shard_bytes)
     inputs = StockInput(
         documents=documents,
         token_split=token_split,
@@ -167,7 +186,7 @@ def analyze_stock_sensitivity(
     result["selection"] = policy.choose(result)
     if destination is not None:
         result["output"] = _publish_selected(
-            destination, result, plan, packed, max_tensor_bytes
+            destination, result, plan, packed, max_tensor_bytes, output_shard_bytes
         )
     return result
 
