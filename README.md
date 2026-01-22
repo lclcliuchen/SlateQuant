@@ -23,6 +23,7 @@ loss and stream greedy decoding.
 | Collect, merge and reuse per-column activation statistics | [Input profiles](docs/input-profiles.md) |
 | Balance decoder channels and verify a dense export | [Stock model smoothing](docs/stock-smoothing.md) |
 | Fit a decoder to a tensor and checkpoint budget | [Precision search](docs/precision-search.md) |
+| Measure the effect of restoring individual layers and save the best fit | [Layer sensitivity](docs/precision-search.md#restore-selected-layers) |
 | Measure projection latency and fixed-token decoding | [Benchmark protocol](docs/benchmarks.md) |
 | Build native or portable wheels and decode single tokens | [CPU inference](docs/cpu.md) |
 | Compare default, Torch and dense calls on the same CPU inputs | [Projection experiment](docs/cpu-projection-experiment.md) |

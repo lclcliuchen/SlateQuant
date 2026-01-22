@@ -122,6 +122,75 @@ print("Checkpoint bytes", selected["measured_checkpoint_bytes"])
 print("Held-out perplexity", loss["dense"]["perplexity"], loss["packed"]["perplexity"])
 ```
 
+## Restore selected layers
+
+To decide which layer to return to FP32, use `sensitivity-stock` with the
+original packing source and ranking records. The command checks every
+unpacked tensor against that source. Each trial starts from the unchanged
+checkpoint. In this example all four projections in the first block are
+packed. Stay in `allocation-run` and run the following commands.
+
+```sh
+quik sensitivity-stock chosen dense/config.json ranking.jsonl \
+  --reference dense --workload byte-ranking --context-size 64 --stride 32 \
+  --group-by layer --max-trials 4 --objective mean_kl \
+  --max-model-bytes 125000 --max-checkpoint-bytes 160000 \
+  --max-logit-bytes 24576 --output restored --output-shard-bytes 16384 \
+  > sensitivity.json
+quik score-stock restored dense/config.json heldout.jsonl \
+  --reference dense --workload byte-suffix --context-size 64 --stride 32 \
+  --compare-distributions > restored-scores.json
+```
+
+```python
+import json
+from pathlib import Path
+from quik import inspect_model_checkpoint
+
+ranking = json.loads(Path("sensitivity.json").read_text())
+scores = json.loads(Path("restored-scores.json").read_text())
+winner = ranking["selection"]["winner"]
+saved = inspect_model_checkpoint("restored", max_shard_bytes=16384)
+assert len(ranking["trials"]) == 4
+assert ranking["baseline"]["scored_tokens"] == 255
+assert scores["scored_tokens"] == 511
+assert saved["tensor_bytes"] == winner["tensor_bytes"] <= 125000
+assert saved["checkpoint_bytes"] == winner["checkpoint_bytes"] <= 160000
+assert ranking["reference_sha256"] == scores["reference_sha256"]
+assert ranking["output"]["checkpoint_sha256"] == scores["checkpoint_sha256"]
+print("Restored paths", winner["layers"])
+print("Ranking KL", winner["score"])
+print("Held-out KL", scores["distribution"]["dense_to_packed_kl"]["mean"])
+```
+
+Trial zero retains the packed checkpoint. Other trials start at one in
+report order. The objective minimizes forward KL averaged over targets
+(`mean_kl`), its maximum (`peak_kl`), mean total variation (`mean_tv`), or
+mean observed token loss (`mean_nll`). Ties favor smaller tensor payloads,
+then smaller logical files and lexicographic layer paths. See the
+[distribution definitions](distribution-comparison.md#read-the-numbers).
+Changes in the report are restored minus packed. A negative KL change
+means improved agreement with the dense model. Check the held-out loss
+separately after freezing the selection.
+
+Repeat `--layer PATH` to select individual packed projections. Use
+`--group-by block` to restore the selected projections within each block
+together, or `--group-by joint` for a single combined trial. A fully dense
+trial provides a control and cannot be written as a packed checkpoint.
+The entire request must fit `--max-trials`. The tool reads ranking records
+once and shares the dense backbone pass across trials. Each extra trial
+adds one candidate forward pass per scored window.
+
+With `--token-split`, sensitivity analysis requires a ranking partition.
+Use `score-stock` with the same manifest for the held-out partition.
+For repeatable runs pass the three expected SHA-256 digests for the split,
+checkpoint and reference. The Python entry point is
+`quik.analyze_stock_sensitivity`. Keep the input and output paths separate.
+`--max-shard-bytes` limits incoming parts. Omit `--output-shard-bytes`
+for a single output file. The checkpoint cap excludes the shard index.
+If no checkpoint fits, `selection.winner` is null and no file is created.
+Requesting `--output` or `--require-eligible` makes that case exit with 1.
+
 ## Count the assignments that fit
 
 The preview above counts complete label assignments before fitting. All
