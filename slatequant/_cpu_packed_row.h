@@ -1,5 +1,5 @@
-#ifndef QUIK_CPU_PACKED_ROW_H
-#define QUIK_CPU_PACKED_ROW_H
+#ifndef SLATEQUANT_CPU_PACKED_ROW_H
+#define SLATEQUANT_CPU_PACKED_ROW_H
 
 #include <algorithm>
 #include <cstddef>
@@ -9,7 +9,7 @@
 #include <arm_neon.h>
 #endif
 
-namespace quik::cpu {
+namespace slatequant::cpu {
 
 struct RowProjection {
   const std::uint8_t *activations;
@@ -344,6 +344,6 @@ inline void project_dense_row(const RowProjection &row, int activation_bits) {
   project_dense_rows<PackedWeight, Rows, false>(row, activation_bits);
 }
 
-}  // namespace quik::cpu
+}  // namespace slatequant::cpu
 
 #endif

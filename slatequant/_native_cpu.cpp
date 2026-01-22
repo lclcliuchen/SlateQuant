@@ -167,7 +167,7 @@ PyObject *project_row(PyObject *, PyObject *arguments) {
     }
   }
 
-  const quik::cpu::RowProjection row{
+  const slatequant::cpu::RowProjection row{
       activation_codes.data<const std::uint8_t>(),
       weight_codes.data<const std::uint8_t>(),
       activation_steps.data<const float>(),
@@ -182,7 +182,7 @@ PyObject *project_row(PyObject *, PyObject *arguments) {
   };
   const auto *mask_data = mask_codes.data<const std::uint8_t>();
   if constexpr (Sparse) {
-    if (!quik::cpu::valid_sparse_masks(
+    if (!slatequant::cpu::valid_sparse_masks(
             mask_data, std::size_t(outputs) * std::size_t(groups),
             int(mask_quartets))) {
       PyErr_SetString(PyExc_ValueError,
@@ -212,21 +212,24 @@ PyObject *project_row(PyObject *, PyObject *arguments) {
     const bool quad = can_quad && rows - index >= 4;
     if constexpr (Sparse) {
       if (quad) {
-        quik::cpu::project_sparse_row<PackedWeight, 4>(selected, mask_data,
-                                                       activation_bits);
+        slatequant::cpu::project_sparse_row<PackedWeight, 4>(
+            selected, mask_data, activation_bits);
       } else if (pair) {
-        quik::cpu::project_sparse_row<PackedWeight, 2>(selected, mask_data,
-                                                       activation_bits);
+        slatequant::cpu::project_sparse_row<PackedWeight, 2>(
+            selected, mask_data, activation_bits);
       } else {
-        quik::cpu::project_sparse_row<PackedWeight>(selected, mask_data,
-                                                    activation_bits);
+        slatequant::cpu::project_sparse_row<PackedWeight>(selected, mask_data,
+                                                          activation_bits);
       }
     } else if (quad) {
-      quik::cpu::project_dense_row<PackedWeight, 4>(selected, activation_bits);
+      slatequant::cpu::project_dense_row<PackedWeight, 4>(selected,
+                                                          activation_bits);
     } else if (pair) {
-      quik::cpu::project_dense_row<PackedWeight, 2>(selected, activation_bits);
+      slatequant::cpu::project_dense_row<PackedWeight, 2>(selected,
+                                                          activation_bits);
     } else {
-      quik::cpu::project_dense_row<PackedWeight>(selected, activation_bits);
+      slatequant::cpu::project_dense_row<PackedWeight>(selected,
+                                                       activation_bits);
     }
     index += quad ? 4 : (pair ? 2 : 1);
   }
@@ -234,17 +237,18 @@ PyObject *project_row(PyObject *, PyObject *arguments) {
 }
 
 template <bool Affine, bool ZeroResiduals = false>
-void quantize_rows(const quik::cpu::ActivationQuantization &grouping, int bits,
-                   bool packed,
-                   const quik::cpu::ZeroedColumns *columns = nullptr) {
+void quantize_rows(const slatequant::cpu::ActivationQuantization &grouping,
+                   int bits, bool packed,
+                   const slatequant::cpu::ZeroedColumns *columns = nullptr) {
   if (packed) {
-    quik::cpu::quantize_rows<Affine, true, 4, ZeroResiduals>(grouping, columns);
+    slatequant::cpu::quantize_rows<Affine, true, 4, ZeroResiduals>(grouping,
+                                                                   columns);
   } else if (bits == 4) {
-    quik::cpu::quantize_rows<Affine, false, 4, ZeroResiduals>(grouping,
-                                                              columns);
+    slatequant::cpu::quantize_rows<Affine, false, 4, ZeroResiduals>(grouping,
+                                                                    columns);
   } else {
-    quik::cpu::quantize_rows<Affine, false, 8, ZeroResiduals>(grouping,
-                                                              columns);
+    slatequant::cpu::quantize_rows<Affine, false, 8, ZeroResiduals>(grouping,
+                                                                    columns);
   }
 }
 
@@ -321,13 +325,14 @@ PyObject *quantize_activations(PyObject *, PyObject *arguments) {
           {&source, &mask, &result_codes, &result_scales, &result_shifts})) {
     return nullptr;
   }
-  if (!quik::cpu::finite_activations(source.data<const float>(),
-                                     std::size_t(rows) * std::size_t(inputs))) {
+  if (!slatequant::cpu::finite_activations(
+          source.data<const float>(),
+          std::size_t(rows) * std::size_t(inputs))) {
     PyErr_SetString(PyExc_ValueError, "Activations must be finite in float32");
     return nullptr;
   }
 
-  quik::cpu::ZeroedColumns residuals;
+  slatequant::cpu::ZeroedColumns residuals;
   if (included != Py_None) {
     const auto *keep = mask.data<const std::uint8_t>();
     for (std::size_t column = 0; column < std::size_t(inputs); ++column) {
@@ -335,7 +340,7 @@ PyObject *quantize_activations(PyObject *, PyObject *arguments) {
         continue;
       }
       if (residuals.count == residuals.positions.size() ||
-          width > quik::cpu::MaxZeroedGroupWidth) {
+          width > slatequant::cpu::MaxZeroedGroupWidth) {
         PyErr_SetString(PyExc_ValueError,
                         "Activation residual geometry is invalid");
         return nullptr;
@@ -344,7 +349,7 @@ PyObject *quantize_activations(PyObject *, PyObject *arguments) {
     }
   }
 
-  const quik::cpu::ActivationQuantization grouping{
+  const slatequant::cpu::ActivationQuantization grouping{
       source.data<const float>(),  result_codes.data<std::uint8_t>(),
       result_scales.data<float>(), result_shifts.data<std::int32_t>(),
       std::size_t(rows),           std::size_t(inputs),
@@ -363,15 +368,15 @@ PyObject *quantize_activations(PyObject *, PyObject *arguments) {
 }
 
 template <bool BFloat>
-quik::cpu::MinOffsetStatus quantize_min_offset_rows(
-    const quik::cpu::ActivationQuantization &grouping,
+slatequant::cpu::MinOffsetStatus quantize_min_offset_rows(
+    const slatequant::cpu::ActivationQuantization &grouping,
     const std::uint8_t *included, float *minimums, int bits, bool packed) {
   if (bits == 4) {
-    return quik::cpu::quantize_min_offset_rows<BFloat, 4>(grouping, included,
-                                                          minimums, packed);
+    return slatequant::cpu::quantize_min_offset_rows<BFloat, 4>(
+        grouping, included, minimums, packed);
   }
-  return quik::cpu::quantize_min_offset_rows<BFloat, 8>(grouping, included,
-                                                        minimums, false);
+  return slatequant::cpu::quantize_min_offset_rows<BFloat, 8>(
+      grouping, included, minimums, false);
 }
 
 PyObject *quantize_min_offset(PyObject *, PyObject *arguments) {
@@ -419,13 +424,14 @@ PyObject *quantize_min_offset(PyObject *, PyObject *arguments) {
                                     &result_minimums})) {
     return nullptr;
   }
-  if (!quik::cpu::finite_activations(source.data<const float>(),
-                                     std::size_t(rows) * std::size_t(inputs))) {
+  if (!slatequant::cpu::finite_activations(
+          source.data<const float>(),
+          std::size_t(rows) * std::size_t(inputs))) {
     PyErr_SetString(PyExc_ValueError, "Activations must be finite in float32");
     return nullptr;
   }
 
-  const quik::cpu::ActivationQuantization grouping{
+  const slatequant::cpu::ActivationQuantization grouping{
       source.data<const float>(),  result_codes.data<std::uint8_t>(),
       result_scales.data<float>(), result_shifts.data<std::int32_t>(),
       std::size_t(rows),           std::size_t(inputs),
@@ -437,13 +443,13 @@ PyObject *quantize_min_offset(PyObject *, PyObject *arguments) {
                                    grouping, inclusion, offsets, bits, packed)
                              : quantize_min_offset_rows<false>(
                                    grouping, inclusion, offsets, bits, packed);
-  if (status == quik::cpu::MinOffsetStatus::Invalid) {
+  if (status == slatequant::cpu::MinOffsetStatus::Invalid) {
     PyErr_Format(PyExc_ValueError,
                  "Min-offset activations must stay finite in %s",
                  bfloat ? "bfloat16" : "float16");
     return nullptr;
   }
-  return PyBool_FromLong(status == quik::cpu::MinOffsetStatus::Success);
+  return PyBool_FromLong(status == slatequant::cpu::MinOffsetStatus::Success);
 }
 
 PyObject *finite_float32(PyObject *, PyObject *arguments) {
@@ -456,7 +462,7 @@ PyObject *finite_float32(PyObject *, PyObject *arguments) {
   if (!source.acquire<float>(values, "Tensor values", 'f', {count})) {
     return nullptr;
   }
-  return PyBool_FromLong(quik::cpu::finite_activations(
+  return PyBool_FromLong(slatequant::cpu::finite_activations(
       source.data<const float>(), std::size_t(count)));
 }
 
@@ -499,9 +505,9 @@ PyMODINIT_FUNC PyInit__native_cpu() {
        PyModule_AddIntConstant(native, "ARM_DOTPROD", ArmDotProd) < 0 ||
        PyModule_AddIntConstant(native, "A4_BYTE_ACTIVATIONS", 1) < 0 ||
        PyModule_AddIntConstant(native, "MAX_ZEROED_COLUMNS",
-                               quik::cpu::MaxZeroedColumns) < 0 ||
+                               slatequant::cpu::MaxZeroedColumns) < 0 ||
        PyModule_AddIntConstant(native, "MAX_ZEROED_GROUP_WIDTH",
-                               quik::cpu::MaxZeroedGroupWidth) < 0)) {
+                               slatequant::cpu::MaxZeroedGroupWidth) < 0)) {
     Py_DECREF(native);
     return nullptr;
   }

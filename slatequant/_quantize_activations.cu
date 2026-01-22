@@ -274,7 +274,7 @@ __device__ __forceinline__ void quantize_min_offset(
 
 }  // namespace
 
-extern "C" __global__ void quik_quantize_symmetric(
+extern "C" __global__ void slatequant_quantize_symmetric(
     const float* rows, unsigned char* codes, float* scales, int* zero_points,
     long long row_count, long long inputs, long long groups,
     long long row_stride, long long input_stride, int width, int bits) {
@@ -282,7 +282,7 @@ extern "C" __global__ void quik_quantize_symmetric(
                    row_stride, input_stride, width, bits});
 }
 
-extern "C" __global__ void quik_quantize_affine(
+extern "C" __global__ void slatequant_quantize_affine(
     const float* rows, unsigned char* codes, float* scales, int* zero_points,
     long long row_count, long long inputs, long long groups,
     long long row_stride, long long input_stride, int width, int bits) {
@@ -290,7 +290,7 @@ extern "C" __global__ void quik_quantize_affine(
                   row_stride, input_stride, width, bits});
 }
 
-extern "C" __global__ void quik_quantize_min_offset(
+extern "C" __global__ void slatequant_quantize_min_offset(
     const float* rows, unsigned char* codes, float* scales, int* zero_points,
     const bool* included, float* minimums, int* invalid, long long row_count,
     long long inputs, long long groups, long long row_stride,

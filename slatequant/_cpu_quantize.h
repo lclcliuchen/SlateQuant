@@ -1,5 +1,5 @@
-#ifndef QUIK_CPU_QUANTIZE_H
-#define QUIK_CPU_QUANTIZE_H
+#ifndef SLATEQUANT_CPU_QUANTIZE_H
+#define SLATEQUANT_CPU_QUANTIZE_H
 
 #include <algorithm>
 #include <array>
@@ -13,7 +13,7 @@
 #include <arm_neon.h>
 #endif
 
-namespace quik::cpu {
+namespace slatequant::cpu {
 
 struct ActivationQuantization {
   const float *values;
@@ -261,6 +261,6 @@ inline void quantize_rows(const ActivationQuantization &input,
   }
 }
 
-}  // namespace quik::cpu
+}  // namespace slatequant::cpu
 
 #endif

@@ -1,5 +1,5 @@
-#ifndef QUIK_CPU_MIN_OFFSET_H
-#define QUIK_CPU_MIN_OFFSET_H
+#ifndef SLATEQUANT_CPU_MIN_OFFSET_H
+#define SLATEQUANT_CPU_MIN_OFFSET_H
 
 #include <array>
 #include <cstring>
@@ -7,7 +7,7 @@
 
 #include "_cpu_quantize.h"
 
-namespace quik::cpu {
+namespace slatequant::cpu {
 inline std::uint32_t float32_bits(float value) {
   std::uint32_t bits;
   std::memcpy(&bits, &value, sizeof(bits));
@@ -241,6 +241,6 @@ MinOffsetStatus quantize_min_offset_rows(const ActivationQuantization &input,
   return MinOffsetStatus::Success;
 }
 
-}  // namespace quik::cpu
+}  // namespace slatequant::cpu
 
 #endif

@@ -19,29 +19,29 @@ _MMA_INT8_MIN_WIDTH = 32
 _MMA_RESIDUAL_SHARED_BYTES = _WARPS_PER_BLOCK * _MMA_ROWS * _MMA_COLUMNS * 8
 MAX_FUSED_RESIDUALS = 128
 _KERNEL_NAMES = {
-    (False, "symmetric"): "quik_grouped_projection",
-    (True, "symmetric"): "quik_sparse_24_projection",
-    (False, "affine"): "quik_affine_grouped_projection",
-    (True, "affine"): "quik_affine_sparse_24_projection",
-    (False, "min-offset"): "quik_min_offset_grouped_projection",
-    (True, "min-offset"): "quik_min_offset_sparse_24_projection",
+    (False, "symmetric"): "slatequant_grouped_projection",
+    (True, "symmetric"): "slatequant_sparse_24_projection",
+    (False, "affine"): "slatequant_affine_grouped_projection",
+    (True, "affine"): "slatequant_affine_sparse_24_projection",
+    (False, "min-offset"): "slatequant_min_offset_grouped_projection",
+    (True, "min-offset"): "slatequant_min_offset_sparse_24_projection",
 }
 _TILED_KERNEL_NAMES = {
-    (False, False): "quik_tiled_dense_projection",
-    (True, False): "quik_tiled_sparse_projection",
-    (False, True): "quik_tiled_dense_fused_projection",
-    (True, True): "quik_tiled_sparse_fused_projection",
+    (False, False): "slatequant_tiled_dense_projection",
+    (True, False): "slatequant_tiled_sparse_projection",
+    (False, True): "slatequant_tiled_dense_fused_projection",
+    (True, True): "slatequant_tiled_sparse_fused_projection",
 }
 _DENSE_MMA_KERNEL_NAMES = {
-    (4, False): "quik_mma_grouped_projection",
-    (4, True): "quik_mma_fused_grouped_projection",
-    (8, False): "quik_mma_int8_grouped_projection",
-    (8, True): "quik_mma_int8_fused_projection",
+    (4, False): "slatequant_mma_grouped_projection",
+    (4, True): "slatequant_mma_fused_grouped_projection",
+    (8, False): "slatequant_mma_int8_grouped_projection",
+    (8, True): "slatequant_mma_int8_fused_projection",
 }
 _QUANTIZATION_KERNEL_NAMES = {
-    "symmetric": "quik_quantize_symmetric",
-    "affine": "quik_quantize_affine",
-    "min-offset": "quik_quantize_min_offset",
+    "symmetric": "slatequant_quantize_symmetric",
+    "affine": "slatequant_quantize_affine",
+    "min-offset": "slatequant_quantize_min_offset",
 }
 
 
@@ -278,9 +278,9 @@ def grouped_projection(
     )
     if use_mma and sparse:
         name = (
-            "quik_mma_sparse_fused_projection"
+            "slatequant_mma_sparse_fused_projection"
             if fused
-            else "quik_mma_sparse_projection"
+            else "slatequant_mma_sparse_projection"
         )
         blocks = _mma_blocks(outputs, rows)
     elif use_mma:
@@ -291,7 +291,7 @@ def grouped_projection(
         blocks = _tiled_blocks(rows, outputs)
     else:
         name = (
-            "quik_fused_grouped_projection"
+            "slatequant_fused_grouped_projection"
             if fused
             else _KERNEL_NAMES[masks is not None, mode]
         )

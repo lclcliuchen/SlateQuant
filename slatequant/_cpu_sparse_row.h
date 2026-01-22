@@ -1,12 +1,12 @@
-#ifndef QUIK_CPU_SPARSE_ROW_H
-#define QUIK_CPU_SPARSE_ROW_H
+#ifndef SLATEQUANT_CPU_SPARSE_ROW_H
+#define SLATEQUANT_CPU_SPARSE_ROW_H
 
 #include <array>
 #include <cstring>
 
 #include "_cpu_packed_row.h"
 
-namespace quik::cpu {
+namespace slatequant::cpu {
 
 inline constexpr std::array<std::uint8_t, 16> ValidQuartetMasks{
     0, 0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1, 0, 0, 0,
@@ -271,6 +271,6 @@ inline void project_sparse_row(const RowProjection &row,
   project_sparse_rows<PackedWeight, Rows, false>(row, masks, activation_bits);
 }
 
-}  // namespace quik::cpu
+}  // namespace slatequant::cpu
 
 #endif

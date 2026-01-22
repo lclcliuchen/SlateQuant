@@ -57,7 +57,7 @@ def test_projection_rejects_buffers_on_an_unsupported_device():
 def test_run_rejects_invalid_device_before_writing(tmp_path, capsys):
     output = tmp_path / "output.npy"
     with pytest.raises(SystemExit) as error:
-        main(["run", "missing.quik", "missing.npy", str(output), "--device", "mps"])
+        main(["run", "missing.sqpack", "missing.npy", str(output), "--device", "mps"])
     assert error.value.code == 2
     assert (
         "Execution device must be cpu, cuda, or cuda:<index>" in capsys.readouterr().err
@@ -70,7 +70,7 @@ def test_run_rejects_cuda_optimization_on_cpu_before_writing(tmp_path, capsys, f
     output = tmp_path / "output.npy"
     output.write_bytes(b"previous result")
     with pytest.raises(SystemExit) as error:
-        main(["run", "missing.quik", "missing.npy", str(output), flag])
+        main(["run", "missing.sqpack", "missing.npy", str(output), flag])
     assert error.value.code == 2
     assert f"{flag} requires a CUDA execution device" in capsys.readouterr().err
     assert output.read_bytes() == b"previous result"
@@ -81,7 +81,7 @@ def test_run_gives_a_clear_error_when_an_nvidia_device_is_unavailable(
 ):
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     with pytest.raises(SystemExit) as error:
-        main(["run", "missing.quik", "missing.npy", "output.npy", "--device", "cuda"])
+        main(["run", "missing.sqpack", "missing.npy", "output.npy", "--device", "cuda"])
     assert error.value.code == 2
     assert "available NVIDIA GPU" in capsys.readouterr().err
 
@@ -99,7 +99,14 @@ def test_cuda_device_selection_checks_index_and_capability_before_dispatch(
     ):
         with pytest.raises(SystemExit) as error:
             main(
-                ["run", "missing.quik", "missing.npy", "output.npy", "--device", device]
+                [
+                    "run",
+                    "missing.sqpack",
+                    "missing.npy",
+                    "output.npy",
+                    "--device",
+                    device,
+                ]
             )
         assert error.value.code == 2
         assert reason in capsys.readouterr().err
@@ -143,9 +150,9 @@ def test_fused_launch_uses_outlier_rows_and_one_fp32_result(
 
     def select(name):
         if mma and bits == 8:
-            assert name == "quik_mma_int8_fused_projection"
+            assert name == "slatequant_mma_int8_fused_projection"
         else:
-            prefix = "quik_mma_" if mma else "quik_"
+            prefix = "slatequant_mma_" if mma else "slatequant_"
             suffix = "sparse_fused_projection" if sparse else "fused_grouped_projection"
             assert name == prefix + suffix
         return cupy, kernel
@@ -288,17 +295,17 @@ def record_cuda_launches(monkeypatch):
 @pytest.mark.parametrize(
     ("rows", "outputs", "width", "kind", "requested", "selected"),
     [
-        (5, 35, 65, "symmetric", True, "quik_tiled_dense_projection"),
-        (5, 35, 65, "min-offset", True, "quik_tiled_dense_projection"),
-        (3, 35, 65, "symmetric", True, "quik_grouped_projection"),
-        (5, 31, 65, "symmetric", True, "quik_grouped_projection"),
-        (5, 35, 31, "symmetric", True, "quik_grouped_projection"),
-        (5, 35, 65, "sparse", True, "quik_tiled_sparse_projection"),
-        (5, 35, 65, "fused", True, "quik_tiled_dense_fused_projection"),
-        (5, 35, 65, "sparse-fused", True, "quik_tiled_sparse_fused_projection"),
-        (5, 35, 65, "sparse", False, "quik_sparse_24_projection"),
-        (5, 31, 65, "sparse-fused", True, "quik_fused_grouped_projection"),
-        (5, 35, 65, "symmetric", False, "quik_grouped_projection"),
+        (5, 35, 65, "symmetric", True, "slatequant_tiled_dense_projection"),
+        (5, 35, 65, "min-offset", True, "slatequant_tiled_dense_projection"),
+        (3, 35, 65, "symmetric", True, "slatequant_grouped_projection"),
+        (5, 31, 65, "symmetric", True, "slatequant_grouped_projection"),
+        (5, 35, 31, "symmetric", True, "slatequant_grouped_projection"),
+        (5, 35, 65, "sparse", True, "slatequant_tiled_sparse_projection"),
+        (5, 35, 65, "fused", True, "slatequant_tiled_dense_fused_projection"),
+        (5, 35, 65, "sparse-fused", True, "slatequant_tiled_sparse_fused_projection"),
+        (5, 35, 65, "sparse", False, "slatequant_sparse_24_projection"),
+        (5, 31, 65, "sparse-fused", True, "slatequant_fused_grouped_projection"),
+        (5, 35, 65, "symmetric", False, "slatequant_grouped_projection"),
     ],
 )
 def test_tiled_cuda_dispatch_preserves_packed_abi_and_fallback(
@@ -339,7 +346,7 @@ def test_tiled_cuda_dispatch_preserves_packed_abi_and_fallback(
     assert result.dtype == (torch.float32 if fused else torch.float64)
     ((name, grid, block, args),) = record_cuda_launches
     assert name == selected and block == (128,)
-    if selected.startswith("quik_tiled_"):
+    if selected.startswith("slatequant_tiled_"):
         assert grid == (4,)
         assert args[0].data.ptr == codes.data_ptr()
         metadata = (
@@ -360,34 +367,97 @@ def test_tiled_cuda_dispatch_preserves_packed_abi_and_fallback(
 @pytest.mark.parametrize(
     ("shape", "capability", "kind", "tiled", "mma", "selected"),
     [
-        ((16, 8, 64), (8, 0), "dense", False, True, "quik_mma_grouped_projection"),
-        ((17, 35, 65), (8, 9), "dense", True, True, "quik_mma_grouped_projection"),
-        ((17, 35, 65), (8, 0), "dense", True, False, "quik_tiled_dense_projection"),
-        ((17, 35, 65), (7, 5), "dense", True, True, "quik_tiled_dense_projection"),
-        ((17, 35, 65), (9, 0), "dense", False, True, "quik_grouped_projection"),
-        ((15, 35, 65), (8, 0), "dense", True, True, "quik_tiled_dense_projection"),
-        ((17, 7, 65), (8, 0), "dense", True, True, "quik_grouped_projection"),
-        ((17, 35, 63), (8, 0), "dense", True, True, "quik_tiled_dense_projection"),
-        ((17, 35, 65), (8, 0), "a8", True, True, "quik_tiled_dense_projection"),
-        ((17, 35, 65), (8, 0), "w8", True, True, "quik_tiled_dense_projection"),
+        (
+            (16, 8, 64),
+            (8, 0),
+            "dense",
+            False,
+            True,
+            "slatequant_mma_grouped_projection",
+        ),
+        (
+            (17, 35, 65),
+            (8, 9),
+            "dense",
+            True,
+            True,
+            "slatequant_mma_grouped_projection",
+        ),
+        (
+            (17, 35, 65),
+            (8, 0),
+            "dense",
+            True,
+            False,
+            "slatequant_tiled_dense_projection",
+        ),
+        (
+            (17, 35, 65),
+            (7, 5),
+            "dense",
+            True,
+            True,
+            "slatequant_tiled_dense_projection",
+        ),
+        ((17, 35, 65), (9, 0), "dense", False, True, "slatequant_grouped_projection"),
+        (
+            (15, 35, 65),
+            (8, 0),
+            "dense",
+            True,
+            True,
+            "slatequant_tiled_dense_projection",
+        ),
+        ((17, 7, 65), (8, 0), "dense", True, True, "slatequant_grouped_projection"),
+        (
+            (17, 35, 63),
+            (8, 0),
+            "dense",
+            True,
+            True,
+            "slatequant_tiled_dense_projection",
+        ),
+        ((17, 35, 65), (8, 0), "a8", True, True, "slatequant_tiled_dense_projection"),
+        ((17, 35, 65), (8, 0), "w8", True, True, "slatequant_tiled_dense_projection"),
         (
             (16, 8, 32),
             (8, 0),
             "dense-int8",
             False,
             True,
-            "quik_mma_int8_grouped_projection",
+            "slatequant_mma_int8_grouped_projection",
         ),
-        ((16, 8, 31), (8, 0), "dense-int8", False, True, "quik_grouped_projection"),
-        ((15, 8, 32), (8, 0), "dense-int8", False, True, "quik_grouped_projection"),
-        ((16, 7, 32), (8, 0), "dense-int8", False, True, "quik_grouped_projection"),
+        (
+            (16, 8, 31),
+            (8, 0),
+            "dense-int8",
+            False,
+            True,
+            "slatequant_grouped_projection",
+        ),
+        (
+            (15, 8, 32),
+            (8, 0),
+            "dense-int8",
+            False,
+            True,
+            "slatequant_grouped_projection",
+        ),
+        (
+            (16, 7, 32),
+            (8, 0),
+            "dense-int8",
+            False,
+            True,
+            "slatequant_grouped_projection",
+        ),
         (
             (17, 35, 33),
             (8, 9),
             "dense-int8-fused-offset",
             True,
             True,
-            "quik_mma_int8_fused_projection",
+            "slatequant_mma_int8_fused_projection",
         ),
         (
             (17, 35, 33),
@@ -395,26 +465,82 @@ def test_tiled_cuda_dispatch_preserves_packed_abi_and_fallback(
             "dense-int8-fused-offset",
             True,
             True,
-            "quik_tiled_dense_fused_projection",
+            "slatequant_tiled_dense_fused_projection",
         ),
-        ((17, 35, 65), (8, 0), "affine", False, True, "quik_mma_grouped_projection"),
-        ((17, 35, 65), (8, 0), "min-offset", True, True, "quik_mma_grouped_projection"),
-        ((17, 35, 65), (9, 0), "affine", False, True, "quik_affine_grouped_projection"),
-        ((17, 35, 65), (9, 0), "min-offset", True, True, "quik_tiled_dense_projection"),
-        ((17, 35, 65), (8, 0), "sparse", True, True, "quik_mma_sparse_projection"),
-        ((8, 16, 64), (8, 0), "sparse-w8", False, True, "quik_mma_sparse_projection"),
-        ((8, 16, 64), (8, 9), "sparse-a8", False, True, "quik_mma_sparse_projection"),
-        ((7, 16, 64), (8, 0), "sparse", False, True, "quik_sparse_24_projection"),
-        ((8, 15, 64), (8, 0), "sparse", False, True, "quik_sparse_24_projection"),
-        ((8, 16, 63), (8, 0), "sparse", False, True, "quik_sparse_24_projection"),
-        ((17, 35, 65), (9, 0), "sparse", True, True, "quik_tiled_sparse_projection"),
+        (
+            (17, 35, 65),
+            (8, 0),
+            "affine",
+            False,
+            True,
+            "slatequant_mma_grouped_projection",
+        ),
+        (
+            (17, 35, 65),
+            (8, 0),
+            "min-offset",
+            True,
+            True,
+            "slatequant_mma_grouped_projection",
+        ),
+        (
+            (17, 35, 65),
+            (9, 0),
+            "affine",
+            False,
+            True,
+            "slatequant_affine_grouped_projection",
+        ),
+        (
+            (17, 35, 65),
+            (9, 0),
+            "min-offset",
+            True,
+            True,
+            "slatequant_tiled_dense_projection",
+        ),
+        (
+            (17, 35, 65),
+            (8, 0),
+            "sparse",
+            True,
+            True,
+            "slatequant_mma_sparse_projection",
+        ),
+        (
+            (8, 16, 64),
+            (8, 0),
+            "sparse-w8",
+            False,
+            True,
+            "slatequant_mma_sparse_projection",
+        ),
+        (
+            (8, 16, 64),
+            (8, 9),
+            "sparse-a8",
+            False,
+            True,
+            "slatequant_mma_sparse_projection",
+        ),
+        ((7, 16, 64), (8, 0), "sparse", False, True, "slatequant_sparse_24_projection"),
+        ((8, 15, 64), (8, 0), "sparse", False, True, "slatequant_sparse_24_projection"),
+        ((8, 16, 63), (8, 0), "sparse", False, True, "slatequant_sparse_24_projection"),
+        (
+            (17, 35, 65),
+            (9, 0),
+            "sparse",
+            True,
+            True,
+            "slatequant_tiled_sparse_projection",
+        ),
         (
             (17, 35, 65),
             (8, 0),
             "fused",
             True,
             True,
-            "quik_mma_fused_grouped_projection",
+            "slatequant_mma_fused_grouped_projection",
         ),
         (
             (17, 35, 65),
@@ -422,7 +548,7 @@ def test_tiled_cuda_dispatch_preserves_packed_abi_and_fallback(
             "fused",
             True,
             True,
-            "quik_tiled_dense_fused_projection",
+            "slatequant_tiled_dense_fused_projection",
         ),
         (
             (17, 35, 65),
@@ -430,7 +556,7 @@ def test_tiled_cuda_dispatch_preserves_packed_abi_and_fallback(
             "sparse-fused",
             True,
             True,
-            "quik_mma_sparse_fused_projection",
+            "slatequant_mma_sparse_fused_projection",
         ),
         (
             (8, 65, 64),
@@ -438,7 +564,7 @@ def test_tiled_cuda_dispatch_preserves_packed_abi_and_fallback(
             "sparse-fused-offset",
             False,
             True,
-            "quik_mma_sparse_fused_projection",
+            "slatequant_mma_sparse_fused_projection",
         ),
         (
             (17, 35, 65),
@@ -446,7 +572,7 @@ def test_tiled_cuda_dispatch_preserves_packed_abi_and_fallback(
             "sparse-fused",
             True,
             True,
-            "quik_tiled_sparse_fused_projection",
+            "slatequant_tiled_sparse_fused_projection",
         ),
         (
             (7, 16, 64),
@@ -454,7 +580,7 @@ def test_tiled_cuda_dispatch_preserves_packed_abi_and_fallback(
             "sparse-fused",
             False,
             True,
-            "quik_fused_grouped_projection",
+            "slatequant_fused_grouped_projection",
         ),
     ],
 )
@@ -518,7 +644,7 @@ def test_mma_dispatch_limits_precision_layout_and_device(
     assert result.shape == (rows, outputs)
     if not mma:
         assert not capability_queries
-    if name.startswith("quik_mma_"):
+    if name.startswith("slatequant_mma_"):
         assert capability_queries == [0]
         expected_blocks = 2 if outputs == 65 else 1 if rows in (8, 16) else 3
         assert grid == (expected_blocks,)
@@ -628,7 +754,7 @@ def test_native_quantization_launch_packs_raw_strided_rows(monkeypatch, bits, mo
     commands = []
 
     def kernel(name, *, source_name):
-        assert name == f"quik_quantize_{mode}"
+        assert name == f"slatequant_quantize_{mode}"
         assert source_name == "_quantize_activations.cu"
         return "CuPy", "quantizer"
 
@@ -685,7 +811,7 @@ def test_min_offset_quantization_abi_and_status(monkeypatch, precision, invalid)
     def kernel(name, *, source_name):
         assert (source_name, name) == (
             "_quantize_activations.cu",
-            "quik_quantize_min_offset",
+            "slatequant_quantize_min_offset",
         )
         return "CuPy", "quantizer"
 
@@ -876,7 +1002,7 @@ def _launch_min_offset_entry(rows, geometry, included):
     minimums = torch.empty_like(scales)
     invalid = torch.zeros((), dtype=torch.int32, device=device)
     cupy, kernel = cuda_backend._cuda_kernel(
-        "quik_quantize_min_offset", source_name="_quantize_activations.cu"
+        "slatequant_quantize_min_offset", source_name="_quantize_activations.cu"
     )
     cuda_backend._launch(
         cupy,
@@ -1105,14 +1231,14 @@ def test_cuda_mma_matches_warp_for_raw_prepared_and_partial_tiles(
     fused = layer(inputs, cuda_mma=True, cuda_tiled=True, fuse_cuda_epilogue=True)
     reused_fused = layer(prepared, cuda_mma=True, fuse_cuda_epilogue=True)
     grouped = (
-        "quik_mma_int8_grouped_projection"
+        "slatequant_mma_int8_grouped_projection"
         if bits == 8
-        else "quik_mma_grouped_projection"
+        else "slatequant_mma_grouped_projection"
     )
     fused_kernel = (
-        "quik_mma_int8_fused_projection"
+        "slatequant_mma_int8_fused_projection"
         if bits == 8
-        else "quik_mma_fused_grouped_projection"
+        else "slatequant_mma_fused_grouped_projection"
     )
     assert names == [grouped, grouped, fused_kernel, fused_kernel]
     torch.testing.assert_close(result, baseline, rtol=0, atol=0)
@@ -1187,7 +1313,8 @@ def test_cuda_sparse_mma_matches_packed_warp_inference(
     replayed_fused = layer(prepared, cuda_mma=True, fuse_cuda_epilogue=True)
     assert (
         kernels
-        == ["quik_mma_sparse_projection"] * 2 + ["quik_mma_sparse_fused_projection"] * 2
+        == ["slatequant_mma_sparse_projection"] * 2
+        + ["slatequant_mma_sparse_fused_projection"] * 2
     )
     torch.testing.assert_close(actual, baseline, rtol=0, atol=0)
     torch.testing.assert_close(replayed, baseline, rtol=0, atol=0)
@@ -1240,12 +1367,12 @@ def test_cuda_tiled_projection_matches_odd_width_warp_and_cpu(
     reused = layer(prepared, cuda_tiled=True)
     baseline_fused = layer(inputs, fuse_cuda_epilogue=True)
     tiled_fused = layer(prepared, cuda_tiled=True, fuse_cuda_epilogue=True)
-    assert names[0] != "quik_tiled_dense_projection"
+    assert names[0] != "slatequant_tiled_dense_projection"
     assert names[1:] == [
-        "quik_tiled_dense_projection",
-        "quik_tiled_dense_projection",
-        "quik_fused_grouped_projection",
-        "quik_tiled_dense_fused_projection",
+        "slatequant_tiled_dense_projection",
+        "slatequant_tiled_dense_projection",
+        "slatequant_fused_grouped_projection",
+        "slatequant_tiled_dense_fused_projection",
     ]
     torch.testing.assert_close(actual, baseline, rtol=0, atol=0)
     torch.testing.assert_close(reused, baseline, rtol=0, atol=0)
@@ -1296,9 +1423,9 @@ def test_cuda_tiled_sparse_fusion_matches_odd_block_warp_paths(
     tiled_indexed = layer(inputs, cuda_tiled=True, fuse_cuda_epilogue=True)
     tiled_gathered = layer(prepared, cuda_tiled=True, fuse_cuda_epilogue=True)
     assert names[-3:] == [
-        "quik_tiled_sparse_projection",
-        "quik_tiled_sparse_fused_projection",
-        "quik_tiled_sparse_fused_projection",
+        "slatequant_tiled_sparse_projection",
+        "slatequant_tiled_sparse_fused_projection",
+        "slatequant_tiled_sparse_fused_projection",
     ]
     torch.testing.assert_close(tiled, plain, rtol=0, atol=0)
     torch.testing.assert_close(tiled_indexed, fused, rtol=0, atol=0)
@@ -1546,7 +1673,9 @@ def test_cuda_epilogue_dispatch_boundaries(
     selected.clear()
     actual = layer(values, fuse_cuda_epilogue=True)
     assert selected == [
-        "quik_fused_grouped_projection" if fused else "quik_grouped_projection"
+        "slatequant_fused_grouped_projection"
+        if fused
+        else "slatequant_grouped_projection"
     ]
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
     assert layer(values[:0], fuse_cuda_epilogue=True).shape == (0, 1)
@@ -1666,7 +1795,7 @@ def test_cuda_evaluation_uses_cpu_workload_and_stored_bias(cuda_device):
 @pytest.mark.cuda
 def test_run_cli_executes_a_bundle_on_cuda(tmp_path, cuda_device):
     values = np.array([[127.0, 0.0]], dtype=np.float32)
-    bundle = tmp_path / "bundle.quik"
+    bundle = tmp_path / "bundle.sqpack"
     inputs = tmp_path / "inputs.npy"
     output = tmp_path / "output.npy"
     save_bundle(

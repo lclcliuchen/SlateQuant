@@ -975,7 +975,7 @@ __device__ __forceinline__ void dispatch_grouped(const PackedGroups& tiles,
 
 }  // namespace
 
-extern "C" __global__ void quik_tiled_dense_projection(
+extern "C" __global__ void slatequant_tiled_dense_projection(
     const unsigned char* activations, const float* activation_scales,
     const unsigned char* weights, const float* weight_scales, double* result,
     const int* zero_points, const float* minimums, long long rows,
@@ -989,7 +989,7 @@ extern "C" __global__ void quik_tiled_dense_projection(
   dispatch_tiles<false>(tiles, shared, result, nullptr, nullptr);
 }
 
-extern "C" __global__ void quik_tiled_sparse_projection(
+extern "C" __global__ void slatequant_tiled_sparse_projection(
     const unsigned char* activations, const float* activation_scales,
     const unsigned char* weights, const float* weight_scales, double* result,
     const unsigned char* masks, const int* zero_points, const float* minimums,
@@ -1003,7 +1003,7 @@ extern "C" __global__ void quik_tiled_sparse_projection(
   dispatch_tiles<false>(tiles, shared, result, nullptr, nullptr);
 }
 
-extern "C" __global__ void quik_tiled_dense_fused_projection(
+extern "C" __global__ void slatequant_tiled_dense_fused_projection(
     const unsigned char* activations, const float* activation_scales,
     const unsigned char* weights, const float* weight_scales, float* result,
     const unsigned char* masks, const int* zero_points, const float* minimums,
@@ -1024,7 +1024,7 @@ extern "C" __global__ void quik_tiled_dense_fused_projection(
   dispatch_tiles<true>(tiles, shared, nullptr, &epilogue, tile_results);
 }
 
-extern "C" __global__ void quik_tiled_sparse_fused_projection(
+extern "C" __global__ void slatequant_tiled_sparse_fused_projection(
     const unsigned char* activations, const float* activation_scales,
     const unsigned char* weights, const float* weight_scales, float* result,
     const unsigned char* masks, const int* zero_points, const float* minimums,
@@ -1045,7 +1045,7 @@ extern "C" __global__ void quik_tiled_sparse_fused_projection(
   dispatch_tiles<true>(tiles, shared, nullptr, &epilogue, tile_results);
 }
 
-extern "C" __global__ void quik_grouped_projection(
+extern "C" __global__ void slatequant_grouped_projection(
     const unsigned char* activations, const float* activation_scales,
     const unsigned char* weights, const float* weight_scales, double* result,
     long long rows, long long outputs, long long groups, int width,
@@ -1056,7 +1056,7 @@ extern "C" __global__ void quik_grouped_projection(
                         GroupOutput{result});
 }
 
-extern "C" __global__ void quik_mma_grouped_projection(
+extern "C" __global__ void slatequant_mma_grouped_projection(
     const unsigned char* activations, const float* activation_scales,
     const unsigned char* weights, const float* weight_scales, double* result,
     const int* zero_points, const float* minimums, long long rows,
@@ -1073,7 +1073,7 @@ extern "C" __global__ void quik_mma_grouped_projection(
 #endif
 }
 
-extern "C" __global__ void quik_mma_int8_grouped_projection(
+extern "C" __global__ void slatequant_mma_int8_grouped_projection(
     const unsigned char* activations, const float* activation_scales,
     const unsigned char* weights, const float* weight_scales, double* result,
     const int* zero_points, const float* minimums, long long rows,
@@ -1090,7 +1090,7 @@ extern "C" __global__ void quik_mma_int8_grouped_projection(
 #endif
 }
 
-extern "C" __global__ void quik_mma_sparse_projection(
+extern "C" __global__ void slatequant_mma_sparse_projection(
     const unsigned char* activations, const float* activation_scales,
     const unsigned char* weights, const float* weight_scales, double* result,
     const unsigned char* masks, const int* zero_points, const float* minimums,
@@ -1107,7 +1107,7 @@ extern "C" __global__ void quik_mma_sparse_projection(
 #endif
 }
 
-extern "C" __global__ void quik_sparse_24_projection(
+extern "C" __global__ void slatequant_sparse_24_projection(
     const unsigned char* activations, const float* activation_scales,
     const unsigned char* weights, const float* weight_scales, double* result,
     const unsigned char* masks, long long rows, long long outputs,
@@ -1119,7 +1119,7 @@ extern "C" __global__ void quik_sparse_24_projection(
                        GroupOutput{result});
 }
 
-extern "C" __global__ void quik_affine_grouped_projection(
+extern "C" __global__ void slatequant_affine_grouped_projection(
     const unsigned char* activations, const float* activation_scales,
     const unsigned char* weights, const float* weight_scales, double* result,
     const int* zero_points, long long rows, long long outputs, long long groups,
@@ -1130,7 +1130,7 @@ extern "C" __global__ void quik_affine_grouped_projection(
                        GroupOutput{result});
 }
 
-extern "C" __global__ void quik_affine_sparse_24_projection(
+extern "C" __global__ void slatequant_affine_sparse_24_projection(
     const unsigned char* activations, const float* activation_scales,
     const unsigned char* weights, const float* weight_scales, double* result,
     const unsigned char* masks, const int* zero_points, long long rows,
@@ -1142,7 +1142,7 @@ extern "C" __global__ void quik_affine_sparse_24_projection(
                       GroupOutput{result});
 }
 
-extern "C" __global__ void quik_min_offset_grouped_projection(
+extern "C" __global__ void slatequant_min_offset_grouped_projection(
     const unsigned char* activations, const float* activation_scales,
     const unsigned char* weights, const float* weight_scales, double* result,
     const int* zero_points, const float* minimums, long long rows,
@@ -1155,7 +1155,7 @@ extern "C" __global__ void quik_min_offset_grouped_projection(
       GroupOutput{result});
 }
 
-extern "C" __global__ void quik_min_offset_sparse_24_projection(
+extern "C" __global__ void slatequant_min_offset_sparse_24_projection(
     const unsigned char* activations, const float* activation_scales,
     const unsigned char* weights, const float* weight_scales, double* result,
     const unsigned char* masks, const int* zero_points, const float* minimums,
@@ -1168,7 +1168,7 @@ extern "C" __global__ void quik_min_offset_sparse_24_projection(
       GroupOutput{result});
 }
 
-extern "C" __global__ void quik_fused_grouped_projection(
+extern "C" __global__ void slatequant_fused_grouped_projection(
     const unsigned char* activations, const float* activation_scales,
     const unsigned char* weights, const float* weight_scales, float* result,
     const unsigned char* masks, const int* zero_points, const float* minimums,
@@ -1191,7 +1191,7 @@ extern "C" __global__ void quik_fused_grouped_projection(
   }
 }
 
-extern "C" __global__ void quik_mma_fused_grouped_projection(
+extern "C" __global__ void slatequant_mma_fused_grouped_projection(
     const unsigned char* activations, const float* activation_scales,
     const unsigned char* weights, const float* weight_scales, float* result,
     const unsigned char* masks, const int* zero_points, const float* minimums,
@@ -1218,7 +1218,7 @@ extern "C" __global__ void quik_mma_fused_grouped_projection(
 #endif
 }
 
-extern "C" __global__ void quik_mma_int8_fused_projection(
+extern "C" __global__ void slatequant_mma_int8_fused_projection(
     const unsigned char* activations, const float* activation_scales,
     const unsigned char* weights, const float* weight_scales, float* result,
     const unsigned char* masks, const int* zero_points, const float* minimums,
@@ -1245,7 +1245,7 @@ extern "C" __global__ void quik_mma_int8_fused_projection(
 #endif
 }
 
-extern "C" __global__ void quik_mma_sparse_fused_projection(
+extern "C" __global__ void slatequant_mma_sparse_fused_projection(
     const unsigned char* activations, const float* activation_scales,
     const unsigned char* weights, const float* weight_scales, float* result,
     const unsigned char* masks, const int* zero_points, const float* minimums,
