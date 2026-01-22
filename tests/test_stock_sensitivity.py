@@ -450,3 +450,43 @@ def test_output_shard_settings_checked_before_model_io(
             output=(tmp_path / "target") if destination else None,
             output_shard_bytes=limit,
         )
+
+
+@pytest.mark.parametrize("shard_size", [None, 2048])
+def test_cli_writes_only_a_ranked_choice_and_never_overwrites(
+    tmp_path, capsys, shard_size
+):
+    from quik import inspect_model_checkpoint
+    from quik.cli import main
+
+    paths, options = _inputs(tmp_path)
+    output = tmp_path / "chosen"
+    args = [
+        "sensitivity-stock",
+        *map(str, paths),
+        "--workload",
+        "trial",
+        "--context-size",
+        "5",
+        "--reference",
+        str(options["reference"]),
+        "--output",
+        str(output),
+    ]
+    if shard_size:
+        args.extend(["--output-shard-bytes", str(shard_size)])
+    assert main([*args, "--max-model-bytes", "1"]) == 1
+    assert not json.loads(capsys.readouterr().out)["output"]["published"]
+    assert not output.exists()
+    assert main(args) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["output"]["published"]
+    assert output.is_dir() == bool(shard_size)
+    saved = inspect_model_checkpoint(output)
+    assert saved["checkpoint_sha256"] == result["output"]["checkpoint_sha256"]
+    with pytest.raises(SystemExit) as error:
+        main(args)
+    assert error.value.code == 2
+    attempt = capsys.readouterr()
+    assert "already exists" in attempt.err and not attempt.out
+    assert inspect_model_checkpoint(output) == saved

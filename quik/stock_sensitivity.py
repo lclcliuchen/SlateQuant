@@ -2,6 +2,7 @@
 
 import json
 from contextlib import nullcontext
+from pathlib import Path
 
 from ._checkpoint_output import _new_destination
 from ._distribution import _DISTANCE_BYTES
@@ -203,9 +204,12 @@ def _analyze(args):
         objective=args.objective,
         max_model_bytes=args.max_model_bytes,
         max_checkpoint_bytes=args.max_checkpoint_bytes,
+        output=args.output,
+        output_shard_bytes=args.output_shard_bytes,
     )
     print(json.dumps(report, indent=2, allow_nan=False))
-    return int(args.require_eligible and report["selection"]["winner"] is None)
+    required = args.require_eligible or args.output is not None
+    return int(required and report["selection"]["winner"] is None)
 
 
 def add_sensitivity_command(commands):
@@ -215,6 +219,16 @@ def add_sensitivity_command(commands):
     )
     _score_arguments(parser, role="ranking", require_reference=True)
     choice = parser.add_argument_group("selection")
+    choice.add_argument(
+        "--output",
+        type=Path,
+        help="Publish the selected model at a new path. Return status 1 if none fits.",
+    )
+    choice.add_argument(
+        "--output-shard-bytes",
+        type=int,
+        help="Write --output as a new directory with this limit per output shard.",
+    )
     choice.add_argument(
         "--objective",
         choices=_OBJECTIVES,
