@@ -16,10 +16,10 @@ from cpu_experiment import (
     torch_backend,
 )
 
-import quik.projection as projection
-from quik import PackedProjection, run_projections
-from quik.benchmark import _counts
-from quik.evaluation import _storage_report
+import slatequant.projection as projection
+from slatequant import PackedProjection, run_projections
+from slatequant.benchmark import _counts
+from slatequant.evaluation import _storage_report
 
 NAMES = ("q", "k", "v")
 CONTEXT = 128

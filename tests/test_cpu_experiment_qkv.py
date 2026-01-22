@@ -9,8 +9,8 @@ from pathlib import Path
 
 import pytest
 
-import quik
-from quik import _cpu
+import slatequant
+from slatequant import _cpu
 
 pytest.importorskip("transformers")
 
@@ -25,7 +25,7 @@ def test_cpu_qkv_experiment_observes_compatible_activation_reuse(
     tmp_path, activation_bits, value_columns, shared
 ):
     paths = [
-        str(Path(quik.__file__).resolve().parents[1]),
+        str(Path(slatequant.__file__).resolve().parents[1]),
         os.environ.get("PYTHONPATH"),
     ]
     rows, width, group_size = 17, 128, 64

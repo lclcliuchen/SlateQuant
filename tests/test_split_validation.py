@@ -4,13 +4,13 @@ from hashlib import sha256
 
 import pytest
 
-from quik.split_validation import (
+from slatequant.split_validation import (
     _MANIFEST_LIMIT,
     _parse_manifest,
     open_token_split,
     verify_token_split,
 )
-from quik.token_split import TokenSplit, split_token_documents
+from slatequant.token_split import TokenSplit, split_token_documents
 
 
 @pytest.fixture

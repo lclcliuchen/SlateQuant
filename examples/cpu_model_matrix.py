@@ -8,7 +8,7 @@ import torch
 from cpu_decoder import _compare_paths, _pack_decoder
 from cpu_experiment import environment, tensor_fingerprint
 
-from quik.benchmark import _counts
+from slatequant.benchmark import _counts
 
 FAMILIES = ("gpt2", "llama", "opt", "falcon", "mistral")
 CONTEXT = 128

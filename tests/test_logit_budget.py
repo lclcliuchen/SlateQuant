@@ -6,7 +6,7 @@ import pytest
 import torch
 from torch import nn
 
-from quik import (
+from slatequant import (
     LayerCalibrationOptions,
     calibrate_projection,
     load_model_checkpoint,
@@ -14,7 +14,7 @@ from quik import (
     plan_projection_bindings,
     save_model_checkpoint,
 )
-from quik.budget import PrecisionCandidate, _joint_allocations
+from slatequant.budget import PrecisionCandidate, _joint_allocations
 
 
 class CoupledLogits(nn.Module):

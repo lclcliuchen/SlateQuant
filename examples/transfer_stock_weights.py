@@ -6,7 +6,7 @@ from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from quik import inspect_stock_model
+from slatequant import inspect_stock_model
 
 _INDEX = "model.safetensors.index.json"
 _CONFIG = "config.json"

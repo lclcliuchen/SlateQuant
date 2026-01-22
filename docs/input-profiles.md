@@ -9,7 +9,7 @@ rows. The collection step keeps two vectors per projection. Fitting
 uses a separate, bounded reservoir of actual examples.
 
 With [verified token splits](token-splits.md), use
-`quik profile-stock dense stats.ap --token-split parts --all-blocks --context-size 64`.
+`slatequant profile-stock dense stats.ap --token-split parts --all-blocks --context-size 64`.
 Only fit rows contribute. The profile records both model and data digests,
 context size and the ranges of windows that actually reached the model.
 See [pooling disjoint windows](token-splits.md#pool-disjoint-windows)
@@ -34,19 +34,19 @@ for name, part in [("first", tokens[:192]), ("second", tokens[192:])]:
     with Path(name + ".jsonl").open("x", encoding="utf-8") as output:
         print(json.dumps(part), file=output)
 PY
-quik profile-stock dense first.jsonl first.ap --all-blocks \
+slatequant profile-stock dense first.jsonl first.ap --all-blocks \
   --context-size 64 --max-windows 3 > first.json
-quik profile-stock dense second.jsonl second.ap --all-blocks \
+slatequant profile-stock dense second.jsonl second.ap --all-blocks \
   --context-size 64 --max-windows 5 > second.json
-quik merge-profiles pooled.ap first.ap second.ap > pooled.json
-quik inspect-profiles pooled.ap --top 4 \
+slatequant merge-profiles pooled.ap first.ap second.ap > pooled.json
+slatequant inspect-profiles pooled.ap --top 4 \
   --layer transformer.h.0.attn.c_attn > attention.json
-quik pack-stock dense fit.jsonl profiled \
+slatequant pack-stock dense fit.jsonl profiled \
   --all-blocks --progressive --int8-down --context-size 64 \
   --max-rows 64 --bits 4 --activation-bits 4 --group-size 32 \
   --weight-method gptq --keep 2 --seed 1294 \
   --input-profile pooled.ap --profile-metric weighted-rms > profile-fit.json
-quik score-stock profiled dense/config.json heldout.jsonl \
+slatequant score-stock profiled dense/config.json heldout.jsonl \
   --reference dense --workload byte-suffix --context-size 64 \
   --stride 32 > profile-loss.json
 ```
@@ -60,7 +60,7 @@ adding independent partitions.
 import json
 from pathlib import Path
 import torch
-from quik import (
+from slatequant import (
     load_input_profiles,
     load_model_checkpoint,
     load_stock_model,
@@ -145,11 +145,11 @@ An empty document contributes no windows. A short tail counts as one.
 The reported stop is exclusive and can be earlier than requested.
 A selection entirely beyond the last window fails without writing output.
 
-| Input mode | File signature | Checks when merging statistics |
+| Input mode | Format version | Checks when merging statistics |
 | --- | --- | --- |
-| Plain JSONL or direct model input | `QUIKAP01` | Projection names, aliases, parameters and geometry |
-| Earlier fit partition archives | `QUIKAP02` | The same checks plus manifest equality, equal context sizes and disjoint window ranges |
-| Current verified fit partition | `QUIKAP03` | All previous checks and an equal model digest across every partition |
+| Plain JSONL or direct model input | 1 | Projection names, aliases, parameters and geometry |
+| Fit partitions with a split digest | 2 | The same checks plus manifest equality, equal context sizes and disjoint window ranges |
+| Fit partitions with split and model digests | 3 | All previous checks and an equal model digest across every partition |
 
 The verified header has an additional `origin` entry shared by all layers.
 It records `token_split_sha256`, the `fit` role, `context_size` and

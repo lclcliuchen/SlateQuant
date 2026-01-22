@@ -4,8 +4,8 @@ from itertools import islice
 
 import torch
 
-from quik import CausalDocument
-from quik.stock_calibration import _inputs
+from slatequant import CausalDocument
+from slatequant.stock_calibration import _inputs
 
 
 def test_every_slice_matches_independent_windowing_including_empty_records():

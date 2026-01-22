@@ -139,7 +139,7 @@ def run(corpus, directory, *, budgets, steps, seed):
         for name in (
             "hlb-gpt",
             "tensorizer",
-            "quik",
+            "slatequant",
             "torch",
             "transformers",
             "safetensors",

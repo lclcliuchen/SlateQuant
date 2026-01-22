@@ -2,7 +2,7 @@
 
 [CPU inference](cpu.md) · [Stock model matrix](cpu-model-matrix.md) · [QKV experiment](../examples/cpu_qkv.py)
 
-With QUIK and the stock runtime dependencies installed, run the standalone
+With SlateQuant and the stock runtime dependencies installed, run the standalone
 experiment on one CPU math thread. It builds a seeded Llama model with eight
 query heads and two key/value heads and captures the shared input to the second
 decoder block's attention projections during a normal dense forward pass.

@@ -7,7 +7,7 @@ import pytest
 import torch
 from torch import nn
 
-from quik import LayerCalibrationOptions, checkpoint, plan_precision_budget
+from slatequant import LayerCalibrationOptions, checkpoint, plan_precision_budget
 
 
 @pytest.mark.parametrize("metric", ["mse", "logit_kl"])

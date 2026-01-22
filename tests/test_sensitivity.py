@@ -4,8 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from quik import StockBlockPlan
-from quik._sensitivity import _trial_layers, _trial_options
+from slatequant import StockBlockPlan
+from slatequant._sensitivity import _trial_layers, _trial_options
 
 
 def _groups(config, names, group_by="block", layers=None, limit=16):

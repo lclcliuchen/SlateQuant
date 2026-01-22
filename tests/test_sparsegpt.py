@@ -3,15 +3,15 @@ import pytest
 import torch
 from torch import nn
 
-from quik import (
+from slatequant import (
     PackedProjection,
     ProjectionShape,
     calibrate_projection,
     load_bundle,
     save_bundle,
 )
-from quik._sparsegpt import _sparsegpt_projection
-from quik.model_calibration import LayerCalibrationOptions, calibrate_model
+from slatequant._sparsegpt import _sparsegpt_projection
+from slatequant.model_calibration import LayerCalibrationOptions, calibrate_model
 
 
 def _decode_pairs(packed):

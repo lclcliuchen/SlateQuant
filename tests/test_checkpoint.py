@@ -6,7 +6,7 @@ import pytest
 import torch
 from torch import nn
 
-from quik import (
+from slatequant import (
     PackedProjection,
     checkpoint,
     load_bundle,

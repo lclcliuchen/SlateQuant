@@ -11,8 +11,8 @@ import pytest
 import torch
 from torch import nn
 
-from quik import PackedProjection, checkpoint, plan_projection_bindings
-from quik._shards import (
+from slatequant import PackedProjection, checkpoint, plan_projection_bindings
+from slatequant._shards import (
     ShardPublicationDurabilityError,
     inspect_sharded_model_checkpoint,
 )

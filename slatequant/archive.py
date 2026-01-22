@@ -158,7 +158,7 @@ def _describe(manifest):
         _ACTIVATION_BITS_SCHEMA,
     )
     if not isinstance(manifest, dict) or manifest.get("schema") not in schemas:
-        raise ValueError("Unsupported QUIK bundle schema")
+        raise ValueError("Unsupported SlateQuant bundle schema")
     shape_keys = _DENSE_SHAPE_KEYS
     schema = manifest["schema"]
     if schema != _DENSE_SCHEMA:

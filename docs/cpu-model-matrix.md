@@ -2,7 +2,7 @@
 
 [CPU inference](cpu.md) · [Stock models](stock-models.md) · [Model matrix example](../examples/cpu_model_matrix.py)
 
-Run the matrix with an installed QUIK build and its stock runtime dependencies. It
+Run the matrix with an installed SlateQuant build and its stock runtime dependencies. It
 constructs small seeded GPT-2, Llama, OPT, Falcon, and Mistral models from local
 Transformers classes. Each model has one decoder block and a 64-feature hidden
 representation. The stock block plan selects the projections to pack, including

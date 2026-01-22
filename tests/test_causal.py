@@ -7,14 +7,19 @@ import pytest
 import torch
 from torch import nn
 
-from quik import PackedProjection, load_bundle, plan_projection_bindings, save_bundle
-from quik.causal import (
+from slatequant import (
+    PackedProjection,
+    load_bundle,
+    plan_projection_bindings,
+    save_bundle,
+)
+from slatequant.causal import (
     CausalDocument,
     evaluate_calibrated_causal_lm,
     evaluate_causal_lm,
     iter_causal_windows,
 )
-from quik.model_calibration import LayerCalibrationOptions, calibrate_model
+from slatequant.model_calibration import LayerCalibrationOptions, calibrate_model
 
 
 class IncrementLM(nn.Module):

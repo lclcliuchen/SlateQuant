@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 import torch
 from verify_byte_corpus import load_receipt, region_bytes
 
-from quik import (
+from slatequant import (
     LayerCalibrationOptions,
     StockBlockPlan,
     inspect_model_checkpoint,

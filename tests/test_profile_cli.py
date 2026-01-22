@@ -7,8 +7,8 @@ from pathlib import Path
 import pytest
 import torch
 
-from quik import TokenSplit, load_input_profiles, split_token_documents
-from quik.cli import main
+from slatequant import TokenSplit, load_input_profiles, split_token_documents
+from slatequant.cli import main
 
 _QUERY = "model.layers.0.self_attn.q_proj"
 

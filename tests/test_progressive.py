@@ -5,7 +5,7 @@ import pytest
 import torch
 from torch import nn
 
-from quik import (
+from slatequant import (
     LayerCalibrationOptions,
     PackedProjection,
     calibrate_model,
@@ -16,7 +16,7 @@ from quik import (
     rank_residual_columns,
     save_bundle,
 )
-from quik.progressive import calibrate_model_progressively
+from slatequant.progressive import calibrate_model_progressively
 
 GROUPS = (("first", "parallel"), ("head",))
 

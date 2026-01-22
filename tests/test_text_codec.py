@@ -4,7 +4,7 @@ from hashlib import sha256
 
 import pytest
 
-from quik.text_codec import LocalTokenizer
+from slatequant.text_codec import LocalTokenizer
 
 
 @pytest.fixture
@@ -68,7 +68,7 @@ def test_nonzero_bpe_dropout_cannot_change_calibration_runs(tmp_path):
 
 
 def test_byte_inputs_preserve_spaces_endings_and_multibyte_text():
-    from quik import LocalTokenizer as PublicTokenizer
+    from slatequant import LocalTokenizer as PublicTokenizer
 
     codec = PublicTokenizer(None, vocabulary_size=256)
     text = "  世界 café\t\n\x00!"
@@ -97,7 +97,7 @@ def test_encoding_uses_the_whole_loaded_tokenizer_without_inherited_limits(local
 
 
 def test_character_boundary_masks_whole_utf8_prefix_including_multibyte_text():
-    from quik import iter_causal_windows
+    from slatequant import iter_causal_windows
 
     codec = LocalTokenizer(None, vocabulary_size=256)
     text = "中🙂ß!"
@@ -133,7 +133,7 @@ def test_invalid_prediction_boundaries_are_not_rounded(offset):
 def test_explicit_boundary_tokens_include_eos_as_a_target_and_consume_capacity(
     local_json,
 ):
-    from quik import iter_causal_windows
+    from slatequant import iter_causal_windows
 
     codec = LocalTokenizer(local_json, vocabulary_size=16)
     doc = codec.document(
@@ -173,7 +173,7 @@ def test_large_limits_do_not_preallocate_the_maximum(local_json):
 def test_detects_same_size_edits_while_loading_a_vocabulary(local_json, monkeypatch):
     import os
 
-    from quik import text_codec
+    from slatequant import text_codec
 
     initial = local_json.stat()
     original = text_codec._revision

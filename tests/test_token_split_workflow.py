@@ -2,7 +2,7 @@
 
 from hashlib import sha256
 
-from quik import (
+from slatequant import (
     LocalTokenizer,
     TextFormat,
     TokenPartitions,

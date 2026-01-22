@@ -5,8 +5,8 @@ from dataclasses import replace
 import pytest
 import torch
 
-from quik import TokenSplit, load_stock_model, split_token_documents
-from quik.stock_validation import StockLogitCheck, _capture_reference
+from slatequant import TokenSplit, load_stock_model, split_token_documents
+from slatequant.stock_validation import StockLogitCheck, _capture_reference
 
 
 @pytest.fixture
@@ -85,7 +85,7 @@ def test_logit_validation_options_fail_before_opening_corpus(check, kwargs):
 
 
 def test_validation_replays_captured_tokens_even_after_input_removal(decoder, check):
-    from quik.stock_validation import _compare_reference
+    from slatequant.stock_validation import _compare_reference
 
     model = load_stock_model(decoder)
     reference = _capture_reference(model, check)
@@ -101,7 +101,7 @@ def test_validation_replays_captured_tokens_even_after_input_removal(decoder, ch
 
 
 def test_logit_and_argmax_gates_reject_independently(decoder, check):
-    from quik.stock_validation import _compare_reference
+    from slatequant.stock_validation import _compare_reference
 
     model = load_stock_model(decoder)
     reference = _capture_reference(model, check)
@@ -126,7 +126,7 @@ def test_logit_and_argmax_gates_reject_independently(decoder, check):
 
 
 def test_invalid_or_changed_validation_outputs_are_rejected(decoder, check):
-    from quik.stock_validation import _compare_reference
+    from slatequant.stock_validation import _compare_reference
 
     model = load_stock_model(decoder)
     reference = _capture_reference(model, check)
@@ -144,7 +144,7 @@ def test_invalid_or_changed_validation_outputs_are_rejected(decoder, check):
 def test_held_out_logit_reference_keeps_the_original_verified_manifest(
     decoder, tmp_path
 ):
-    from quik.stock_validation import _compare_reference
+    from slatequant.stock_validation import _compare_reference
 
     rows = tmp_path / "raw.jsonl"
     rows.write_bytes(b"[1,2]\n[12,2]\n[0,2]\n[1,23]\n")

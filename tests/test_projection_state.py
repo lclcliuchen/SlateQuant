@@ -5,7 +5,7 @@ import pytest
 import torch
 from torch import nn
 
-from quik import PackedProjection, projection
+from slatequant import PackedProjection, projection
 
 
 def _snapshot(module):

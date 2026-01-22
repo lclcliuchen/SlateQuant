@@ -5,14 +5,14 @@ import numpy as np
 import pytest
 import torch
 
-from quik import (
+from slatequant import (
     PackedProjection,
     calibrate_projection,
     evaluate_projection,
     load_bundle,
 )
-from quik._packing import activation_gram
-from quik.cli import main
+from slatequant._packing import activation_gram
+from slatequant.cli import main
 
 
 def _samples(rows, seed, workload):
@@ -83,7 +83,7 @@ def test_activation_mask_scores_match_direct_errors_across_groups_and_padding(
     weights = torch.randn(3, 11, generator=rng)
     data = torch.randn(25, 22, generator=rng)[:, ::2]
     residual = (4, 10)
-    monkeypatch.setattr("quik._packing._GRAM_BATCH_ELEMENTS", 48)
+    monkeypatch.setattr("slatequant._packing._GRAM_BATCH_ELEMENTS", 48)
     layer = PackedProjection.from_weight(
         weights,
         group_size=8,
@@ -165,7 +165,7 @@ def test_clipping_fit_reuses_the_activation_second_moments(monkeypatch):
         calls.append(rows.shape)
         return activation_gram(rows)
 
-    monkeypatch.setattr("quik.projection.activation_gram", measure)
+    monkeypatch.setattr("slatequant.projection.activation_gram", measure)
     result = calibrate_projection(
         weight, activations, sparsity="2:4", sparsity_selection="activation"
     )

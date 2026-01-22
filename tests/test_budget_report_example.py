@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from quik import LayerCalibrationOptions, inspect_stock_model, plan_stock_budget
+from slatequant import LayerCalibrationOptions, inspect_stock_model, plan_stock_budget
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 SCRIPT = EXAMPLES / "check_budget_report.py"

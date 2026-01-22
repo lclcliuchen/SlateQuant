@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 import torch
 
-from quik import PackedProjection, _cpu
+from slatequant import PackedProjection, _cpu
 
 pytestmark = pytest.mark.skipif(
     not _cpu._NATIVE_MAX_ZEROED_COLUMNS or not _cpu._numpy_buffers_available(),

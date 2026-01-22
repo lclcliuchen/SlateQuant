@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from quik import load_stock_model
+from slatequant import load_stock_model
 
 prepare = runpy.run_path(
     str(Path(__file__).resolve().parents[1] / "examples" / "train_byte_model.py")

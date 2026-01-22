@@ -2,7 +2,11 @@ import os
 
 import pytest
 
-from quik._members import _local_directory, _open_child_member, _open_regular_member
+from slatequant._members import (
+    _local_directory,
+    _open_child_member,
+    _open_regular_member,
+)
 
 
 @pytest.mark.parametrize(
@@ -85,7 +89,7 @@ def test_links_at_both_depths_are_rejected(tmp_path):
 
 
 def test_path_mode_closes_stream_if_parent_changes(tmp_path, monkeypatch):
-    from quik import _members
+    from slatequant import _members
 
     parent = tmp_path / "data"
     parent.mkdir()

@@ -13,7 +13,7 @@ file, context size and stride. Set `--max-logit-bytes` to 24,576 to give
 four complete 256-token vocabulary rows room in the scoring matrices.
 
 ```sh
-quik score-stock packed dense/config.json heldout.jsonl \
+slatequant score-stock packed dense/config.json heldout.jsonl \
   --reference dense --workload byte-suffix --context-size 64 --stride 32 \
   --compare-distributions --max-logit-bytes 24576 > distribution.json
 ```

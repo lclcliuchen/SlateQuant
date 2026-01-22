@@ -7,8 +7,8 @@ import pytest
 import torch
 from torch import nn
 
-from quik import LayerCalibrationOptions, PackedProjection, save_bundle
-from quik.smoothing import (
+from slatequant import LayerCalibrationOptions, PackedProjection, save_bundle
+from slatequant.smoothing import (
     SmoothedProjection,
     calibrate_smoothed_projection,
     evaluate_smoothed_projection,
@@ -284,7 +284,7 @@ def test_smoothing_archive_validates_schema_factors_and_members(fault, tmp_path)
     [
         ("name", "does not match the native packed projection"),
         ("width", "does not match the native packed projection"),
-        ("schema", "Unsupported QUIK bundle schema"),
+        ("schema", "Unsupported SlateQuant bundle schema"),
         ("codes", "Invalid size for packed tensor"),
         ("compression", "Nested packed entries must use uncompressed storage"),
     ],
@@ -352,7 +352,7 @@ def test_archive_write_is_atomic_if_wrapping_the_packed_bundle_fails(
 
 
 def test_extra_divisor_bound_preserves_normalization_coefficient_range():
-    from quik.smoothing import _factors, _smoothing_statistics
+    from slatequant.smoothing import _factors, _smoothing_statistics
 
     peak = torch.tensor([1 / 64, 1 / 64], dtype=torch.float64)
     weight = torch.full_like(peak, 2)

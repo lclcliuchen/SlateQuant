@@ -8,7 +8,7 @@ import pytest
 import torch
 from torch import nn
 
-from quik import (
+from slatequant import (
     PackedProjection,
     TokenSplit,
     _stock_inputs,
@@ -20,8 +20,8 @@ from quik import (
     save_stock_model,
     split_token_documents,
 )
-from quik.causal import CausalDocument, compare_causal_lm
-from quik.stock_evaluation import (
+from slatequant.causal import CausalDocument, compare_causal_lm
+from slatequant.stock_evaluation import (
     add_stock_evaluation_command,
     iter_stock_token_documents,
     score_stock_checkpoint,
@@ -91,7 +91,7 @@ def _files(tmp_path, family="gpt2", storage="file"):
 
 
 def _stock_loader(monkeypatch, model, path):
-    from quik import stock_import
+    from slatequant import stock_import
 
     save_stock_model(path, model)
     original = stock_import.load_verified_stock_model
@@ -640,7 +640,7 @@ def test_score_weight_constraints_precede_configuration_io(options, message):
 
 
 def test_score_cli_checks_both_weight_pins_before_reporting(tmp_path, capsys):
-    from quik.cli import main
+    from slatequant.cli import main
 
     dense, _, paths = _files(tmp_path, "gpt2", "shards")
     directory = tmp_path / "stock"
@@ -761,7 +761,7 @@ def test_distribution_options_checked_before_model_access(settings, match):
 
 
 def test_score_cli_full_distribution_respects_logit_limit(tmp_path, capsys):
-    from quik.cli import main
+    from slatequant.cli import main
 
     dense, _, paths = _files(tmp_path)
     directory = tmp_path / "dense"

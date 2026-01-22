@@ -3,7 +3,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "quik"
+name = "slatequant"
 version = "2.0.0"
 description = "Packed INT4 and INT8 mixed-precision projections for CPU and NVIDIA CUDA"
 readme = "README.md"
@@ -21,13 +21,13 @@ cuda12 = ["cupy-cuda12x>=13.4,<15"]
 cuda13 = ["cupy-cuda13x>=14,<15"]
 
 [project.scripts]
-quik = "quik.cli:main"
+slatequant = "slatequant.cli:main"
 
 [tool.setuptools]
-packages = ["quik"]
+packages = ["slatequant"]
 
 [tool.setuptools.package-data]
-quik = ["*.cu"]
+slatequant = ["*.cu"]
 
 [tool.pytest.ini_options]
 markers = ["cuda: executes the native packed projection on an NVIDIA CUDA device"]

@@ -6,9 +6,13 @@ import pytest
 import torch
 from torch import nn
 
-from quik import LayerCalibrationOptions, plan_precision_budget, save_model_checkpoint
-from quik.budget import PrecisionCandidate, _joint_allocations
-from quik.checkpoint_pricing import _CheckpointMenu, _Choice
+from slatequant import (
+    LayerCalibrationOptions,
+    plan_precision_budget,
+    save_model_checkpoint,
+)
+from slatequant.budget import PrecisionCandidate, _joint_allocations
+from slatequant.checkpoint_pricing import _CheckpointMenu, _Choice
 
 
 def _candidates(menu):
@@ -156,7 +160,7 @@ def test_checkpoint_search_excludes_dense_without_a_cap():
 
 
 def test_abort_if_measured_checkpoint_size_diverges(monkeypatch):
-    from quik import checkpoint
+    from slatequant import checkpoint
 
     original = checkpoint._model_checkpoint_bytes
     monkeypatch.setattr(

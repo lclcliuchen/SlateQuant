@@ -6,8 +6,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-import quik
-from quik import _cpu
+import slatequant
+from slatequant import _cpu
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
@@ -23,7 +23,7 @@ def _run(cwd, *options):
         *options,
     ]
     paths = [
-        str(Path(quik.__file__).resolve().parents[1]),
+        str(Path(slatequant.__file__).resolve().parents[1]),
         os.environ.get("PYTHONPATH"),
     ]
     completed = subprocess.run(

@@ -15,9 +15,9 @@ from cpu_experiment import (
     torch_backend,
 )
 
-from quik import PackedProjection, run_projections
-from quik.benchmark import _counts
-from quik.projection import _CPU_ACTIVATION_TILE_ELEMENTS
+from slatequant import PackedProjection, run_projections
+from slatequant.benchmark import _counts
+from slatequant.projection import _CPU_ACTIVATION_TILE_ELEMENTS
 
 
 @dataclass(frozen=True)

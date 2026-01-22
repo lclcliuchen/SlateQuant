@@ -2,14 +2,14 @@
 
 import pytest
 
-from quik import (
+from slatequant import (
     StockLogitCheck,
     pack_stock_checkpoint,
     plan_stock_budget,
     profile_stock_inputs,
     score_stock_checkpoint,
 )
-from quik.cli import main
+from slatequant.cli import main
 
 
 @pytest.mark.parametrize("limit", [1, 0, -3, 8 << 30])

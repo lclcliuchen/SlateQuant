@@ -4,7 +4,7 @@ from contextlib import closing
 
 import pytest
 
-from quik import LocalTokenizer, TextFormat, iter_text_documents
+from slatequant import LocalTokenizer, TextFormat, iter_text_documents
 
 
 @pytest.fixture
@@ -94,7 +94,7 @@ def test_gzip_members_use_the_decoded_byte_limit_and_preserve_text(tmp_path, cod
     import gzip
     from hashlib import sha256
 
-    from quik._corpus_io import _open_corpus
+    from slatequant._corpus_io import _open_corpus
 
     text = ("ß" * 257 + "\r\n水\n").encode()
     path = tmp_path / "compressed"

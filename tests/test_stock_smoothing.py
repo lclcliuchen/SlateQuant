@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from quik import (
+from slatequant import (
     ProfileOrigin,
     StockBlockPlan,
     inspect_stock_model,
@@ -134,7 +134,7 @@ def test_inspected_profile_budget_is_exact_for_planned_readers(decoder, tmp_path
 
 
 def test_plan_rejects_invalid_normalization_and_aliases_before_forward(decoder):
-    from quik.stock_smoothing import _checked_plan
+    from slatequant.stock_smoothing import _checked_plan
 
     model = load_stock_model(decoder)
     block = model.model.layers[0]
@@ -159,7 +159,7 @@ def profile_inputs(decoder, tmp_path):
 def test_weight_limits_include_all_projections_with_a_common_input(
     decoder, profile_inputs
 ):
-    from quik.stock_smoothing import _checked_plan, _shared_statistics
+    from slatequant.stock_smoothing import _checked_plan, _shared_statistics
 
     model = load_stock_model(decoder)
     plan, targets = _checked_plan(model, None)
@@ -196,7 +196,7 @@ def test_weight_limits_include_all_projections_with_a_common_input(
 def test_shared_statistics_reject_partial_or_stale_profiles(
     decoder, profile_inputs, fault, reason
 ):
-    from quik.stock_smoothing import _checked_plan, _shared_statistics
+    from slatequant.stock_smoothing import _checked_plan, _shared_statistics
 
     model = load_stock_model(decoder)
     plan, targets = _checked_plan(model, None)
@@ -216,8 +216,8 @@ def test_shared_statistics_reject_partial_or_stale_profiles(
 @pytest.mark.parametrize("maximum", [1.0, 1.5, 3.1, 64.0, 256.0])
 @pytest.mark.parametrize("alpha", [0.0, 0.5, 1.0])
 def test_discrete_scaling_respects_original_feature_bounds(maximum, alpha):
-    from quik.smoothing import _statistics, smoothing_factors
-    from quik.stock_smoothing import _channel_scales
+    from slatequant.smoothing import _statistics, smoothing_factors
+    from slatequant.stock_smoothing import _channel_scales
 
     fp32 = torch.finfo(torch.float32)
     subnormal = fp32.tiny * fp32.eps
@@ -236,8 +236,8 @@ def test_discrete_scaling_respects_original_feature_bounds(maximum, alpha):
 
 
 def test_power_of_two_scales_round_in_log_space_and_stop_inside_cap():
-    from quik.smoothing import _statistics
-    from quik.stock_smoothing import _channel_scales
+    from slatequant.smoothing import _statistics
+    from slatequant.stock_smoothing import _channel_scales
 
     x = torch.tensor([[0.2, 0.38, 1.5, 2.6, 4.0, 9.0]])
     statistics = _statistics(torch.ones_like(x), x, 6)
@@ -311,7 +311,7 @@ def test_smoothing_settings_fail_before_reading_weights(options):
 def test_logit_validation_is_optional_and_returns_a_checked_result(
     decoder, profile_inputs, tmp_path
 ):
-    from quik import StockLogitCheck, StockLogitReport
+    from slatequant import StockLogitCheck, StockLogitReport
 
     source = tmp_path / "check"
     source.write_bytes(b"[9,10,11,12,13,14,15]\n[4,3,2]\n")
@@ -328,8 +328,8 @@ def test_logit_validation_is_optional_and_returns_a_checked_result(
 def test_logit_gate_rejects_a_changed_projection_without_altering_the_source(
     decoder, profile_inputs, tmp_path, monkeypatch
 ):
-    import quik.stock_smoothing as runtime
-    from quik import SmoothingValidationError, StockLogitCheck
+    import slatequant.stock_smoothing as runtime
+    from slatequant import SmoothingValidationError, StockLogitCheck
 
     path = tmp_path / "gate"
     path.write_bytes(b"[17,22,23,11]\n")
@@ -355,7 +355,7 @@ def test_logit_gate_rejects_a_changed_projection_without_altering_the_source(
 def test_smoothing_rechecks_the_whole_decoder_before_folding(
     decoder, tmp_path, monkeypatch
 ):
-    import quik.stock_smoothing as smoothing
+    import slatequant.stock_smoothing as smoothing
 
     pin = inspect_stock_model(decoder, verify_weights=True)["model_sha256"]
     data = tmp_path / "tokens"

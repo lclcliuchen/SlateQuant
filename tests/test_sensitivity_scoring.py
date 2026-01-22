@@ -7,11 +7,11 @@ import pytest
 import torch
 from torch import nn
 
-from quik import PackedProjection, plan_projection_bindings
-from quik._distribution import _DistributionScorer
-from quik._restoration import _RestorationPlan
-from quik._sensitivity import _SensitivityScorer
-from quik.causal import CausalDocument, _evaluate_windows
+from slatequant import PackedProjection, plan_projection_bindings
+from slatequant._distribution import _DistributionScorer
+from slatequant._restoration import _RestorationPlan
+from slatequant._sensitivity import _SensitivityScorer
+from slatequant.causal import CausalDocument, _evaluate_windows
 
 
 class _Backbone(nn.Module):
@@ -141,7 +141,7 @@ def test_trial_backbone_failure_rolls_back_before_caller_catches_it(monkeypatch)
 
 
 def test_changes_use_packed_baseline_and_keep_unfavorable_signs():
-    from quik._sensitivity import _sensitivity_report
+    from slatequant._sensitivity import _sensitivity_report
 
     dense, packed = _pair()
     plan = _RestorationPlan(dense, packed)

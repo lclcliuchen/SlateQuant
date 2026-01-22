@@ -8,8 +8,8 @@ from hashlib import sha256
 import numpy as np
 import torch
 
-from quik import __version__, _cpu
-from quik.benchmark import _counts, _environment, _summary, _time
+from slatequant import __version__, _cpu
+from slatequant.benchmark import _counts, _environment, _summary, _time
 
 
 @contextmanager
@@ -71,7 +71,7 @@ def environment():
         "platform": platform.system(),
         "python": platform.python_version(),
         "numpy": np.__version__,
-        "quik": __version__,
+        "slatequant": __version__,
         "native_extension": extension is not None,
         "arm_dot_product": bool(getattr(extension, "ARM_DOTPROD", False)),
         "configured_native_row_limit": _cpu._NATIVE_ROW_LIMIT,

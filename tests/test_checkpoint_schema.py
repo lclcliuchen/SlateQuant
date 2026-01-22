@@ -7,7 +7,7 @@ import pytest
 import torch
 from torch import nn
 
-from quik import PackedProjection, checkpoint, plan_projection_bindings
+from slatequant import PackedProjection, checkpoint, plan_projection_bindings
 
 
 def _shared(tmp_path):

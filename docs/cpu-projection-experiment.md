@@ -3,7 +3,7 @@
 [CPU inference](cpu.md) · [Benchmark report format](benchmarks.md) · [Projection experiment](../examples/cpu_projection.py)
 
 Use a local checkout and a Python environment with PyTorch, NumPy and
-setuptools installed. From the project root, install QUIK without contacting
+setuptools installed. From the project root, install SlateQuant without contacting
 a package index. A compatible compiler enables the optional native CPU
 extension.
 
@@ -22,7 +22,7 @@ python examples/cpu_projection.py --rows 32 --inputs 513 --outputs 256 \
 ```
 
 Given the script path and its helper in the same directory, the command
-works from any working directory against that installed QUIK package.
+works from any working directory against that installed SlateQuant package.
 For compressed 2:4 weights, add `--sparsity 2:4`. Use a group size
 divisible by four. Minimum-offset activation precision must match the
 weight precision. Symmetric and affine modes also accept mixed W4/A8

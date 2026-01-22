@@ -446,9 +446,12 @@ def _tensor_entries(source, state, loaded=None):
     return sorted(entries, key=lambda entry: entry["names"])
 
 
+STOCK_SOURCE_SCHEMA = "quik-stock-source/1"
+
+
 def _model_fingerprint(source, entries):
     manifest = {
-        "schema": "quik-stock-source/1",
+        "schema": STOCK_SOURCE_SCHEMA,
         "config_sha256": source.config_sha256,
         "tensors": entries,
     }

@@ -22,18 +22,18 @@ first. Start in `byte-run` on a single CPU thread and keep the original
 the held-out file. Use a separate development set if you tune the settings.
 
 ```sh
-quik inspect-smoothing dense --all-blocks > consumers.json
-quik profile-stock dense fit.jsonl consumers.ap --all-blocks \
+slatequant inspect-smoothing dense --all-blocks > consumers.json
+slatequant profile-stock dense fit.jsonl consumers.ap --all-blocks \
   --smoothing-only --context-size 64 --max-profile-bytes 1536 > peaks.json
-quik smooth-stock dense consumers.ap balanced --all-blocks \
+slatequant smooth-stock dense consumers.ap balanced --all-blocks \
   --alpha 0.5 --max-factor 16 --max-shard-bytes 40000 \
   --validate heldout.jsonl --context-size 64 --stride 32 \
   --atol 0.000002 --rtol 0.00002 > balance.json
-quik pack-stock balanced fit.jsonl fitted \
+slatequant pack-stock balanced fit.jsonl fitted \
   --all-blocks --progressive --int8-down --context-size 64 \
   --max-rows 64 --bits 4 --activation-bits 4 --group-size 32 \
   --weight-method gptq --keep 2 --seed 1294 > fitted.json
-quik score-stock fitted balanced/config.json heldout.jsonl \
+slatequant score-stock fitted balanced/config.json heldout.jsonl \
   --reference dense --workload byte-suffix --context-size 64 \
   --stride 32 > after.json
 ```
@@ -90,9 +90,9 @@ keeps a factor of one. Both the factor and its reciprocal are capped by
 `--max-factor`. The default rounds to a safe power of two. Use
 `--scale-mode continuous` to allow intermediate values.
 
-QUIK divides the normalization weight and bias by the factor and multiplies
+SlateQuant divides the normalization weight and bias by the factor and multiplies
 each consuming weight column by the same factor. Biases of the projections
-stay fixed. GPT-2 stores its projection matrices transposed. QUIK scales
+stay fixed. GPT-2 stores its projection matrices transposed. SlateQuant scales
 their input dimension in the stored layout.
 
 | Model | Direct consumers |

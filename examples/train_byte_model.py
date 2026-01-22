@@ -1,4 +1,4 @@
-"""Train a small GPT-2 on local bytes and export disjoint QUIK input files."""
+"""Train a small GPT-2 on local bytes and export disjoint SlateQuant input files."""
 
 import argparse
 import hashlib

@@ -7,7 +7,7 @@ from hashlib import sha256
 import pytest
 import torch
 
-import quik.stock_export as export
+import slatequant.stock_export as export
 
 
 @pytest.mark.parametrize(
@@ -204,7 +204,7 @@ def test_output_file_cannot_be_replaced_or_sealed_at_wrong_length(tmp_path):
 
 
 def test_export_description_keeps_stock_geometry_and_omits_loader_hints(decoder):
-    from quik import load_stock_model
+    from slatequant import load_stock_model
 
     model = load_stock_model(decoder)
     original = model.config
@@ -235,7 +235,7 @@ def test_export_description_keeps_stock_geometry_and_omits_loader_hints(decoder)
 
 
 def test_export_rejects_unknown_model_and_nonlocal_attention(decoder, monkeypatch):
-    from quik import load_stock_model
+    from slatequant import load_stock_model
 
     model = load_stock_model(decoder)
     wrapper = torch.nn.Module()
@@ -254,7 +254,7 @@ def test_export_rejects_unknown_model_and_nonlocal_attention(decoder, monkeypatc
 
 
 def test_export_checks_the_stock_schema_without_allocating_a_second_decoder(decoder):
-    from quik import load_stock_model
+    from slatequant import load_stock_model
 
     model = load_stock_model(decoder)
     _, constructor, config = export._stock_description(model)
@@ -286,7 +286,7 @@ def test_export_checks_the_stock_schema_without_allocating_a_second_decoder(deco
     ],
 )
 def test_export_requires_exact_state_topology(decoder, fault, reason):
-    from quik import load_stock_model
+    from slatequant import load_stock_model
 
     model = load_stock_model(decoder)
     block = model.model.layers[0]
@@ -354,7 +354,7 @@ def test_verifier_detects_late_writes_and_inventory_mismatch(
 
 @pytest.mark.parametrize("limit", [None, 4200])
 def test_public_export_round_trip_preserves_ties_and_receipts(decoder, tmp_path, limit):
-    from quik import StockExport, StockFile, load_stock_model, save_stock_model
+    from slatequant import StockExport, StockFile, load_stock_model, save_stock_model
 
     model = load_stock_model(decoder)
     path = tmp_path / "export"
@@ -383,7 +383,7 @@ def test_public_export_round_trip_preserves_ties_and_receipts(decoder, tmp_path,
 def test_late_abort_cleans_staging_without_touching_the_input(
     decoder, tmp_path, monkeypatch, fault
 ):
-    from quik import load_stock_model, save_stock_model
+    from slatequant import load_stock_model, save_stock_model
 
     model = load_stock_model(decoder)
     destination = tmp_path / "output"
@@ -420,7 +420,7 @@ def test_late_abort_cleans_staging_without_touching_the_input(
 def test_publication_preserves_concurrent_creator_and_preexisting_paths(
     decoder, tmp_path, monkeypatch
 ):
-    from quik import load_stock_model, save_stock_model
+    from slatequant import load_stock_model, save_stock_model
 
     model = load_stock_model(decoder)
     destination = tmp_path / "new"

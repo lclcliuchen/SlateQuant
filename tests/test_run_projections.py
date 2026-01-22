@@ -1,9 +1,9 @@
 import pytest
 import torch
 
-import quik.projection as runtime
-from quik import PackedProjection, _cpu
-from quik.projection import run_projections
+import slatequant.projection as runtime
+from slatequant import PackedProjection, _cpu
+from slatequant.projection import run_projections
 
 
 def _projections(inputs, group_size, mode, bits, precision=None):

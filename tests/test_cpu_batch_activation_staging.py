@@ -3,7 +3,7 @@
 import pytest
 import torch
 
-from quik import PackedProjection, _cpu, projection, run_projections
+from slatequant import PackedProjection, _cpu, projection, run_projections
 
 pytestmark = pytest.mark.skipif(
     _cpu._NATIVE_QUANTIZE is None

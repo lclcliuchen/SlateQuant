@@ -6,7 +6,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from quik import (
+from slatequant import (
     LayerCalibrationOptions,
     calibrate_model,
     calibrate_projection,
@@ -18,7 +18,7 @@ from quik import (
     rank_residual_columns,
     save_model_checkpoint,
 )
-from quik.cli import main
+from slatequant.cli import main
 
 
 class SharedOutlierProjection(nn.Module):
@@ -308,7 +308,7 @@ def test_fixed_columns_are_checked_before_reading_calibration_inputs():
     "layout", ["vector", "dense", "permuted", "strided", "expanded"]
 )
 def test_activation_tiles_preserve_row_order_with_bounded_materialization(layout):
-    from quik.model_calibration import _activation_tiles
+    from slatequant.model_calibration import _activation_tiles
 
     original = torch.arange(3 * 197 * 512, dtype=torch.float32).reshape(3, 197, 512)
     values = {

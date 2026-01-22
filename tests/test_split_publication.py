@@ -4,8 +4,8 @@ from hashlib import sha256
 
 import pytest
 
-from quik import token_split
-from quik.token_split import TokenSplit, split_token_documents
+from slatequant import token_split
+from slatequant.token_split import TokenSplit, split_token_documents
 
 _RAW = (
     b'\r\n[1,2]\n{"tokens":[12,2],"score_mask":[false,true]}\r\n'

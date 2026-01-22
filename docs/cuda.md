@@ -8,7 +8,7 @@ Toolkit, including NVRTC, and use a compatible NVIDIA driver.
 
 ```sh
 python -m pip install '.[cuda12]'  # For CUDA 12.x
-quik run layer.quik activations.npy output.npy --device cuda:0
+slatequant run layer.sqpack activations.npy output.npy --device cuda:0
 ```
 
 For CUDA 13.x, install `.[cuda13]` in its own environment. Use only one
@@ -29,7 +29,7 @@ output format on either device.
 ## Quantize and pack activations on CUDA
 
 ```sh
-quik run attention.quik activations.npy query.npy --name query --device cuda --cuda-quantize --cuda-mma
+slatequant run attention.sqpack activations.npy query.npy --name query --device cuda --cuda-quantize --cuda-mma
 ```
 
 `--cuda-quantize` fuses reduction, quantization, and packing for symmetric,
@@ -58,13 +58,13 @@ Run the minimum-offset device checks on an NVIDIA host from the repository
 root with the appropriate CUDA extra installed.
 
 ```sh
-QUIK_REQUIRE_CUDA=1 python -m pytest -q -m cuda tests/test_cuda.py -k min_offset_native
+SLATEQUANT_REQUIRE_CUDA=1 python -m pytest -q -m cuda tests/test_cuda.py -k min_offset_native
 ```
 
 ## Tile CUDA batches
 
 ```sh
-quik run attention.quik activations.npy query.npy --name query --device cuda --cuda-tiled
+slatequant run attention.sqpack activations.npy query.npy --name query --device cuda --cuda-tiled
 ```
 
 The opt-in tiled kernels share packed activation and weight decoding inside a
@@ -78,7 +78,7 @@ calling a `PackedProjection` or `run_projections` from Python.
 ## Run packed projections with CUDA warp MMA
 
 ```sh
-quik run attention.quik activations.npy query.npy --name query --device cuda --cuda-mma
+slatequant run attention.sqpack activations.npy query.npy --name query --device cuda --cuda-mma
 ```
 
 Use `--cuda-mma` with `run` or `run-many`, or pass `cuda_mma=True` to a
@@ -111,7 +111,7 @@ remains unmeasured.
 ## Fused CUDA residual and bias
 
 Pass `fuse_cuda_epilogue=True` to a CUDA projection or add
-`--fuse-cuda-epilogue` to `quik run`.
+`--fuse-cuda-epilogue` to `slatequant run`.
 
 ```python
 output = projection(activations, fuse_cuda_epilogue=True)
@@ -136,8 +136,6 @@ kernel. This also handles the transposed accumulator layout used by sparse MMA.
 Float16 and bfloat16 inputs follow the existing input conversion and
 activation mode. The fused warp reduction can round its float64 residual
 sum differently from the separate matrix multiplication when terms
-nearly cancel. The original standalone dequantizer consumes an already
-rounded FP16 or BF16 residual projection and returns that dtype. QUIK
-keeps the residual and bias additions in float64 until the float32 store.
-[Original residual projection and dequantization](https://github.com/IST-DASLab/QUIK/blob/9558d7121c698174fc93940e0b52c38c746c97ea/experiments/qlinear.py#L122-L145)
-[Original CUDA arithmetic](https://github.com/IST-DASLab/QUIK/blob/9558d7121c698174fc93940e0b52c38c746c97ea/src/asymmetric/asymmetric.cu#L119-L162)
+nearly cancel. SlateQuant retains both residuals and bias contributions
+in float64 until the final float32 store. Use absolute error near zero
+when comparing fused and separate paths.

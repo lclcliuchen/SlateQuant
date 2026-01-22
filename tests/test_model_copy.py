@@ -5,7 +5,7 @@ import pytest
 import torch
 from torch import nn
 
-from quik._model_copy import _copy_model
+from slatequant._model_copy import _copy_model
 
 
 class SliceOwner(nn.Module):

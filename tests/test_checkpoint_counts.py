@@ -7,7 +7,7 @@ from random import Random
 
 import pytest
 
-from quik import (
+from slatequant import (
     CheckpointBudget,
     LayerCalibrationOptions,
     PackedProjection,
@@ -16,9 +16,9 @@ from quik import (
     plan_projection_bindings,
     save_model_checkpoint,
 )
-from quik.checkpoint_counts import _count_checkpoints, _suffix_prices
-from quik.checkpoint_pricing import _CheckpointMenu, _Choice
-from quik.cli import main
+from slatequant.checkpoint_counts import _count_checkpoints, _suffix_prices
+from slatequant.checkpoint_pricing import _CheckpointMenu, _Choice
+from slatequant.cli import main
 
 
 def _menu(seed):

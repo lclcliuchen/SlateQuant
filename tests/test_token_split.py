@@ -5,8 +5,8 @@ import numpy as np
 import pytest
 import torch
 
-from quik.causal import CausalDocument
-from quik.token_split import TokenSplit, _route_records
+from slatequant.causal import CausalDocument
+from slatequant.token_split import TokenSplit, _route_records
 
 
 @pytest.mark.parametrize(

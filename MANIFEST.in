@@ -1,8 +1,8 @@
-include quik/_cpu_packed_row.h
-include quik/_cpu_sparse_row.h
-include quik/_cpu_quantize.h
-include quik/_cpu_min_offset.h
-include quik/_native_cpu.cpp
+include slatequant/_cpu_packed_row.h
+include slatequant/_cpu_sparse_row.h
+include slatequant/_cpu_quantize.h
+include slatequant/_cpu_min_offset.h
+include slatequant/_native_cpu.cpp
 include tests/conftest.py
 include examples/byte-corpus.txt
 recursive-include examples *.py

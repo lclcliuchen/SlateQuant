@@ -6,8 +6,8 @@ from statistics import median
 import pytest
 import torch
 
-from quik import PackedProjection, benchmark_projection, evaluate_projection
-from quik.benchmark import _measure, _summary
+from slatequant import PackedProjection, benchmark_projection, evaluate_projection
+from slatequant.benchmark import _measure, _summary
 
 
 def _inputs(kind="dense", mode="symmetric"):

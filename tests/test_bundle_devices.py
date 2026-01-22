@@ -1,7 +1,7 @@
 import pytest
 import torch
 
-from quik import PackedProjection, load_bundle, save_bundle
+from slatequant import PackedProjection, load_bundle, save_bundle
 
 
 @pytest.mark.parametrize("residual_columns", [(), (0,)])

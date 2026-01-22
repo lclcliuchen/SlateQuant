@@ -6,7 +6,7 @@ import pytest
 import torch
 from torch import nn
 
-from quik import (
+from slatequant import (
     PackedProjection,
     cli,
     compare_model_checkpoints,

@@ -2,7 +2,7 @@
 
 [CPU inference](cpu.md) · [Projection comparison](cpu-projection-experiment.md) · [Dispatch experiment](../examples/cpu_dispatch.py)
 
-Install QUIK in your Python environment and run the cases from a local
+Install SlateQuant in your Python environment and run the cases from a local
 checkout. The experiment uses one CPU math thread and generates its own
 inputs and weights.
 

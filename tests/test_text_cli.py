@@ -4,8 +4,8 @@ from hashlib import sha256
 
 import pytest
 
-from quik import CausalDocument, iter_stock_token_documents
-from quik.cli import main
+from slatequant import CausalDocument, iter_stock_token_documents
+from slatequant.cli import main
 
 
 @pytest.fixture

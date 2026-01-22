@@ -2,7 +2,7 @@
 
 [CPU inference](cpu.md) · [Projection experiment](cpu-projection-experiment.md) · [Stock models](stock-models.md) · [Decoder experiment](../examples/cpu_decoder.py)
 
-Install QUIK with the stock runtime dependencies available locally. The
+Install SlateQuant with the stock runtime dependencies available locally. The
 experiment loads or constructs a GPT-2 model on CPU, packs its attention
 and MLP projections, and scores the same fixed continuation against the
 dense model. The example uses one PyTorch math thread and needs no model

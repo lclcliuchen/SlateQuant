@@ -2,7 +2,7 @@
 
 [Calibration and evaluation](calibration.md) · [Projection experiment](cpu-projection-experiment.md) · [Calibration experiment](../examples/cpu_calibration.py)
 
-An installed QUIK package can run the experiment from a local checkout.
+An installed SlateQuant package can run the experiment from a local checkout.
 It generates a projection and correlated activations from a fixed seed,
 uses one CPU math thread and requires no downloads.
 

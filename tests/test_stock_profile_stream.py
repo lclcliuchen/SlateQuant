@@ -7,7 +7,7 @@ from io import BytesIO
 import pytest
 import torch
 
-from quik import (
+from slatequant import (
     LayerCalibrationOptions,
     estimate_precision_budget,
     estimate_stock_budget,
@@ -15,8 +15,8 @@ from quik import (
     profile_model_inputs,
     stock_import,
 )
-from quik.profiles import _layer_digest
-from quik.stock_import import _stream_tensor, _Tensor
+from slatequant.profiles import _layer_digest
+from slatequant.stock_import import _stream_tensor, _Tensor
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])

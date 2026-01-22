@@ -11,7 +11,7 @@ packed projections ready to save or bind and a calibration report for each layer
 
 ```python
 import torch
-from quik import LayerCalibrationOptions, calibrate_model, evaluate_calibrated_model, save_bundle
+from slatequant import LayerCalibrationOptions, calibrate_model, evaluate_calibrated_model, save_bundle
 
 model = torch.nn.Sequential(torch.nn.Linear(8, 16), torch.nn.ReLU(), torch.nn.Linear(16, 4))
 rng = torch.Generator().manual_seed(17)
@@ -19,7 +19,7 @@ calibration = [torch.randn(32, 8, generator=rng)]
 held_out = [torch.randn(16, 8, generator=rng)]
 options = LayerCalibrationOptions(bits=4, group_size=8)
 result = calibrate_model(model, {"0": options, "2": options}, calibration, max_rows=32)
-save_bundle("model.quik", result.projections)
+save_bundle("model.sqpack", result.projections)
 report = evaluate_calibrated_model(model, result.projections, held_out, workload="held-out")
 print(report["error"]["mean_squared_error"])
 ```
@@ -40,7 +40,7 @@ also need memory.
 ### Calibrate layers in forward order
 
 ```python
-from quik import calibrate_model_progressively
+from slatequant import calibrate_model_progressively
 
 result = calibrate_model_progressively(
     model, layer_options, [("attn.query", "attn.key"), ("output",)], calibration_batches
@@ -65,7 +65,7 @@ options. The encoder may also keep its original floating-point weights.
 from collections import OrderedDict
 
 import torch
-from quik import LayerCalibrationOptions, estimate_precision_budget, plan_precision_budget
+from slatequant import LayerCalibrationOptions, estimate_precision_budget, plan_precision_budget
 
 torch.manual_seed(41)
 model = torch.nn.Sequential(OrderedDict([
@@ -177,12 +177,12 @@ It accepts either raw values or a prepared snapshot and returns outputs in
 mapping order.
 
 ```python
-from quik import run_projections
+from slatequant import run_projections
 
 outputs = run_projections({"query": query, "key": key, "value": value}, values)
 ```
 
-`quik run-many` uses the joint CPU path for bounded output sizes and streams
+`slatequant run-many` uses the joint CPU path for bounded output sizes and streams
 one projection at a time for larger outputs or CUDA. It writes the same named
 NumPy entries in either path.
 
@@ -190,7 +190,7 @@ NumPy entries in either path.
 also includes activation metadata and retained residual inputs.
 
 ```sh
-quik run-many attention.quik activations.npy outputs.npz --name query --name key --name value
+slatequant run-many attention.sqpack activations.npy outputs.npz --name query --name key --name value
 ```
 
 The NumPy archive contains the array `names` and one array per projection named `output_0`, `output_1`, and so on in the selected order. Omit `--name` to use the bundle's projection order. A mismatched layout leaves any prior output file intact.
@@ -203,7 +203,7 @@ values and an identity candidate on the same selection inputs. Use distinct
 fit, selection, and held-out batches so each measurement has a defined role.
 
 ```python
-from quik import (
+from slatequant import (
     LayerCalibrationOptions,
     calibrate_smoothed_projection,
     evaluate_smoothed_projection,
@@ -214,7 +214,7 @@ result = calibrate_smoothed_projection(
     weight, fit_inputs, selection_inputs,
     options=LayerCalibrationOptions(bits=4, activation_bits=8),
 )
-save_smoothed_projection("smoothed.quik", result.projection)
+save_smoothed_projection("smoothed.sqpack", result.projection)
 report = evaluate_smoothed_projection(
     result.projection, weight, held_out_inputs, workload="held-out"
 )
@@ -231,7 +231,7 @@ Compare a saved projection with the original dense weights on a named input set.
 Choose the tolerances for that workload. Use a separate input set for calibration.
 
 ```sh
-quik evaluate layer.quik weights.npy heldout.npy --workload held-out \
+slatequant evaluate layer.sqpack weights.npy heldout.npy --workload held-out \
   --atol 0.05 --rtol 0.02 --require-within-tolerance
 ```
 
@@ -253,7 +253,7 @@ timings, and device memory usage are outside these measurements.
 tolerance while still printing the report.
 
 The Python API returns the same measurements via
-`quik.evaluate_projection(projection, weight, inputs, workload="held-out", atol=0.05, rtol=0.02)`.
+`slatequant.evaluate_projection(projection, weight, inputs, workload="held-out", atol=0.05, rtol=0.02)`.
 
 ### Evaluate next-token predictions
 
@@ -262,7 +262,7 @@ linear projections on one stream of token documents. `evaluate_causal_lm`
 evaluates a single CPU model with the same scoring rules.
 
 ```python
-from quik import CausalDocument, evaluate_calibrated_causal_lm
+from slatequant import CausalDocument, evaluate_calibrated_causal_lm
 
 documents = [CausalDocument(tokens=[2, 5, 6, 3], score_mask=[False, False, True, True])]
 report = evaluate_calibrated_causal_lm(

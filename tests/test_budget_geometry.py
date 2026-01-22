@@ -6,9 +6,9 @@ import pytest
 import torch
 from torch import nn
 
-from quik import LayerCalibrationOptions, estimate_precision_budget
-from quik.budget import _option_mapping, _precision_layout
-from quik.model import _resolve_targets
+from slatequant import LayerCalibrationOptions, estimate_precision_budget
+from slatequant.budget import _option_mapping, _precision_layout
+from slatequant.model import _resolve_targets
 
 
 def _stack(device):

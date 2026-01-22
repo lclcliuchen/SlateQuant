@@ -35,11 +35,11 @@ Path("sums.jsonl").write_text(
     encoding="utf-8",
 )
 PY
-quik prepare-text sums.jsonl sums.tokens \
+slatequant prepare-text sums.jsonl sums.tokens \
   --config dense/config.json --utf8-bytes > sums-prepared.json
-quik split-tokens sums.tokens parts --config dense/config.json \
+slatequant split-tokens sums.tokens parts --config dense/config.json \
   --shares 6 2 2 --seed 1024 > split.json
-quik verify-token-split parts \
+slatequant verify-token-split parts \
   --expect-manifest-sha256 696e8f6eeace48869ec0f047883900b0c73a0f2b579e18da6a1c0f4d4e46e352 \
   > verified.json
 ```
@@ -53,7 +53,7 @@ import json
 from hashlib import sha256
 from pathlib import Path
 
-from quik import iter_stock_token_documents
+from slatequant import iter_stock_token_documents
 
 def read(name):
     return json.loads(Path(name).read_bytes())
@@ -86,15 +86,15 @@ the decoder. The second command asks for up to 64 windows and records
 where the input actually ends. The ranges refer to the fit file alone.
 
 ```sh
-quik profile-stock dense sums-first.ap --token-split parts \
+slatequant profile-stock dense sums-first.ap --token-split parts \
   --expect-split-sha256 696e8f6eeace48869ec0f047883900b0c73a0f2b579e18da6a1c0f4d4e46e352 \
   --block 0 --smoothing-only --context-size 32 --max-windows 20 > sums-first.json
-quik profile-stock dense sums-last.ap --token-split parts \
+slatequant profile-stock dense sums-last.ap --token-split parts \
   --expect-split-sha256 696e8f6eeace48869ec0f047883900b0c73a0f2b579e18da6a1c0f4d4e46e352 \
   --block 0 --smoothing-only --context-size 32 --start-window 20 \
   --max-windows 64 > sums-last.json
-quik merge-profiles sums.ap sums-first.ap sums-last.ap > sums-profile.json
-quik inspect-profiles sums.ap > sums-inspected.json
+slatequant merge-profiles sums.ap sums-first.ap sums-last.ap > sums-profile.json
+slatequant inspect-profiles sums.ap > sums-inspected.json
 ```
 
 ```python
@@ -102,7 +102,7 @@ import json
 from pathlib import Path
 
 import torch
-from quik import inspect_stock_model, load_input_profiles, profile_stock_inputs
+from slatequant import inspect_stock_model, load_input_profiles, profile_stock_inputs
 
 def read(name):
     return json.loads(Path(name).read_bytes())
@@ -114,7 +114,7 @@ assert pooled == read("sums-inspected.json")
 assert pooled["window_ranges"] == [[0, 42]]
 model_id = inspect_stock_model("dense", verify_weights=True)["model_sha256"]
 assert pooled["model_sha256"] == model_id
-assert Path("sums.ap").read_bytes()[:8] == b"QUIKAP03"
+assert all(item.origin.model_sha256 == model_id for item in load_input_profiles("sums.ap").values())
 whole = profile_stock_inputs(
     "dense", token_split="parts", context_size=32, max_windows=64,
     blocks=[0], smoothing_only=True, expected_split_sha256=pooled["token_split_sha256"],
@@ -146,16 +146,16 @@ menu = {
 }
 Path("sums-menu.json").write_text(json.dumps(menu), encoding="utf-8")
 PY
-quik estimate-stock dense --with-source \
+slatequant estimate-stock dense --with-source \
   --menu sums-menu.json --layer transformer.h.0.attn.c_attn \
   --input-profile sums.ap > sums-estimate.json
-quik budget-stock dense --token-split parts \
+slatequant budget-stock dense --token-split parts \
   --expect-split-sha256 696e8f6eeace48869ec0f047883900b0c73a0f2b579e18da6a1c0f4d4e46e352 \
   --menu sums-menu.json --layer transformer.h.0.attn.c_attn \
   --input-profile sums.ap --max-model-bytes 150000 \
   --search joint --max-trials 2 --seed 1294 --workload sums \
   --context-size 32 --max-windows 64 --output sums.qmc > sums-search.json
-quik score-stock sums.qmc dense/config.json --token-split parts \
+slatequant score-stock sums.qmc dense/config.json --token-split parts \
   --expect-split-sha256 696e8f6eeace48869ec0f047883900b0c73a0f2b579e18da6a1c0f4d4e46e352 \
   --reference dense --workload sums --context-size 32 \
   --max-logit-bytes 1536 > sums-score.json
@@ -211,7 +211,7 @@ The calibration file pins the split and the original decoder automatically.
 Only the dense source and the saved profile enter the channel calculation.
 
 ```sh
-quik smooth-stock dense sums.ap sums-balanced --block 0 \
+slatequant smooth-stock dense sums.ap sums-balanced --block 0 \
   --token-split parts --context-size 32 --atol 0.000002 --rtol 0.00002 \
   > sums-balanced.json
 ```
@@ -236,7 +236,7 @@ assert report["status"] == "exported" and check["outside_tolerance"] == 0
   matching the decoder. The vocabulary check covers ID ranges and cannot tell
   apart two tokenizers with different mappings of the same size.
 - Use `--shares 9 0 1` for fixed precision. This omits `ranking.jsonl`.
-  The syntax is `quik pack-stock dense output.qmc --token-split parts
+  The syntax is `slatequant pack-stock dense output.qmc --token-split parts
   --all-blocks --context-size 32`. A three-way split also works for packing.
 - Store the resulting `manifest_sha256` with your run settings. Replace the
   digest in these commands whenever the input or split changes intentionally.
@@ -261,8 +261,8 @@ documents together before tokenization if related passages, different
 answers to one question or alternate encodings must stay in the same set.
 The routing rule detects exact token sequences only.
 
-For `quik-token-split/1`, hash the ASCII bytes `quik.tokens.v1` followed by
-a zero byte, the seed as an unsigned little-endian 64-bit integer, and
+Use `TokenSplit.role(document)` to reproduce the assignment. The router
+hashes a fixed version tag, the unsigned little-endian 64-bit seed and
 the token IDs as signed little-endian 64-bit integers. Interpret the first
 eight bytes of SHA-256 as an unsigned big-endian integer. Multiply by the
 sum of the three shares and shift right by 64. The resulting integer falls

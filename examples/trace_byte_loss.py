@@ -9,7 +9,7 @@ import torch
 from fit_byte_candidates import MODEL_LIMIT, PLANS, SHARD_BYTES, write_report
 from verify_byte_corpus import load_receipt, read_json, region_bytes
 
-from quik import load_model_checkpoint, load_verified_stock_model
+from slatequant import load_model_checkpoint, load_verified_stock_model
 
 
 def windows(length):

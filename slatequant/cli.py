@@ -1,4 +1,4 @@
-"""Commands for packing, running, evaluating and inspecting QUIK v2 projections."""
+"""Commands for packing, running, evaluating and inspecting SlateQuant v2 projections."""
 
 import argparse
 import json
@@ -496,7 +496,7 @@ def _add_stock_packing(commands):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        prog="quik", description="Run packed projections on CPU or NVIDIA CUDA."
+        prog="slatequant", description="Run packed projections on CPU or NVIDIA CUDA."
     )
     commands = parser.add_subparsers(dest="command", required=True)
 

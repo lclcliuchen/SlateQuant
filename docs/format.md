@@ -18,14 +18,16 @@ payloads. The reader validates dimensions, lengths, scales, reserved
 codes, sparse masks, and padding. Saving replaces a bundle only after
 writing the complete new archive.
 
-Symmetric dense-only bundles are written as `quik-packed/2`. A symmetric
-bundle with sparse layers uses `quik-packed/3`, with each projection
-declaring either `"dense"` or `"2:4"` in its shape. Bundles containing any
-affine layer use `quik-packed/4`, where each shape records an activation
-mode. Bundles containing a minimum-offset layer use `quik-packed/5`, which
-adds the explicit activation arithmetic dtype. Versions 2 and 3 load with
-symmetric activations. Bundles containing a symmetric or affine A4 projection
-use `quik-packed/6`, which records the activation width in every layer's shape.
+Read the version at the end of the manifest's `schema` field. The writer
+chooses a version according to the features present in the bundle.
+
+| Version | Features recorded |
+| --- | --- |
+| 2 | Dense projections with symmetric activation codes |
+| 3 | Per-projection dense or 2:4 layout with symmetric activations |
+| 4 | Explicit activation modes, including affine quantization |
+| 5 | Minimum-offset mode with an explicit arithmetic dtype |
+| 6 | Independent activation widths, including symmetric or affine INT4 |
 
 A sparse projection has a
 `projections/<index>/masks.bin` entry. Its four-bit masks contain two set

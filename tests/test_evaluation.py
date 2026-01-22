@@ -2,7 +2,7 @@ import pytest
 import torch
 from torch.nn import functional as F
 
-from quik import PackedProjection, evaluate_projection
+from slatequant import PackedProjection, evaluate_projection
 
 
 def test_evaluation_measures_actual_errors_across_batches_and_reports_payload():

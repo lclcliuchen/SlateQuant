@@ -6,15 +6,15 @@ import pytest
 import torch
 from torch import nn
 
-from quik import (
+from slatequant import (
     PackedProjection,
     evaluate_projection,
     load_bundle,
     plan_projection_bindings,
     save_bundle,
 )
-from quik.cli import main
-from quik.projection import _quantize_activations
+from slatequant.cli import main
+from slatequant.projection import _quantize_activations
 
 
 def _scale(peak, limit):

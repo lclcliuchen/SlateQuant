@@ -1,13 +1,13 @@
 # Compare performance on the same inputs
 
-Use `quik benchmark` for a saved projection and `quik benchmark-stock` for a
+Use `slatequant benchmark` for a saved projection and `slatequant benchmark-stock` for a
 complete CPU decoder. Both commands report individual observations in
 nanoseconds. Model loading and data transfer to the measured device happen
 before the timed calls.
 
 ## A reproducible projection workload
 
-Install QUIK from the repository root, choose a fresh working directory and
+Install SlateQuant from the repository root, choose a fresh working directory and
 limit numerical libraries to the thread count you intend to compare. This
 example uses one thread, a small seeded matrix and two separate batches for
 fitting and measurement.
@@ -24,9 +24,9 @@ for name, shape in [("weights", (128, 256)), ("fit", (64, 256)), ("heldout", (16
     values = rng.standard_normal(shape).astype("float32")
     np.save(name + ".npy", values, allow_pickle=False)
 PY
-quik pack weights.npy layer.quik --calibration fit.npy --keep 4 \
+slatequant pack weights.npy layer.sqpack --calibration fit.npy --keep 4 \
   --bits 4 --activation-bits 4 --group-size 64 --weight-method gptq
-quik benchmark layer.quik weights.npy heldout.npy \
+slatequant benchmark layer.sqpack weights.npy heldout.npy \
   --workload hidden --warmup 3 --repeats 17 > result.json
 ```
 
@@ -40,7 +40,7 @@ The report contains four measurements of the same 16 rows.
 | `dense` | Evaluate a dense FP32 linear layer using the supplied weights and bias. |
 
 Select a nondefault bundle member with `--name`. If the dense reference uses
-a different bias, pass `--bias`. Otherwise QUIK uses the bias stored in the
+a different bias, pass `--bias`. Otherwise SlateQuant uses the bias stored in the
 projection. The direct and prepared paths must return equal tensors before
 a result is emitted. The error section compares the direct output with
 a dense calculation in CPU float64.
@@ -79,7 +79,7 @@ It creates a dense model, a packed model and a held-out token array. From
 inside `byte-run`, change the prefill width to compare request shapes.
 
 ```sh
-quik benchmark-stock packed dense/config.json heldout.jsonl \
+slatequant benchmark-stock packed dense/config.json heldout.jsonl \
   --workload eight-targets --reference dense \
   --prompt-length 16 --max-targets 8 --prefill-chunk-size 4 \
   --warmup 1 --repeats 5 > chunked.json

@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from quik import StockBlockPlan
+from slatequant import StockBlockPlan
 
 
 @pytest.mark.parametrize("family", ["gpt2", "llama", "mistral", "opt", "falcon"])

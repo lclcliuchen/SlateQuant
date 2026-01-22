@@ -6,7 +6,7 @@ from fractions import Fraction
 import numpy as np
 import pytest
 
-from quik import (
+from slatequant import (
     CheckpointBudget,
     LayerCalibrationOptions,
     StockPrecisionPlan,

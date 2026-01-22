@@ -6,9 +6,9 @@ import pytest
 import torch
 from torch import nn
 
-from quik import PackedProjection, plan_projection_bindings
-from quik._restoration import _matching_projections, _RestorationPlan
-from quik.causal import _registered_payload
+from slatequant import PackedProjection, plan_projection_bindings
+from slatequant._restoration import _matching_projections, _RestorationPlan
+from slatequant.causal import _registered_payload
 
 
 def _models():
@@ -152,7 +152,7 @@ def test_cost_can_fall_when_restoring_high_residual_layers():
 def test_restoration_prices_match_exported_checkpoint_with_aliases(tmp_path, names):
     from contextlib import nullcontext
 
-    from quik import save_model_checkpoint
+    from slatequant import save_model_checkpoint
 
     dense, packed = _models()
     plan = _RestorationPlan(dense, packed)

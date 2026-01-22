@@ -10,7 +10,7 @@ from check_byte_candidates import check
 from fit_byte_candidates import MODEL_LIMIT, SHARD_BYTES, write_report
 from verify_byte_corpus import load_receipt, region_bytes
 
-from quik import score_stock_checkpoint
+from slatequant import score_stock_checkpoint
 
 
 def prepare(training, candidates, *, training_sha256=None, candidates_sha256=None):

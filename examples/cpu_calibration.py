@@ -7,8 +7,8 @@ from contextlib import nullcontext
 import torch
 from cpu_experiment import environment, measure, tensor_fingerprint
 
-from quik import PackedProjection, calibrate_projection, evaluate_projection
-from quik.benchmark import _counts
+from slatequant import PackedProjection, calibrate_projection, evaluate_projection
+from slatequant.benchmark import _counts
 
 
 def _generator(seed):

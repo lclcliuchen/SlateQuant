@@ -4,8 +4,8 @@ from hashlib import sha256
 
 import pytest
 
-from quik import verify_token_split
-from quik.cli import main
+from slatequant import verify_token_split
+from slatequant.cli import main
 
 
 @pytest.fixture

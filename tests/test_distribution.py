@@ -5,7 +5,7 @@ from dataclasses import fields
 import pytest
 import torch
 
-from quik._distribution import (
+from slatequant._distribution import (
     _DistanceReduction,
     _Distances,
     _DistanceSummary,
@@ -238,7 +238,7 @@ def test_zero_drift_still_has_a_first_scored_location():
 
 
 def test_repeated_comparisons_cannot_consume_shared_dense_states():
-    from quik._distribution import _DistributionScorer
+    from slatequant._distribution import _DistributionScorer
 
     torch.manual_seed(905)
     head = torch.nn.Linear(8, 37)

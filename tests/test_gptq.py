@@ -4,9 +4,15 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from quik import PackedProjection, _gptq, calibrate_projection, load_bundle, save_bundle
-from quik._gptq import _gptq_projection
-from quik.model_calibration import LayerCalibrationOptions, calibrate_model
+from slatequant import (
+    PackedProjection,
+    _gptq,
+    calibrate_projection,
+    load_bundle,
+    save_bundle,
+)
+from slatequant._gptq import _gptq_projection
+from slatequant.model_calibration import LayerCalibrationOptions, calibrate_model
 
 
 def decode_dense(layer):

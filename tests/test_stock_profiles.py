@@ -6,7 +6,7 @@ from dataclasses import replace
 import pytest
 import torch
 
-from quik import (
+from slatequant import (
     LayerCalibrationOptions,
     ProfileOrigin,
     StockBlockPlan,
@@ -62,7 +62,7 @@ def test_decoder_profiles_capture_all_token_rows_and_tail_windows(decoder, corpu
 
 @pytest.mark.parametrize("blocks", [None, [0]])
 def test_smoothing_selection_matches_a_filtered_full_pass(decoder, corpus, blocks):
-    from quik import inspect_stock_smoothing
+    from slatequant import inspect_stock_smoothing
 
     plan = inspect_stock_smoothing(decoder, blocks=blocks)
     all_layers = profile_stock_inputs(decoder, corpus, context_size=3, blocks=blocks)

@@ -6,9 +6,14 @@ import pytest
 import torch
 from torch import nn
 
-from quik import PackedProjection, load_bundle, plan_projection_bindings, save_bundle
-from quik.cli import main
-from quik.projection import _grouped_activation_codes
+from slatequant import (
+    PackedProjection,
+    load_bundle,
+    plan_projection_bindings,
+    save_bundle,
+)
+from slatequant.cli import main
+from slatequant.projection import _grouped_activation_codes
 
 
 def _round_precision(values, precision):

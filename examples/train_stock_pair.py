@@ -8,7 +8,7 @@ from pathlib import Path
 
 import torch
 
-from quik import load_verified_stock_model
+from slatequant import load_verified_stock_model
 
 _MAX_BYTES = 1 << 20
 _CONTEXT = 64
@@ -122,7 +122,7 @@ def _check(source, decoder, probe):
         "model_sha256": identity,
         "probe_logits": direct.numel(),
         "native_to_transformers_max_abs": (direct - expected).abs().max().item(),
-        "transformers_to_quik_max_abs": (direct - loaded).abs().max().item(),
+        "transformers_to_slatequant_max_abs": (direct - loaded).abs().max().item(),
     }
 
 

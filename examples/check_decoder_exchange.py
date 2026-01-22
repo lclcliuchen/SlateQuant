@@ -11,7 +11,7 @@ from trace_byte_loss import verify
 from transfer_stock_weights import _digest
 from verify_byte_corpus import audit, load_receipt, read_json
 
-from quik import inspect_stock_model
+from slatequant import inspect_stock_model
 
 
 def _pinned(path, pin):

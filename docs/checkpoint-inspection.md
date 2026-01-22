@@ -1,9 +1,9 @@
 # Verify a packed checkpoint
 
-Use `quik inspect-checkpoint` on a portable model file or its shard
+Use `slatequant inspect-checkpoint` on a portable model file or its shard
 directory. It verifies the complete byte stream without allocating decoder
 weights. For dense Safetensors, see [stock inspection](stock-inspection.md).
-For a projection bundle, use `quik inspect`.
+For a projection bundle, use `slatequant inspect`.
 
 ## Check storage against the packer
 
@@ -12,7 +12,7 @@ Keep the original `fit-report.json` in a trusted location. Choose a new
 report filename so the shell cannot truncate an input.
 
 ```sh
-quik inspect-checkpoint packed --details > packed-inventory.json
+slatequant inspect-checkpoint packed --details > packed-inventory.json
 ```
 
 ```python
@@ -56,7 +56,7 @@ import hashlib
 import json
 import tempfile
 from pathlib import Path
-from quik import inspect_model_checkpoint, shard_model_checkpoint
+from slatequant import inspect_model_checkpoint, shard_model_checkpoint
 
 expected = json.loads(Path("fit-report.json").read_text())["checkpoint_sha256"]
 with tempfile.TemporaryDirectory() as work:
@@ -111,11 +111,11 @@ input, calibration windows, group size and residual count fixed. Use
 the same byte-run directory with a fresh `packed-w8` destination.
 
 ```sh
-quik pack-stock dense fit.jsonl packed-w8 \
+slatequant pack-stock dense fit.jsonl packed-w8 \
   --all-blocks --progressive --context-size 64 --max-rows 64 \
   --bits 8 --activation-bits 8 --group-size 32 --weight-method gptq \
   --keep 2 --seed 1294 --max-shard-bytes 8192 > w8-fit.json
-quik compare-checkpoints packed packed-w8 > w8-changes.json
+slatequant compare-checkpoints packed packed-w8 > w8-changes.json
 ```
 
 ```python

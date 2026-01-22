@@ -4,8 +4,8 @@ import json
 
 import pytest
 
-from quik import TokenSplit, load_input_profiles, split_token_documents
-from quik.cli import main
+from slatequant import TokenSplit, load_input_profiles, split_token_documents
+from slatequant.cli import main
 
 
 @pytest.mark.parametrize("selection", [["--all-blocks"], ["--block", "0"]])
@@ -68,7 +68,7 @@ def test_smoothing_plan_requires_valid_selection_and_budgets(decoder, capsys, fl
 
 @pytest.fixture
 def smooth_args(decoder, tmp_path):
-    from quik import profile_stock_inputs, save_input_profiles
+    from slatequant import profile_stock_inputs, save_input_profiles
 
     docs = tmp_path / "fit"
     docs.write_bytes(b"[1,2,3,4]\n[8,9]\n")
@@ -92,7 +92,7 @@ def test_smoothing_cli_reports_actual_export_and_channel_statistics(
 
     import torch
 
-    from quik import load_stock_model, smooth_stock_model
+    from slatequant import load_stock_model, smooth_stock_model
 
     assert (
         main(
@@ -225,7 +225,7 @@ def test_validation_flags_require_a_complete_request(
 def test_failed_check_produces_metrics_without_a_checkpoint(
     smooth_args, tmp_path, capsys, monkeypatch
 ):
-    import quik.stock_smoothing as runtime
+    import slatequant.stock_smoothing as runtime
 
     path = tmp_path / "verify"
     path.write_bytes(b"[17,22,23,11]\n")

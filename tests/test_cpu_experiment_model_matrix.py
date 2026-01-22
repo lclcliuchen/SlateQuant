@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
-import quik
-from quik import _cpu
+import slatequant
+from slatequant import _cpu
 
 pytest.importorskip("transformers")
 
@@ -18,7 +18,7 @@ EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "cpu_model_matrix.p
 
 def _run(directory, *options, check=True):
     paths = [
-        str(Path(quik.__file__).resolve().parents[1]),
+        str(Path(slatequant.__file__).resolve().parents[1]),
         os.environ.get("PYTHONPATH"),
     ]
     return subprocess.run(

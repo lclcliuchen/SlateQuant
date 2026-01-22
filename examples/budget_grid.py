@@ -1,4 +1,4 @@
-"""Query several model and file limits from one QUIK checkpoint price table."""
+"""Query several model and file limits from one SlateQuant checkpoint price table."""
 
 import argparse
 import json

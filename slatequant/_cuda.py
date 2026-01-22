@@ -71,7 +71,7 @@ def _cuda_kernel(name, *, source_name="_grouped_projection.cu"):
             "Install the matching 'cuda12' or 'cuda13' extra."
         ) from error
 
-    source = (files("quik") / source_name).read_text(encoding="utf-8")
+    source = (files("slatequant") / source_name).read_text(encoding="utf-8")
     return cupy, cupy.RawKernel(source, name, options=("--std=c++14", "--fmad=false"))
 
 

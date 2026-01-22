@@ -1,4 +1,4 @@
-"""Bounded sequential storage for an intact QUIK checkpoint byte stream."""
+"""Bounded sequential storage for an intact SlateQuant checkpoint byte stream."""
 
 import ctypes
 import errno
@@ -52,7 +52,7 @@ def _validate_index(index):
         != {"schema", "checkpoint_bytes", "shard_bytes", "sha256", "shards"}
         or index["schema"] != _SCHEMA
     ):
-        raise ValueError("Unsupported QUIK sharded checkpoint schema")
+        raise ValueError("Unsupported SlateQuant sharded checkpoint schema")
     size, capacity = index["checkpoint_bytes"], index["shard_bytes"]
     entries = index["shards"]
     if (

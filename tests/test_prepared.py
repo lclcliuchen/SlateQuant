@@ -3,8 +3,8 @@ from dataclasses import FrozenInstanceError
 import pytest
 import torch
 
-import quik.projection as projection_runtime
-from quik import PackedProjection, PreparedActivations, _cpu
+import slatequant.projection as projection_runtime
+from slatequant import PackedProjection, PreparedActivations, _cpu
 
 
 @pytest.mark.parametrize("inputs", [5, 13])

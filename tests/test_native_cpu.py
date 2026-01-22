@@ -2,9 +2,9 @@ import numpy as np
 import pytest
 import torch
 
-from quik import PackedProjection, _cpu, projection, run_projections
+from slatequant import PackedProjection, _cpu, projection, run_projections
 
-native = pytest.importorskip("quik._native_cpu")
+native = pytest.importorskip("slatequant._native_cpu")
 
 
 @pytest.mark.parametrize("count", [1, 3, 4, 5, 31, 32, 33, 65, 257])

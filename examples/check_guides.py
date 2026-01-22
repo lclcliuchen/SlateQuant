@@ -64,7 +64,7 @@ def check_decoder_reports(guides):
             if language != "sh" or "cd bench-run" in code:
                 continue
             for line in code.replace("\\\n", " ").splitlines():
-                if not line.strip().startswith("quik "):
+                if not line.strip().startswith("slatequant "):
                     continue
                 args = shlex.split(line)
                 if args[-2] != ">":
@@ -125,8 +125,8 @@ def run_steps(script, folder):
         ):
             command = [sys.executable, str(ROOT / "examples" / Path(args[1]).name)]
             options = args[2:]
-        elif len(args) >= 2 and args[0] == "quik":
-            command = [sys.executable, "-m", "quik"]
+        elif len(args) >= 2 and args[0] == "slatequant":
+            command = [sys.executable, "-m", "slatequant"]
             options = args[1:]
         else:
             raise ValueError(f"Unexpected command in CPU workflow: {line}")

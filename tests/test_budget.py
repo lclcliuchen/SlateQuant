@@ -7,7 +7,7 @@ import pytest
 import torch
 from torch import nn
 
-from quik import (
+from slatequant import (
     LayerCalibrationOptions,
     PrecisionBudgetEstimate,
     estimate_precision_budget,
@@ -15,7 +15,7 @@ from quik import (
     plan_projection_bindings,
     save_bundle,
 )
-from quik.budget import (
+from slatequant.budget import (
     PrecisionCandidate,
     _bounded_batches,
     _joint_allocations,
@@ -222,7 +222,7 @@ def test_layout_prices_dense_aliases_without_copy_or_forward(monkeypatch):
 
 
 def test_round_costs_follow_actual_reservoir_allocations(monkeypatch):
-    from quik import model_calibration
+    from slatequant import model_calibration
 
     groups, fit, rank, _ = _fixtures()
     groups["second"] = {

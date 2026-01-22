@@ -2,14 +2,14 @@ import pytest
 import torch
 from torch.nn import functional as F
 
-from quik import (
+from slatequant import (
     PackedProjection,
     ProjectionShape,
     calibrate_projection,
     calibration,
     projection,
 )
-from quik._packing import activation_gram
+from slatequant._packing import activation_gram
 
 
 def test_clipping_recovers_useful_small_weights_on_calibration_and_held_out_rows():

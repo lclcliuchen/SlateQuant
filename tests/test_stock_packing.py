@@ -8,7 +8,7 @@ from hashlib import sha256
 import pytest
 import torch
 
-from quik import (
+from slatequant import (
     LayerCalibrationOptions,
     PackedProjection,
     StockBlockPlan,
@@ -30,7 +30,7 @@ from quik import (
     split_token_documents,
     stock_smoothing_groups,
 )
-from quik.cli import main
+from slatequant.cli import main
 
 _FAMILIES = {
     "gpt2": ("transformer.h.0.attn.c_attn", "scale_attn_weights", False),
@@ -332,7 +332,7 @@ def test_stock_cli_never_replaces_input_and_rejects_duplicate_layer(tmp_path, ca
 def test_file_publication_loses_a_creation_race_without_overwriting(
     tmp_path, monkeypatch
 ):
-    from quik import archive
+    from slatequant import archive
 
     original, source, docs = _source(tmp_path, "gpt2")
     path = tmp_path / "first.qmc"
@@ -786,7 +786,7 @@ def test_owned_progressive_reuses_tensor_storage_and_matches_fresh_model_replays
     from dataclasses import asdict
     from itertools import chain
 
-    from quik import progressive, stock_calibration
+    from slatequant import progressive, stock_calibration
 
     _, source, docs = _source(tmp_path, family, depth=2)
     reference = load_stock_model(source)
@@ -902,7 +902,7 @@ def test_profiled_residuals_survive_packed_prefix_replay_on_sharded_inputs(
 
 @pytest.mark.parametrize("family", list(_FAMILIES))
 def test_scale_consumers_match_observed_normalization_outputs(family):
-    from quik.stock_smoothing import _verify_fanouts
+    from slatequant.stock_smoothing import _verify_fanouts
 
     model = _dense(family, depth=2)
     groups = stock_smoothing_groups(model.config, blocks=(1, 0))
@@ -913,7 +913,7 @@ def test_scale_consumers_match_observed_normalization_outputs(family):
 
 
 def test_smoothing_probe_rejects_a_projection_that_transforms_the_norm_input():
-    from quik.stock_smoothing import _verify_fanouts
+    from slatequant.stock_smoothing import _verify_fanouts
 
     model = _dense("llama")
     groups = stock_smoothing_groups(model.config)

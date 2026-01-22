@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from quik import (
+from slatequant import (
     CheckpointBudget,
     LayerCalibrationOptions,
     PackedProjection,
@@ -23,8 +23,8 @@ from quik import (
     save_model_checkpoint,
     stock_import,
 )
-from quik.cli import main
-from quik.stock_import import load_stock_model
+from slatequant.cli import main
+from slatequant.stock_import import load_stock_model
 
 _SINGLE = "model.safetensors"
 _INDEX = "model.safetensors.index.json"
@@ -447,7 +447,7 @@ class BlockOptional(importlib.abc.MetaPathFinder):
             raise ModuleNotFoundError(fullname)
 
 sys.meta_path.insert(0, BlockOptional())
-from quik.stock_import import load_stock_model
+from slatequant.stock_import import load_stock_model
 assert callable(load_stock_model)
 assert 'transformers' not in sys.modules and 'safetensors' not in sys.modules
 """
@@ -467,7 +467,7 @@ assert 'transformers' not in sys.modules and 'safetensors' not in sys.modules
 def test_export_can_be_loaded_by_stock_transformers_and_local_reader(
     tmp_path, family, cap
 ):
-    from quik import save_stock_model
+    from slatequant import save_stock_model
 
     pytest.importorskip("safetensors.torch")
     with torch.random.fork_rng(devices=[]):
@@ -492,7 +492,7 @@ def test_export_can_be_loaded_by_stock_transformers_and_local_reader(
 def test_meta_template_sizes_match_the_actual_decoder_without_allocating_weights(
     family,
 ):
-    from quik.transformers_cli import _meta_template, _template_bytes
+    from slatequant.transformers_cli import _meta_template, _template_bytes
 
     actual = _model(family)
     expected = sum(t.nbytes for t in actual.parameters()) + sum(
@@ -1160,7 +1160,7 @@ def test_profile_pricing_distinguishes_binding_counts_from_checkpoint_counts(
         observations.append(set(options["profile_checks"]))
         return actual(directory, source, state, counts, **options)
 
-    from quik import stock_inspection
+    from slatequant import stock_inspection
 
     monkeypatch.setattr(stock_import, "_IO_BYTES", 16)
     monkeypatch.setattr(stock_inspection, "_load_weights", bound)

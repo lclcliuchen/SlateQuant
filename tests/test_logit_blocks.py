@@ -6,7 +6,7 @@ import pytest
 import torch
 from torch.nn import functional as F
 
-from quik._logit_blocks import _block_layout, _HeadScorer, _VocabularyReduction
+from slatequant._logit_blocks import _block_layout, _HeadScorer, _VocabularyReduction
 
 
 @pytest.mark.parametrize("block", [1, 2, 5, 35, 36, 37])

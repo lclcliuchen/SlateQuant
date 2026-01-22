@@ -1,7 +1,7 @@
 import pytest
 import torch
 
-from quik import PackedProjection, _cpu, projection, run_projections
+from slatequant import PackedProjection, _cpu, projection, run_projections
 
 
 @pytest.mark.parametrize(

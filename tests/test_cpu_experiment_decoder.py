@@ -10,8 +10,8 @@ from pathlib import Path
 import pytest
 import torch
 
-import quik
-from quik import _cpu
+import slatequant
+from slatequant import _cpu
 
 pytest.importorskip("transformers")
 
@@ -20,7 +20,7 @@ EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
 def _run(directory, *options):
     paths = [
-        str(Path(quik.__file__).resolve().parents[1]),
+        str(Path(slatequant.__file__).resolve().parents[1]),
         os.environ.get("PYTHONPATH"),
     ]
     completed = subprocess.run(

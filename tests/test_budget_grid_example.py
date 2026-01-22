@@ -11,7 +11,7 @@ from random import Random
 
 import pytest
 
-from quik import CheckpointBudget, LayerCalibrationOptions, inspect_stock_model
+from slatequant import CheckpointBudget, LayerCalibrationOptions, inspect_stock_model
 
 SCRIPT = Path(__file__).resolve().parents[1] / "examples" / "budget_grid.py"
 query = runpy.run_path(str(SCRIPT))["query"]

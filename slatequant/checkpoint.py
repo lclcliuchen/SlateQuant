@@ -533,7 +533,7 @@ def _validate_architecture(data):
 def _read_manifest(stream):
     header = stream.read(len(_MAGIC) + _LENGTH.size)
     if len(header) != len(_MAGIC) + _LENGTH.size or not header.startswith(_MAGIC):
-        raise ValueError("Invalid QUIK model checkpoint header")
+        raise ValueError("Invalid SlateQuant model checkpoint header")
     (length,) = _LENGTH.unpack(header[len(_MAGIC) :])
     if not 0 < length <= _MANIFEST_LIMIT:
         raise ValueError("Checkpoint manifest exceeds the supported size")
@@ -554,7 +554,7 @@ def _read_manifest(stream):
         _validate_architecture(manifest.get("architecture"))
         expected.add("architecture")
     if schema not in (_SCHEMA, _ARCHITECTURE_SCHEMA) or manifest.keys() != expected:
-        raise ValueError("Unsupported QUIK model checkpoint schema")
+        raise ValueError("Unsupported SlateQuant model checkpoint schema")
     return manifest, sha256(header + encoded)
 
 

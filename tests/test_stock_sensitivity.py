@@ -6,7 +6,7 @@ from copy import deepcopy
 import pytest
 import torch
 
-from quik import (
+from slatequant import (
     PackedProjection,
     analyze_stock_sensitivity,
     plan_projection_bindings,
@@ -95,7 +95,7 @@ def test_sensitivity_starts_at_deployed_model_and_can_restore_all(tmp_path, shar
 
 
 def test_verified_sensitivity_only_scores_the_ranking_role(tmp_path):
-    from quik import TokenSplit, split_token_documents
+    from slatequant import TokenSplit, split_token_documents
 
     (archive, config, combined), options = _inputs(tmp_path)
     combined.write_bytes(b"".join(f"[{n},2,1]\n".encode() for n in range(37)))
@@ -120,7 +120,7 @@ def test_verified_sensitivity_only_scores_the_ranking_role(tmp_path):
 
 
 def test_two_way_split_cannot_substitute_a_heldout_role_for_ranking(tmp_path):
-    from quik import TokenSplit, split_token_documents
+    from slatequant import TokenSplit, split_token_documents
 
     (archive, config, combined), options = _inputs(tmp_path)
     combined.write_bytes(b"[1,2]\n[12,2]\n[0,2]\n[1,23]\n")
@@ -178,7 +178,7 @@ def test_trial_limits_and_pins_are_enforced_before_corpus_io(tmp_path):
 
 
 def test_selected_trial_cli_checks_pins_and_actual_limit(tmp_path, capsys):
-    from quik.cli import main
+    from slatequant.cli import main
 
     files, options = _inputs(tmp_path, shards=True)
     focus = (_LAYERS[2], _LAYERS[0])
@@ -238,7 +238,11 @@ def test_selected_trial_cli_checks_pins_and_actual_limit(tmp_path, capsys):
 def test_sensitivity_report_prices_every_checkpoint_against_fresh_writes(
     tmp_path, shards
 ):
-    from quik import inspect_model_checkpoint, load_model_checkpoint, load_stock_model
+    from slatequant import (
+        inspect_model_checkpoint,
+        load_model_checkpoint,
+        load_stock_model,
+    )
 
     paths, options = _inputs(tmp_path, shards=shards)
     report = analyze_stock_sensitivity(*paths, **options)
@@ -322,7 +326,7 @@ def test_keep_current_model_or_report_no_eligible_checkpoint(tmp_path):
 
 
 def test_cli_budget_exit_code_distinguishes_no_fit_from_invalid_input(tmp_path, capsys):
-    from quik.cli import main
+    from slatequant.cli import main
 
     paths, options = _inputs(tmp_path)
     args = [
@@ -359,7 +363,7 @@ def test_publish_selected_checkpoint_and_rescore_it_under_its_new_digest(
 ):
     from hashlib import sha256
 
-    from quik import inspect_model_checkpoint
+    from slatequant import inspect_model_checkpoint
 
     files, options = _inputs(tmp_path, shards=True)
     target = tmp_path / "winner.quik"
@@ -407,7 +411,7 @@ def test_infeasible_restoration_never_creates_a_file(tmp_path):
 
 
 def test_export_shard_size_independent_of_import_limit(tmp_path):
-    from quik import inspect_sharded_model_checkpoint
+    from slatequant import inspect_sharded_model_checkpoint
 
     paths, options = _inputs(tmp_path, shards=True)
     single = tmp_path / "one"
@@ -456,8 +460,8 @@ def test_output_shard_settings_checked_before_model_io(
 def test_cli_writes_only_a_ranked_choice_and_never_overwrites(
     tmp_path, capsys, shard_size
 ):
-    from quik import inspect_model_checkpoint
-    from quik.cli import main
+    from slatequant import inspect_model_checkpoint
+    from slatequant.cli import main
 
     paths, options = _inputs(tmp_path)
     output = tmp_path / "chosen"
@@ -496,7 +500,7 @@ def test_cli_writes_only_a_ranked_choice_and_never_overwrites(
 def test_delayed_bad_record_and_wrong_live_price_leave_no_partial_export(
     tmp_path, shard_bytes, monkeypatch
 ):
-    from quik import stock_sensitivity
+    from slatequant import stock_sensitivity
 
     files, options = _inputs(tmp_path)
     output = tmp_path / "winner"
@@ -520,7 +524,7 @@ def test_delayed_bad_record_and_wrong_live_price_leave_no_partial_export(
 def test_concurrent_writer_keeps_its_file_if_it_wins_during_scoring(
     tmp_path, shard_bytes, monkeypatch
 ):
-    from quik import stock_sensitivity
+    from slatequant import stock_sensitivity
 
     files, options = _inputs(tmp_path)
     output = tmp_path / "winner"

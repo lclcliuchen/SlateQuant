@@ -1,4 +1,4 @@
-"""Score saved stock QUIK checkpoints on local token documents."""
+"""Score saved stock SlateQuant checkpoints on local token documents."""
 
 import json
 from pathlib import Path
@@ -61,9 +61,13 @@ def _check_reference(dense, packed, context_size):
             "Reference scoring requires supported stock model architectures"
         )
     if reference["name"] != expected["name"]:
-        raise ValueError("Reference and QUIK models have different stock model types")
+        raise ValueError(
+            "Reference and SlateQuant models have different stock model types"
+        )
     if reference["vocab_size"] != expected["vocab_size"]:
-        raise ValueError("Reference and QUIK models have different vocabulary sizes")
+        raise ValueError(
+            "Reference and SlateQuant models have different vocabulary sizes"
+        )
     reference_context = reference["max_position_embeddings"]
     if context_size > reference_context:
         raise ValueError(
@@ -78,7 +82,7 @@ def _check_reference(dense, packed, context_size):
     )
     if changed:
         raise ValueError(
-            "Reference and QUIK model inference configurations differ for "
+            "Reference and SlateQuant model inference configurations differ for "
             + ", ".join(changed)
         )
 
@@ -160,7 +164,7 @@ def score_stock_checkpoint(
 ):
     """Score an on-disk checkpoint, optionally paired with a local dense model.
 
-    Use expected_checkpoint_sha256 for the complete QUIK checkpoint and
+    Use expected_checkpoint_sha256 for the complete SlateQuant checkpoint and
     expected_reference_sha256 for the original stock model. Both refer to
     the data used during restoration. Weight checks precede corpus access.
 
@@ -291,7 +295,7 @@ def _comparison_arguments(parser, *, require_reference=False):
 
 def _score_arguments(parser, *, role, require_reference=False):
     parser.add_argument(
-        "checkpoint", type=Path, help="QUIK checkpoint file or shard directory."
+        "checkpoint", type=Path, help="SlateQuant checkpoint file or shard directory."
     )
     parser.add_argument(
         "config", type=Path, help="Local Transformers configuration JSON."
@@ -320,7 +324,8 @@ def _score_arguments(parser, *, role, require_reference=False):
 
 def add_stock_evaluation_command(commands):
     parser = commands.add_parser(
-        "score-stock", help="Score a saved QUIK model on local next-token documents."
+        "score-stock",
+        help="Score a saved SlateQuant model on local next-token documents.",
     )
     _score_arguments(parser, role="held-out")
     parser.add_argument(

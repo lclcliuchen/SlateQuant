@@ -8,16 +8,16 @@ import pytest
 import torch
 from torch import nn
 
-from quik import (
+from slatequant import (
     PackedProjection,
     ProjectionShape,
     evaluate_projection,
     plan_projection_bindings,
     save_bundle,
 )
-from quik import _cuda as cuda_backend
-from quik.cli import main
-from quik.projection import _grouped_activation_codes, _row_quantize
+from slatequant import _cuda as cuda_backend
+from slatequant.cli import main
+from slatequant.projection import _grouped_activation_codes, _row_quantize
 
 
 @pytest.mark.parametrize(
@@ -765,7 +765,7 @@ def test_min_offset_empty_and_invalid_precision_or_mask_skip_launch(monkeypatch)
 def test_native_quantization_preserves_cpu_and_routes_min_offset_only_when_requested(
     monkeypatch,
 ):
-    from quik import projection as projection_module
+    from slatequant import projection as projection_module
 
     def reject_native(*args, **kwargs):
         pytest.fail("native quantization selected for an unsupported path")
@@ -854,9 +854,9 @@ def cuda_device():
     elif torch.cuda.get_device_capability(0) < (6, 1):
         reason = "The device needs compute capability 6.1 or newer"
     elif find_spec("cupy") is None:
-        reason = "Install QUIK with the matching CuPy CUDA extra"
+        reason = "Install SlateQuant with the matching CuPy CUDA extra"
     if reason is not None:
-        if os.environ.get("QUIK_REQUIRE_CUDA") == "1":
+        if os.environ.get("SLATEQUANT_REQUIRE_CUDA") == "1":
             pytest.fail(reason, pytrace=False)
         pytest.skip(reason)
     return torch.device("cuda:0")
@@ -903,7 +903,7 @@ def _launch_min_offset_entry(rows, geometry, included):
 @pytest.mark.parametrize("bits", [4, 8])
 @pytest.mark.parametrize("precision", ["float16", "bfloat16"])
 def test_cuda_min_offset_native_entry_payload(cuda_device, bits, precision):
-    from quik._packing import pack_codes
+    from slatequant._packing import pack_codes
 
     geometry = ProjectionShape(
         11, 5, bits, 5, activation_mode="min-offset", activation_dtype=precision
@@ -960,7 +960,7 @@ def test_cuda_min_offset_native_entry_sets_overflow_status(cuda_device, precisio
 def test_cuda_min_offset_native_raw_prepared_and_shared(
     cuda_device, bits, precision, sparsity, width
 ):
-    from quik import run_projections
+    from slatequant import run_projections
 
     generator = torch.Generator().manual_seed(7202)
     options = {

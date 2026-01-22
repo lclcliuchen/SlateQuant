@@ -4,7 +4,7 @@ from copy import deepcopy
 
 import pytest
 
-from quik._restoration_selection import _Selection
+from slatequant._restoration_selection import _Selection
 
 
 def _case():

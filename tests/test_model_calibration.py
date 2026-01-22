@@ -6,8 +6,8 @@ import pytest
 import torch
 from torch import nn
 
-import quik.model_calibration as model_calibration
-from quik import (
+import slatequant.model_calibration as model_calibration
+from slatequant import (
     PackedProjection,
     calibrate_projection,
     load_bundle,
@@ -15,7 +15,7 @@ from quik import (
     rank_residual_columns,
     save_bundle,
 )
-from quik.model_calibration import (
+from slatequant.model_calibration import (
     LayerCalibrationOptions,
     calibrate_model,
     evaluate_calibrated_model,

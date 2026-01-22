@@ -4,7 +4,7 @@ from copy import deepcopy
 import pytest
 import torch
 
-from quik import (
+from slatequant import (
     LayerCalibrationOptions,
     calibrate_model,
     checkpoint,
@@ -14,7 +14,7 @@ from quik import (
     save_model_checkpoint,
     save_sharded_model_checkpoint,
 )
-from quik.cli import main
+from slatequant.cli import main
 
 _GROUPED_KEY = "model.layers.0.self_attn.k_proj"
 _OUTPUT = "model.layers.0.self_attn.o_proj"

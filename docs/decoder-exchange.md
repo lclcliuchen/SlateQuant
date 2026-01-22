@@ -11,7 +11,7 @@ before scoring either one on held-out text.
 Use Python 3.11 or newer in an isolated environment. Install the local
 hlb-gpt 2 project with its `stock` extra and the local Tensorizer 3 project.
 The command below assumes all three checkouts share one parent directory.
-Run from the QUIK root. These additional projects are needed for this
+Run from the SlateQuant root. These additional projects are needed for this
 example only.
 
 ```sh
@@ -87,7 +87,7 @@ regions. For separate documents with duplicate handling, see
 compressed Tensorizer archive, emits a new Safetensors index, compares
 each named tensor hash and verifies the logical model identity. A 49,152
 byte shard budget here applies to tensor payloads. The directory limit
-used during ranking applies to a complete QUIK model with its manifest.
+used during ranking applies to a complete SlateQuant model with its manifest.
 
 [Calibration](../examples/fit_byte_candidates.py) uses 32-feature groups
 and up to 64 sampled input rows per projection. Each later block sees

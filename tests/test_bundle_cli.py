@@ -8,9 +8,9 @@ import numpy as np
 import pytest
 import torch
 
-import quik.cli as cli
-from quik import PackedProjection, calibrate_projection, load_bundle, save_bundle
-from quik.cli import main
+import slatequant.cli as cli
+from slatequant import PackedProjection, calibrate_projection, load_bundle, save_bundle
+from slatequant.cli import main
 
 
 def test_bundle_round_trips_mixed_operators_and_keeps_integer_payload_packed(tmp_path):
@@ -88,7 +88,7 @@ def test_old_or_unknown_bundle_schemas_are_rejected(tmp_path):
         storage.writestr(
             "manifest.json", b'{"schema":"quik-packed/1","projections":[]}'
         )
-    with pytest.raises(ValueError, match="Unsupported QUIK bundle schema"):
+    with pytest.raises(ValueError, match="Unsupported SlateQuant bundle schema"):
         load_bundle(path)
 
 
@@ -100,12 +100,12 @@ def test_module_cli_packs_runs_and_inspects_a_projection(tmp_path):
     np.save(weights, np.array([[7.0, 2.0, 4.0]], dtype=np.float32))
     np.save(activations, np.array([[127.0, 10000.0, 1.0]], dtype=np.float32))
 
-    def quik(*args):
+    def slatequant(*args):
         return subprocess.check_output(
-            [sys.executable, "-m", "quik", *map(str, args)], text=True
+            [sys.executable, "-m", "slatequant", *map(str, args)], text=True
         )
 
-    quik(
+    slatequant(
         "pack",
         weights,
         bundle,
@@ -116,11 +116,11 @@ def test_module_cli_packs_runs_and_inspects_a_projection(tmp_path):
         "--keep",
         1,
     )
-    details = json.loads(quik("inspect", bundle))["projection"]
+    details = json.loads(slatequant("inspect", bundle))["projection"]
     assert details["packed_bytes"] == 2
     assert details["activation_bits"] == 8
     assert details["residual_columns"] == [1]
-    quik("run", bundle, activations, output)
+    slatequant("run", bundle, activations, output)
     np.testing.assert_array_equal(
         np.load(output, allow_pickle=False), np.array([[20893.0]], dtype=np.float32)
     )
@@ -181,7 +181,7 @@ def test_module_cli_fits_weight_scales_and_saves_the_selected_projection(tmp_pat
     command = [
         sys.executable,
         "-m",
-        "quik",
+        "slatequant",
         "pack",
         str(weights),
         str(bundle),
@@ -211,7 +211,7 @@ def test_module_cli_packs_gptq_and_runs_the_saved_projection(tmp_path):
     output = tmp_path / "output.npy"
     np.save(weights_path, weight.numpy())
     np.save(samples_path, samples.numpy())
-    command = [sys.executable, "-m", "quik"]
+    command = [sys.executable, "-m", "slatequant"]
     subprocess.run(
         [
             *command,
@@ -265,7 +265,7 @@ def test_run_many_reuses_input_and_keeps_previous_output_on_incompatible_layer(
     command = [
         sys.executable,
         "-m",
-        "quik",
+        "slatequant",
         "run-many",
         *map(str, (bundle, activations, output)),
     ]
@@ -435,7 +435,7 @@ def test_evaluation_cli_emits_json_and_enforces_requested_tolerance(tmp_path):
     command = [
         sys.executable,
         "-m",
-        "quik",
+        "slatequant",
         "evaluate",
         str(bundle),
         str(weights),

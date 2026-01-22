@@ -16,9 +16,9 @@ from cpu_experiment import (
 )
 from torch.nn import functional as F
 
-from quik import PackedProjection
-from quik.benchmark import _counts, _errors
-from quik.evaluation import _storage_report
+from slatequant import PackedProjection
+from slatequant.benchmark import _counts, _errors
+from slatequant.evaluation import _storage_report
 
 
 def _fixture(rows, inputs, outputs, seed):

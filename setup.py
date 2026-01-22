@@ -4,7 +4,7 @@ import sys
 from setuptools import Extension, setup
 
 extensions = []
-if os.environ.get("QUIK_PURE_PYTHON") != "1":
+if os.environ.get("SLATEQUANT_PURE_PYTHON") != "1":
     flags = (
         ["/std:c++17", "/fp:strict"]
         if sys.platform == "win32"
@@ -12,13 +12,13 @@ if os.environ.get("QUIK_PURE_PYTHON") != "1":
     )
     extensions.append(
         Extension(
-            "quik._native_cpu",
-            sources=["quik/_native_cpu.cpp"],
+            "slatequant._native_cpu",
+            sources=["slatequant/_native_cpu.cpp"],
             depends=[
-                "quik/_cpu_min_offset.h",
-                "quik/_cpu_packed_row.h",
-                "quik/_cpu_sparse_row.h",
-                "quik/_cpu_quantize.h",
+                "slatequant/_cpu_min_offset.h",
+                "slatequant/_cpu_packed_row.h",
+                "slatequant/_cpu_sparse_row.h",
+                "slatequant/_cpu_quantize.h",
             ],
             extra_compile_args=flags,
             language="c++",

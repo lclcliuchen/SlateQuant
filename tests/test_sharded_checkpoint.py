@@ -11,7 +11,7 @@ import pytest
 import torch
 from torch import nn
 
-from quik import (
+from slatequant import (
     PackedProjection,
     _shards,
     checkpoint,
@@ -23,8 +23,8 @@ from quik import (
     save_sharded_model_checkpoint,
     shard_model_checkpoint,
 )
-from quik._shards import _ShardReader
-from quik.cli import main
+from slatequant._shards import _ShardReader
+from slatequant.cli import main
 
 
 class SharedShards(nn.Module):
@@ -265,7 +265,7 @@ def test_unsupported_exclusive_publication_cleans_up_staging(tmp_path, monkeypat
 @pytest.mark.parametrize(
     ("issue", "message"),
     [
-        ("schema", "Unsupported QUIK sharded checkpoint schema"),
+        ("schema", "Unsupported SlateQuant sharded checkpoint schema"),
         ("stream digest", "Invalid sharded checkpoint inventory"),
         ("shard digest", "Invalid checkpoint shard record"),
         ("declared length", "Invalid checkpoint shard record"),

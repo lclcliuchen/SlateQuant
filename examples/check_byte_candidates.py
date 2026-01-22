@@ -9,7 +9,7 @@ from pathlib import Path
 from fit_byte_candidates import MODEL_LIMIT, PLANS, SHARD_BYTES
 from verify_byte_corpus import _digest, read_json
 
-from quik import inspect_model_checkpoint
+from slatequant import inspect_model_checkpoint
 
 
 def _same(left, right, description):

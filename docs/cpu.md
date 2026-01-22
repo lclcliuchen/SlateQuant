@@ -15,11 +15,11 @@ python -m pip install .
 ```
 
 To build a pure Python wheel from the same sources, set
-`QUIK_PURE_PYTHON=1`. QUIK also uses its Torch implementation when the
+`SLATEQUANT_PURE_PYTHON=1`. SlateQuant also uses its Torch implementation when the
 extension or PyTorch's NumPy buffer adapter is unavailable.
 
 ```sh
-QUIK_PURE_PYTHON=1 python -m pip wheel --no-deps --no-cache-dir --wheel-dir dist .
+SLATEQUANT_PURE_PYTHON=1 python -m pip wheel --no-deps --no-cache-dir --wheel-dir dist .
 ```
 
 To build a macOS universal2 wheel, use the Xcode command-line tools and an
@@ -38,7 +38,7 @@ ARCHFLAGS="-arch x86_64 -arch arm64" MACOSX_DEPLOYMENT_TARGET=11.0 \
 ```python
 import torch
 
-from quik import PackedProjection
+from slatequant import PackedProjection
 
 generator = torch.Generator().manual_seed(171)
 weights = torch.randn(128, 512, generator=generator)

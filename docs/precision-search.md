@@ -59,19 +59,19 @@ menu = {
 }
 Path("menu.json").write_text(json.dumps(menu), encoding="utf-8")
 PY
-quik estimate-stock dense --menu menu.json --block 0 \
+slatequant estimate-stock dense --menu menu.json --block 0 \
   --max-rows 64 --headers-only --count-checkpoints \
   --max-model-bytes 112000 --max-checkpoint-bytes 160000 > preview.json
-quik estimate-stock dense --menu menu.json --block 0 \
+slatequant estimate-stock dense --menu menu.json --block 0 \
   --max-rows 64 --with-source --checkpoint-prices > estimate.json
-quik budget-stock dense fit.jsonl ranking.jsonl \
+slatequant budget-stock dense fit.jsonl ranking.jsonl \
   --held-out heldout.jsonl --workload byte-suffix \
   --menu menu.json --block 0 --search checkpoint --max-trials 6 \
   --context-size 64 --stride 32 --max-rows 64 --max-windows 16 \
   --ranking-metric logit_kl --seed 1294 --max-held-out-mse 1 \
   --max-model-bytes 112000 --max-checkpoint-bytes 160000 \
   --output chosen --max-shard-bytes 32768 > selection.json
-quik score-stock chosen dense/config.json heldout.jsonl \
+slatequant score-stock chosen dense/config.json heldout.jsonl \
   --reference dense --context-size 64 --stride 32 \
   --workload byte-suffix > losses.json
 ```
@@ -83,7 +83,7 @@ separate loss report measures predictions against the observed tokens.
 ```python
 import json
 from pathlib import Path
-from quik import inspect_sharded_model_checkpoint
+from slatequant import inspect_sharded_model_checkpoint
 
 def read(name):
     return json.loads(Path(name).read_text(encoding="utf-8"))
@@ -131,13 +131,13 @@ checkpoint. In this example all four projections in the first block are
 packed. Stay in `allocation-run` and run the following commands.
 
 ```sh
-quik sensitivity-stock chosen dense/config.json ranking.jsonl \
+slatequant sensitivity-stock chosen dense/config.json ranking.jsonl \
   --reference dense --workload byte-ranking --context-size 64 --stride 32 \
   --group-by layer --max-trials 4 --objective mean_kl \
   --max-model-bytes 125000 --max-checkpoint-bytes 160000 \
   --max-logit-bytes 24576 --output restored --output-shard-bytes 16384 \
   > sensitivity.json
-quik score-stock restored dense/config.json heldout.jsonl \
+slatequant score-stock restored dense/config.json heldout.jsonl \
   --reference dense --workload byte-suffix --context-size 64 --stride 32 \
   --compare-distributions > restored-scores.json
 ```
@@ -145,7 +145,7 @@ quik score-stock restored dense/config.json heldout.jsonl \
 ```python
 import json
 from pathlib import Path
-from quik import inspect_model_checkpoint
+from slatequant import inspect_model_checkpoint
 
 ranking = json.loads(Path("sensitivity.json").read_text())
 scores = json.loads(Path("restored-scores.json").read_text())
@@ -185,7 +185,7 @@ With `--token-split`, sensitivity analysis requires a ranking partition.
 Use `score-stock` with the same manifest for the held-out partition.
 For repeatable runs pass the three expected SHA-256 digests for the split,
 checkpoint and reference. The Python entry point is
-`quik.analyze_stock_sensitivity`. Keep the input and output paths separate.
+`slatequant.analyze_stock_sensitivity`. Keep the input and output paths separate.
 `--max-shard-bytes` limits incoming parts. Omit `--output-shard-bytes`
 for a single output file. The checkpoint cap excludes the shard index.
 If no checkpoint fits, `selection.winner` is null and no file is created.
@@ -330,14 +330,14 @@ selected = json.loads(Path("selection.json").read_bytes())
 with Path("assignment.json").open("x", encoding="utf-8") as output:
     json.dump(selected["allocation"], output)
 PY
-quik estimate-stock dense --menu menu.json --block 0 --max-rows 64 \
+slatequant estimate-stock dense --menu menu.json --block 0 --max-rows 64 \
   --allocation assignment.json --headers-only > assigned.json
 ```
 
 ```python
 import json
 from pathlib import Path
-from quik import inspect_model_checkpoint
+from slatequant import inspect_model_checkpoint
 
 priced = json.loads(Path("assigned.json").read_bytes())
 saved = inspect_model_checkpoint("chosen")
@@ -366,7 +366,7 @@ earlier shards. It uses the ranking partition to check reproduction and
 leaves the held-out file closed.
 
 ```sh
-quik budget-stock dense fit.jsonl ranking.jsonl \
+slatequant budget-stock dense fit.jsonl ranking.jsonl \
   --search fixed --allocation assignment.json --menu menu.json --block 0 \
   --context-size 64 --stride 32 --max-rows 64 --max-windows 16 \
   --workload byte-suffix --ranking-metric logit_kl --seed 1294 \
@@ -377,7 +377,7 @@ quik budget-stock dense fit.jsonl ranking.jsonl \
 ```python
 import json
 from pathlib import Path
-from quik import inspect_model_checkpoint
+from slatequant import inspect_model_checkpoint
 
 original = json.loads(Path("selection.json").read_bytes())
 refit = json.loads(Path("refit.json").read_bytes())

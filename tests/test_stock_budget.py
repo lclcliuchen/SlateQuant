@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from quik import (
+from slatequant import (
     CheckpointBudget,
     LayerCalibrationOptions,
     ProfileOrigin,
@@ -27,8 +27,8 @@ from quik import (
     save_model_checkpoint,
     split_token_documents,
 )
-from quik.cli import main
-from quik.stock_budget_cli import _MENU_BYTES, _read_menu
+from slatequant.cli import main
+from slatequant.stock_budget_cli import _MENU_BYTES, _read_menu
 
 
 def test_cli_estimate_prices_named_choices_and_preserves_sources(
@@ -694,7 +694,7 @@ def test_invalid_shard_requests_fail_before_model_load(flags, message, capsys):
 def test_profiled_precision_menu_validates_once_for_multiple_residual_widths(
     decoder, search_inputs, monkeypatch
 ):
-    import quik.profile_selection as selection
+    import slatequant.profile_selection as selection
 
     profiles = profile_stock_inputs(
         decoder, search_inputs["fit_documents"], context_size=3
@@ -849,8 +849,8 @@ def test_profiled_budget_rejects_corruption_before_output(
 def test_imported_planner_shares_only_weights_and_matches_fully_isolated_passes(
     decoder, search_inputs, tmp_path, monkeypatch, metric, search
 ):
-    import quik.stock_budget as stock
-    from quik._model_copy import _copy_model
+    import slatequant.stock_budget as stock
+    from slatequant._model_copy import _copy_model
 
     search_inputs.update(ranking_metric=metric, search=search, require_checkpoint=True)
     with monkeypatch.context() as baseline:
@@ -1089,7 +1089,7 @@ def test_estimate_and_search_check_source_before_pricing_a_profile(
 def test_decoder_inventory_prices_menus_without_touching_tensor_values(
     decoder, monkeypatch
 ):
-    from quik import stock_import
+    from slatequant import stock_import
 
     plan = StockPrecisionPlan(
         {"full": None, "small": LayerCalibrationOptions(group_size=8, keep=2)}
@@ -1114,7 +1114,7 @@ def test_decoder_inventory_prices_menus_without_touching_tensor_values(
 def test_inventory_verifies_and_prices_the_same_source_in_one_pass(
     decoder, monkeypatch
 ):
-    from quik import stock_import
+    from slatequant import stock_import
 
     choices = {_TARGET: {"dense": None, "wide": LayerCalibrationOptions(bits=8)}}
     expected = estimate_stock_budget(decoder, layers=choices).report()

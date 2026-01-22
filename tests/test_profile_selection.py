@@ -6,7 +6,7 @@ import pytest
 import torch
 from torch import nn
 
-from quik import (
+from slatequant import (
     LayerCalibrationOptions,
     bind_input_profiles,
     calibrate_model,
@@ -94,7 +94,7 @@ def test_binding_rejects_invalid_or_unused_profile_requests(prepared, setting, r
 def test_validate_every_requested_layer_before_ranking_any_columns(
     prepared, monkeypatch
 ):
-    from quik import profile_selection
+    from slatequant import profile_selection
 
     model, profiles = prepared
 

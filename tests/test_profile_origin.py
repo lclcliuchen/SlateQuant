@@ -5,7 +5,7 @@ from dataclasses import replace
 
 import pytest
 
-from quik.profile_origin import ProfileOrigin
+from slatequant.profile_origin import ProfileOrigin
 
 SHA = "a" * 64
 

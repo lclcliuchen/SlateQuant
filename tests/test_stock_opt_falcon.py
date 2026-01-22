@@ -5,7 +5,7 @@ import pytest
 import torch
 from torch import nn
 
-from quik import (
+from slatequant import (
     LayerCalibrationOptions,
     PackedProjection,
     calibrate_model,
@@ -16,8 +16,8 @@ from quik import (
     save_model_checkpoint,
     save_sharded_model_checkpoint,
 )
-from quik.cli import main
-from quik.transformers_cli import _stock_config
+from slatequant.cli import main
+from slatequant.transformers_cli import _stock_config
 
 _MODES = ("opt", "falcon-mqa", "falcon-gqa", "falcon-mha-alibi")
 

@@ -5,7 +5,7 @@ import os
 import numpy as np
 import pytest
 
-from quik.cli import main
+from slatequant.cli import main
 
 
 @pytest.fixture

@@ -6,7 +6,7 @@ from hashlib import sha256
 
 import pytest
 
-from quik import inspect_model_checkpoint
+from slatequant import inspect_model_checkpoint
 
 
 def test_fit_uses_only_calibration_and_all_eight_plans_restore(

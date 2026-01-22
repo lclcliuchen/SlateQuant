@@ -8,7 +8,7 @@ use the two-layer byte model.
 ## Size the job from file headers
 
 ```sh
-quik inspect-stock dense > inventory.json
+slatequant inspect-stock dense > inventory.json
 ```
 
 The command binds file entries to a model on the PyTorch meta device.
@@ -53,7 +53,7 @@ you plan to retain.
 ## Verify the weights and reuse the result
 
 ```sh
-quik inspect-stock dense --verify-weights --details > stock-verified.json
+slatequant inspect-stock dense --verify-weights --details > stock-verified.json
 ```
 
 Verification streams each tensor, checks finite values and compares any
@@ -67,7 +67,7 @@ omits the hashes of the tensor values.
 import json
 from pathlib import Path
 
-from quik import load_stock_model
+from slatequant import load_stock_model
 
 checked = json.loads(Path("stock-verified.json").read_text(encoding="utf-8"))
 assert checked["payload_verified"]
@@ -106,6 +106,9 @@ import json
 from pathlib import Path
 
 
+from slatequant.stock_import import STOCK_SOURCE_SCHEMA
+
+
 def digest(value):
     encoded = json.dumps(
         value, ensure_ascii=True, sort_keys=True, separators=(",", ":"), allow_nan=False
@@ -119,7 +122,7 @@ assert report["config_sha256"] == digest(config)
 
 rows = sorted(report["tensors"], key=lambda row: row["names"])
 manifest = {
-    "schema": "quik-stock-source/1",
+    "schema": STOCK_SOURCE_SCHEMA,
     "config_sha256": digest(config),
     "tensors": [
         {key: row[key] for key in ("names", "dtype", "shape", "sha256")}

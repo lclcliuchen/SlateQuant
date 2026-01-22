@@ -26,16 +26,16 @@ export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
 export HF_HUB_OFFLINE=1
 python examples/train_byte_model.py examples/byte-corpus.txt byte-run --steps 32 --seed 1294
 cd byte-run
-quik pack-stock dense fit.jsonl packed \
+slatequant pack-stock dense fit.jsonl packed \
   --all-blocks --progressive --int8-down --context-size 64 \
   --max-rows 64 --bits 4 --activation-bits 4 --group-size 32 \
   --weight-method gptq --keep 2 --seed 1294 > fit-report.json
-quik score-stock packed dense/config.json heldout.jsonl \
+slatequant score-stock packed dense/config.json heldout.jsonl \
   --reference dense --workload byte-suffix --context-size 64 \
   --stride 32 > evaluation.json
-quik decode packed dense/config.json prompt.json \
+slatequant decode packed dense/config.json prompt.json \
   --max-new-tokens 4 > generation.jsonl
-quik benchmark-stock packed dense/config.json heldout.jsonl \
+slatequant benchmark-stock packed dense/config.json heldout.jsonl \
   --reference dense --workload fixed-prefix --prompt-length 16 \
   --max-targets 8 --warmup 1 --repeats 5 > timing.json
 ```
@@ -116,7 +116,7 @@ from pathlib import Path
 fit = json.loads(Path("fit-report.json").read_text(encoding="utf-8"))
 pin = ["--expect-checkpoint-sha256", fit["checkpoint_sha256"]]
 source = ["--expect-reference-sha256", fit["model_sha256"]]
-cli = [sys.executable, "-m", "quik"]
+cli = [sys.executable, "-m", "slatequant"]
 with tempfile.TemporaryDirectory() as work:
     shards = Path(work) / "checkpoint"
     subprocess.run([

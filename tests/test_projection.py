@@ -1,7 +1,12 @@
 import pytest
 import torch
 
-from quik import PackedProjection, ProjectionShape, projection, rank_residual_columns
+from slatequant import (
+    PackedProjection,
+    ProjectionShape,
+    projection,
+    rank_residual_columns,
+)
 
 
 def test_int4_packs_two_signed_values_per_byte_with_tail_padding():

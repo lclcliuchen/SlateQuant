@@ -10,7 +10,7 @@ import pytest
 import torch
 from torch import nn
 
-from quik import (
+from slatequant import (
     ProfileOrigin,
     load_input_profiles,
     profile_model_inputs,

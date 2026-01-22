@@ -8,10 +8,10 @@ Use dotted PyTorch child paths as the bundle keys. After loading the bundle,
 validate its targets before changing the model.
 
 ```python
-from quik import load_bundle, plan_projection_bindings
+from slatequant import load_bundle, plan_projection_bindings
 
 model.eval()
-plan = plan_projection_bindings(model, load_bundle("model.quik"))
+plan = plan_projection_bindings(model, load_bundle("model.sqpack"))
 for binding in plan.bindings:
     print(binding.name, binding.paths)
 plan.apply()
@@ -38,7 +38,7 @@ and calibration APIs handle that orientation using the original model
 paths. Install the `stock` extra to work with GPT-2.
 
 ```python
-from quik import LayerCalibrationOptions, calibrate_model, plan_projection_bindings
+from slatequant import LayerCalibrationOptions, calibrate_model, plan_projection_bindings
 
 path = "transformer.h.0.attn.c_attn"
 result = calibrate_model(
@@ -71,7 +71,7 @@ remaining registered parameters and buffers. Construct the same dense
 architecture, including its configuration and weight ties, before loading.
 
 ```python
-from quik.checkpoint import load_model_checkpoint, save_model_checkpoint
+from slatequant.checkpoint import load_model_checkpoint, save_model_checkpoint
 
 save_model_checkpoint("model.qmc", model)
 restored = load_model_checkpoint("model.qmc", build_same_dense_model())
@@ -100,20 +100,20 @@ and `load_bundle` for projection-only files.
 Save directly to a new shard directory or split an existing portable
 checkpoint. The shards contain the original checkpoint byte stream.
 The directory manifest records their order, sizes and SHA-256 hashes.
-QUIK publishes the complete directory with an atomic exclusive rename
+SlateQuant publishes the complete directory with an atomic exclusive rename
 after all shards have been written. The destination filesystem must
 support that operation.
 
 ```python
-from quik import load_model_checkpoint, save_sharded_model_checkpoint
+from slatequant import load_model_checkpoint, save_sharded_model_checkpoint
 
 save_sharded_model_checkpoint("model-shards", model, max_shard_bytes=64 * 1024**2)
 restored = load_model_checkpoint("model-shards", dense_template)
 ```
 
 ```sh
-python -m quik shard-checkpoint model.qmc model-shards --max-shard-bytes 67108864
-python -m quik inspect model-shards
+python -m slatequant shard-checkpoint model.qmc model-shards --max-shard-bytes 67108864
+python -m slatequant inspect model-shards
 ```
 
 The loader validates inventory, individual shard hashes, the complete
@@ -130,7 +130,7 @@ The command loads the portable checkpoint into the stock architecture
 and writes one JSON line per generated token.
 
 ```sh
-python -m quik decode model.qmc config.json prompt.json \
+python -m slatequant decode model.qmc config.json prompt.json \
   --max-new-tokens 16 --prefill-chunk-size 32
 ```
 
@@ -141,7 +141,7 @@ constructed or restored FP32 CPU model in evaluation mode.
 Pass `model-shards` in place of `model.qmc` to read a shard directory.
 
 ```python
-from quik import iter_cached_greedy, load_model_checkpoint
+from slatequant import iter_cached_greedy, load_model_checkpoint
 
 model = load_model_checkpoint("model.qmc", dense_template)
 for step in iter_cached_greedy(
@@ -164,7 +164,7 @@ per-step logits. It expects a single unpadded prompt.
 
 Stock Mistral uses its native sliding cache when `sliding_window` is set
 to at least two. In Transformers 4.57.6 a window of size `W` keeps up to
-`W - 1` prior token entries between calls. QUIK tracks the absolute
+`W - 1` prior token entries between calls. SlateQuant tracks the absolute
 position across eviction and compacts the retained cache backing
 tensors. `cached_tokens` reports the retained KV length, and `position`
 reports the absolute output position. The cache limit covers the

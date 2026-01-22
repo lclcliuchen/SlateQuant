@@ -4,7 +4,7 @@ import pytest
 import torch
 from torch import nn
 
-from quik import (
+from slatequant import (
     PackedProjection,
     evaluate_calibrated_causal_lm,
     evaluate_calibrated_model,

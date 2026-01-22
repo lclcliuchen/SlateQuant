@@ -30,9 +30,9 @@ raw = "".join(
 )
 Path("answers.jsonl.gz").write_bytes(gzip.compress(raw.encode("utf-8"), mtime=0))
 PY
-quik prepare-text answers.jsonl.gz answers.tokens \
+slatequant prepare-text answers.jsonl.gz answers.tokens \
   --config dense/config.json --utf8-bytes > answers.json
-quik score-stock packed dense/config.json answers.tokens \
+slatequant score-stock packed dense/config.json answers.tokens \
   --reference dense --workload answers --context-size 8 --stride 4 > answer-score.json
 ```
 
@@ -44,7 +44,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from quik import LocalTokenizer, iter_causal_windows, iter_stock_token_documents
+from slatequant import LocalTokenizer, iter_causal_windows, iter_stock_token_documents
 
 token_file = Path("answers.tokens")
 report = json.loads(Path("answers.json").read_text(encoding="utf-8"))
@@ -70,7 +70,7 @@ still reads the full context. Each selected target competes against every
 vocabulary ID, even when one logit row exceeds the byte budget.
 
 ```sh
-quik score-stock packed dense/config.json answers.tokens \
+slatequant score-stock packed dense/config.json answers.tokens \
   --reference dense --workload answers --context-size 8 --stride 4 \
   --max-logit-bytes 1536 > answer-blocks.json
 ```
@@ -151,7 +151,7 @@ including when a second producer creates it during the run.
 
 The default limits are 1 GiB of decompressed source, 64 MiB of tokenizer
 JSON, 16 MiB per source or output line, 1,048,576 tokens per document
-including markers and 8 GiB of total output. See `quik prepare-text --help`
+including markers and 8 GiB of total output. See `slatequant prepare-text --help`
 for independent overrides. An all-empty result is rejected. If the report
 has tokens but zero targets, check the document lengths and prompt offsets
 before scoring. The count assumes all windows are consumed.

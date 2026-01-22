@@ -1,8 +1,8 @@
 import pytest
 import torch
 
-from quik import PackedProjection
-from quik._packing import pack_codes, signed_codes
+from slatequant import PackedProjection
+from slatequant._packing import pack_codes, signed_codes
 
 
 def test_signed_nibbles_round_trip_every_strided_byte_value():

@@ -4,13 +4,13 @@ import json
 
 import pytest
 
-from quik import (
+from slatequant import (
     TokenSplit,
     inspect_stock_model,
     load_input_profiles,
     split_token_documents,
 )
-from quik.cli import main
+from slatequant.cli import main
 
 
 @pytest.mark.parametrize(

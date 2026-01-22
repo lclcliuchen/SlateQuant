@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-import quik
+import slatequant
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
@@ -21,7 +21,7 @@ def test_cpu_calibration_experiment_checks_fit_and_held_out_rows(
     tmp_path, sparsity, feedback, selection
 ):
     paths = [
-        str(Path(quik.__file__).resolve().parents[1]),
+        str(Path(slatequant.__file__).resolve().parents[1]),
         os.environ.get("PYTHONPATH"),
     ]
     completed = subprocess.run(

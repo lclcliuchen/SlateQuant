@@ -6,7 +6,7 @@ from io import BytesIO
 
 import pytest
 
-from quik import (
+from slatequant import (
     CausalDocument,
     LocalTokenizer,
     TextFormat,
@@ -16,7 +16,7 @@ from quik import (
     iter_stock_token_documents,
     prepare_text_documents,
 )
-from quik.text_preparation import _TokenWriter
+from slatequant.text_preparation import _TokenWriter
 
 
 def test_canonical_records_round_trip_through_the_stock_scorer(tmp_path):

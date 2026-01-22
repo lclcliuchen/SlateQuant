@@ -1,10 +1,10 @@
-# QUIK 2
+# SlateQuant
 
 Pack linear layers into grouped INT4 or INT8 codes, keep sensitive input
 channels in floating point and measure the error against a dense reference.
-Use the same bundle on a CPU or an NVIDIA GPU. For a full decoder, QUIK can
-calibrate local Safetensors, save the model in shards, compare next-token
-loss and stream greedy decoding.
+Run the same bundle on a CPU or an NVIDIA GPU. For a full decoder,
+SlateQuant calibrates local Safetensors, writes sharded checkpoints and
+measures how much each compressed layer changes the next-token distribution.
 
 ## Start here
 
@@ -37,7 +37,7 @@ From the project root, use Python 3.10 or newer with PyTorch.
 
 ```sh
 python -m pip install .
-quik --help
+slatequant --help
 ```
 
 For local tokenizer JSON files alone, install `python -m pip install '.[text]'`.
@@ -45,6 +45,9 @@ For local model import, token scoring and decoding, install
 `python -m pip install '.[stock]'`. CUDA kernels use the matching CuPy extra
 and an NVIDIA toolkit. The [CUDA guide](docs/cuda.md) lists the device
 requirements for individual paths.
+
+Use `import slatequant` in Python or `python -m slatequant` from a shell.
+The examples use the optional `.sqpack` suffix for projection bundles.
 
 ## Measure a packed layer
 
@@ -55,7 +58,7 @@ the fit.
 
 ```python
 import torch
-from quik import calibrate_projection, evaluate_projection
+from slatequant import calibrate_projection, evaluate_projection
 
 rng = torch.Generator().manual_seed(1294)
 weight = torch.randn(32, 128, generator=rng)
@@ -89,10 +92,10 @@ token IDs. The commands below assume the model supports 128 tokens per
 window. Choose a new output path.
 
 ```sh
-quik pack-stock dense fit.jsonl packed \
+slatequant pack-stock dense fit.jsonl packed \
   --all-blocks --int8-down --bits 4 --activation-bits 4 \
   --context-size 128 --max-rows 64 --weight-method gptq
-quik score-stock packed dense/config.json heldout.jsonl \
+slatequant score-stock packed dense/config.json heldout.jsonl \
   --reference dense --workload validation --context-size 128 --stride 64
 ```
 
@@ -111,16 +114,13 @@ streaming generation.
 ## Choose a representation
 
 - Use a projection bundle when a caller owns the surrounding model and
-  supplies its activations. `quik inspect` reports the stored projections.
+  supplies its activations. `slatequant inspect` reports the stored projections.
 - Use a full model checkpoint when the remaining dense tensors must travel
   with the packed layers. Restore it with an architecture-compatible template.
 - Use a sharded model checkpoint for bounded file sizes. Keep its index and
   payloads together. Each payload is verified during loading.
 
-The [original QUIK implementation](https://github.com/IST-DASLab/QUIK)
-uses different APIs and checkpoint formats. Load first-generation
-checkpoints with the matching implementation. See [LICENSE](LICENSE) for
-the terms distributed with this project.
+See [LICENSE](LICENSE) for the terms distributed with this project.
 
 ## Verify the installation
 
@@ -137,5 +137,5 @@ On an NVIDIA host, require the CUDA tests to run and fail if the device is
 unavailable.
 
 ```sh
-QUIK_REQUIRE_CUDA=1 python -m pytest -q -m cuda
+SLATEQUANT_REQUIRE_CUDA=1 python -m pytest -q -m cuda
 ```

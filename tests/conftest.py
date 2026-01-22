@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from quik import inspect_stock_model
+from slatequant import inspect_stock_model
 
 
 @pytest.fixture

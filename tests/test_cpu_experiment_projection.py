@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 import torch
 
-import quik
+import slatequant
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
@@ -42,7 +42,10 @@ def test_cpu_projection_experiment_reports_measured_cpu_paths(tmp_path):
             "2",
         ],
         cwd=tmp_path,
-        env={**os.environ, "PYTHONPATH": str(Path(quik.__file__).resolve().parents[1])},
+        env={
+            **os.environ,
+            "PYTHONPATH": str(Path(slatequant.__file__).resolve().parents[1]),
+        },
         capture_output=True,
         text=True,
         timeout=40,
@@ -86,7 +89,7 @@ def test_cpu_experiment_distinguishes_signed_zero_and_restores_backend_state():
         negative
     )
 
-    from quik import _cpu
+    from slatequant import _cpu
 
     original = _cpu._NATIVE_ROWS
     with pytest.raises(RuntimeError, match="test operation"):

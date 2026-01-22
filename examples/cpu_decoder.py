@@ -16,7 +16,7 @@ from cpu_experiment import (
     torch_backend,
 )
 
-from quik import (
+from slatequant import (
     PackedProjection,
     StockBlockPlan,
     benchmark_cached_continuation,
@@ -24,9 +24,9 @@ from quik import (
     load_verified_stock_model,
     plan_projection_bindings,
 )
-from quik._model_copy import _copy_model
-from quik.benchmark import _counts
-from quik.transformers_cli import _PROMPT_LIMIT, _json_file
+from slatequant._model_copy import _copy_model
+from slatequant.benchmark import _counts
+from slatequant.transformers_cli import _PROMPT_LIMIT, _json_file
 
 FIXTURE_CONTEXT = 256
 

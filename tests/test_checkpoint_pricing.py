@@ -7,18 +7,18 @@ import pytest
 import torch
 from torch import nn
 
-from quik import (
+from slatequant import (
     LayerCalibrationOptions,
     PackedProjection,
     inspect_stock_model,
     plan_projection_bindings,
     save_model_checkpoint,
 )
-from quik.budget import _option_mapping, _precision_layout
-from quik.checkpoint import _module_groups, _tensor_inventory
-from quik.checkpoint_pricing import _checkpoint_menu, _resolve_assignment
-from quik.cli import main
-from quik.transformers_cli import _template_bytes
+from slatequant.budget import _option_mapping, _precision_layout
+from slatequant.checkpoint import _module_groups, _tensor_inventory
+from slatequant.checkpoint_pricing import _checkpoint_menu, _resolve_assignment
+from slatequant.cli import main
+from slatequant.transformers_cli import _template_bytes
 
 
 def _decoder(device):
@@ -245,7 +245,7 @@ def test_precision_estimate_must_include_all_fixed_storage(device):
 
 
 def test_live_size_check_honors_the_exact_tensor_limit(tmp_path):
-    from quik.checkpoint import _model_checkpoint_bytes
+    from slatequant.checkpoint import _model_checkpoint_bytes
 
     model = _choice_stack("cpu", True)
     projection = PackedProjection.from_linear(model[1], bits=4, group_size=8)

@@ -2,7 +2,12 @@ import pytest
 import torch
 from torch import nn
 
-from quik import PackedProjection, load_bundle, plan_projection_bindings, save_bundle
+from slatequant import (
+    PackedProjection,
+    load_bundle,
+    plan_projection_bindings,
+    save_bundle,
+)
 
 
 class TinyModel(nn.Module):

@@ -24,12 +24,21 @@ def test_repeated_blocks_are_all_run_in_order(tmp_path):
 
 def test_decoder_guides_reject_report_collisions_across_pages():
     pages = {name: [] for name in guides["DECODER_GUIDES"]}
-    pages["stock-models.md"] = [("sh", "quik pack-stock dense fit packed > fit.json")]
-    pages["stock-inspection.md"] = [("sh", "quik inspect-stock dense > inventory.json")]
-    pages["benchmarks.md"] = [("sh", "cd bench-run\nquik benchmark layer > fit.json")]
+    pages["stock-models.md"] = [
+        ("sh", "slatequant pack-stock dense fit packed > fit.json")
+    ]
+    pages["stock-inspection.md"] = [
+        ("sh", "slatequant inspect-stock dense > inventory.json")
+    ]
+    pages["benchmarks.md"] = [
+        ("sh", "cd bench-run\nslatequant benchmark layer > fit.json")
+    ]
     guides["check_decoder_reports"](pages)
     pages["checkpoint-inspection.md"] = [
-        ("sh", "quik inspect-checkpoint packed \\\n  --details > 'inventory.json'")
+        (
+            "sh",
+            "slatequant inspect-checkpoint packed \\\n  --details > 'inventory.json'",
+        )
     ]
     with pytest.raises(ValueError, match="stock-inspection.md output inventory.json"):
         guides["check_decoder_reports"](pages)
@@ -40,7 +49,7 @@ def test_decoder_guides_reject_report_collisions_across_pages():
     [
         ("sh", "cd ..", "Unexpected command"),
         ("sh", "python ../examples/not_a_guide.py", "Unexpected command"),
-        ("sh", "quik score-stock > ../outside", "report filename"),
+        ("sh", "slatequant score-stock > ../outside", "report filename"),
         ("sh", "python - <<'PY'\nprint(1)", "Unclosed"),
         ("bash", "echo skip", "language"),
     ],

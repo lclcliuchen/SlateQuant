@@ -6,7 +6,7 @@ import pytest
 import torch
 from torch import nn
 
-from quik import (
+from slatequant import (
     PackedProjection,
     calibrate_projection,
     evaluate_projection,
@@ -14,8 +14,8 @@ from quik import (
     plan_projection_bindings,
     save_bundle,
 )
-from quik._packing import sparse_positions
-from quik.cli import main
+from slatequant._packing import sparse_positions
+from slatequant.cli import main
 
 
 def _pruned_reference(weight, residual_columns):
@@ -116,7 +116,7 @@ def test_sparse_cpu_matches_independently_pruned_dense_integer_reference(
     generator = torch.Generator().manual_seed(454)
     outputs, inputs = shape
     if outputs == 70:
-        monkeypatch.setattr("quik.projection._SPARSE_TILE_ELEMENTS", 128)
+        monkeypatch.setattr("slatequant.projection._SPARSE_TILE_ELEMENTS", 128)
     residual = (0, inputs - 1) if inputs > 1 else ()
     weight = torch.randn(shape, generator=generator)
     values = torch.randn(2, 37, inputs * 2, generator=generator)[..., ::2]

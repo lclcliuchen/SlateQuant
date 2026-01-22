@@ -4,7 +4,7 @@ from copy import deepcopy
 import pytest
 import torch
 
-from quik import (
+from slatequant import (
     PackedProjection,
     benchmark_cached_continuation,
     checkpoint,
@@ -15,7 +15,7 @@ from quik import (
     save_model_checkpoint,
     save_sharded_model_checkpoint,
 )
-from quik.cli import main
+from slatequant.cli import main
 
 
 def fixture(architecture):

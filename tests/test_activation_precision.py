@@ -6,7 +6,7 @@ import pytest
 import torch
 from torch import nn
 
-from quik import (
+from slatequant import (
     LayerCalibrationOptions,
     PackedProjection,
     ProjectionShape,
@@ -15,7 +15,7 @@ from quik import (
     load_bundle,
     save_bundle,
 )
-from quik.projection import _grouped_activation_codes
+from slatequant.projection import _grouped_activation_codes
 
 
 def _activation_reference(values, bits, mode):
