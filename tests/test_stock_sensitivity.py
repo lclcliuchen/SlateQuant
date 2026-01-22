@@ -490,3 +490,52 @@ def test_cli_writes_only_a_ranked_choice_and_never_overwrites(
     attempt = capsys.readouterr()
     assert "already exists" in attempt.err and not attempt.out
     assert inspect_model_checkpoint(output) == saved
+
+
+@pytest.mark.parametrize("shard_bytes", [None, 2048])
+def test_delayed_bad_record_and_wrong_live_price_leave_no_partial_export(
+    tmp_path, shard_bytes, monkeypatch
+):
+    from quik import stock_sensitivity
+
+    files, options = _inputs(tmp_path)
+    output = tmp_path / "winner"
+    options.update(output=output, output_shard_bytes=shard_bytes)
+    initial = set(tmp_path.iterdir())
+    valid = files[2].read_bytes()
+    files[2].write_bytes(valid + b"[1,44]\n")
+    with pytest.raises(ValueError, match="line 3"):
+        analyze_stock_sensitivity(*files, **options)
+    assert set(tmp_path.iterdir()) == initial
+    files[2].write_bytes(valid)
+    monkeypatch.setattr(
+        stock_sensitivity, "_model_checkpoint_bytes", lambda *a, **kw: 1
+    )
+    with pytest.raises(RuntimeError, match="measured price"):
+        analyze_stock_sensitivity(*files, **options)
+    assert set(tmp_path.iterdir()) == initial
+
+
+@pytest.mark.parametrize("shard_bytes", [None, 2048])
+def test_concurrent_writer_keeps_its_file_if_it_wins_during_scoring(
+    tmp_path, shard_bytes, monkeypatch
+):
+    from quik import stock_sensitivity
+
+    files, options = _inputs(tmp_path)
+    output = tmp_path / "winner"
+    original = stock_sensitivity._evaluate_windows
+
+    def competing_writer(*args, **kwargs):
+        score = original(*args, **kwargs)
+        output.write_bytes(b"existing data")
+        return score
+
+    monkeypatch.setattr(stock_sensitivity, "_evaluate_windows", competing_writer)
+    initial = set(tmp_path.iterdir())
+    with pytest.raises(FileExistsError):
+        analyze_stock_sensitivity(
+            *files, **options, output=output, output_shard_bytes=shard_bytes
+        )
+    assert output.read_bytes() == b"existing data"
+    assert set(tmp_path.iterdir()) == initial | {output}
