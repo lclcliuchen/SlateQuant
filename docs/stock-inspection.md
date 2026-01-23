@@ -139,7 +139,7 @@ the input corpus, package versions or a packed output checkpoint.
 
 ## Shard generations
 
-A Safetensors index can point to a complete Tensorizer export. The
+A Safetensors index can point to a complete TorchArchive export. The
 directory name is `model-shards-` followed by 64 lowercase hex digits.
 Its members run from `model-00001-of-00004.safetensors` through
 `model-00004-of-00004.safetensors` for a four-file export. Every member

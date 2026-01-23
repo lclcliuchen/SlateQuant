@@ -1,4 +1,4 @@
-"""Repackage a pinned sharded decoder through a verified Tensorizer archive."""
+"""Repackage a pinned sharded decoder through a verified TorchArchive archive."""
 
 import argparse
 import json
@@ -37,7 +37,7 @@ def _check_exchange(before, after, original, rebuilt):
 
 
 def _round_trip(source, staging, before, budget, compression):
-    from tensorizer import (
+    from torcharchive import (
         ArchiveReader,
         export_safetensors_index,
         fingerprint_safetensors_index,

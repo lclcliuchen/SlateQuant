@@ -9,13 +9,13 @@ before scoring either one on held-out text.
 ## Prepare the environment
 
 Use Python 3.11 or newer in an isolated environment. Install the local
-hlb-gpt 2 project with its `stock` extra and the local Tensorizer 3 project.
+hlb-gpt 2 project with its `stock` extra and the local TorchArchive 3 project.
 The command below assumes all three checkouts share one parent directory.
 Run from the SlateQuant root. These additional projects are needed for this
 example only.
 
 ```sh
-python -m pip install '.[stock]' '../hlb-gpt[stock]' ../tensorizer
+python -m pip install '.[stock]' '../hlb-gpt[stock]' ../torcharchive
 ```
 
 For an existing stock model without these two projects, start with the
@@ -84,7 +84,7 @@ regions. For separate documents with duplicate handling, see
 ## Interpret the comparison
 
 [Weight transfer](../examples/transfer_stock_weights.py) reopens a
-compressed Tensorizer archive, emits a new Safetensors index, compares
+compressed TorchArchive archive, emits a new Safetensors index, compares
 each named tensor hash and verifies the logical model identity. A 49,152
 byte shard budget here applies to tensor payloads. The directory limit
 used during ranking applies to a complete SlateQuant model with its manifest.

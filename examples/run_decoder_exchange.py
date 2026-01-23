@@ -138,7 +138,7 @@ def run(corpus, directory, *, budgets, steps, seed):
         name: version(name)
         for name in (
             "hlb-gpt",
-            "tensorizer",
+            "torcharchive",
             "slatequant",
             "torch",
             "transformers",

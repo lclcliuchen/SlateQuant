@@ -15,7 +15,7 @@ For existing datasets, read the [version 3 storage and partition changes](docs/f
 | Fit one linear layer and select an activation format | [Projection packing](docs/projections.md) |
 | Run an offline GPT-2, Llama, Mistral, OPT or Falcon workflow | [Stock decoder guide](docs/stock-models.md) |
 | Find the largest changes in next-token probabilities | [Distribution comparison](docs/distribution-comparison.md) |
-| Train two byte decoders and check a Tensorizer round trip under disk budgets | [Decoder exchange](docs/decoder-exchange.md) |
+| Train two byte decoders and check a TorchArchive round trip under disk budgets | [Decoder exchange](docs/decoder-exchange.md) |
 | Size a decoder before allocating weights and verify a saved model digest | [Stock model inspection](docs/stock-inspection.md) |
 | Check a packed model and locate tensor bytes across shards | [Checkpoint inspection](docs/checkpoint-inspection.md) |
 | Convert text and score just the answer | [Text preparation](docs/text-data.md) |

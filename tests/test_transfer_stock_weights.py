@@ -1,4 +1,4 @@
-"""Check Tensorizer handoff constraints without importing optional codecs."""
+"""Check TorchArchive handoff constraints without importing optional codecs."""
 
 import hashlib
 import runpy

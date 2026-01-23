@@ -164,7 +164,7 @@ def _member_name(name):
 
 
 def _check_members(groups):
-    """Accept flat shards or exactly one complete Tensorizer generation."""
+    """Accept flat shards or exactly one complete TorchArchive generation."""
     if all(_member_name(name) for name in groups):
         return
     folder, _, _ = next(iter(groups)).partition("/")

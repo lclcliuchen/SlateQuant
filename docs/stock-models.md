@@ -151,7 +151,7 @@ retains. A full scan can also check the tensors against a known digest.
 
 Supply a local directory with a `config.json` and either `model.safetensors`
 or a `model.safetensors.index.json` with its listed shards. Use flat shards
-beside the index or one [complete Tensorizer generation](stock-inspection.md#shard-generations).
+beside the index or one [complete TorchArchive generation](stock-inspection.md#shard-generations).
 The reader validates the tensor names, shape, dtype,
 region boundaries and shared weights against the model definition before
 returning an evaluation-mode CPU model. Narrow floating data may be widened
