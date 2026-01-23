@@ -45,7 +45,7 @@ _SPARSE_TILE_ELEMENTS = 1 << 18
 _SPARSE_INT8_OUTPUT_TILE = 512
 _SPARSE_INT8_ROW_TILE = 128
 _PACKED_VALIDATION_TILE_ELEMENTS = 1 << 18
-_PACKED_STATE_METADATA = "quik_packed_projection"
+_PACKED_STATE_METADATA = "slatequant_packed_projection"
 _PACKED_STATE_BUFFERS = (
     "codes",
     "scales",

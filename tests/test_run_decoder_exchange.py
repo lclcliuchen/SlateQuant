@@ -103,7 +103,7 @@ def test_report_hash_is_required_before_reopening_files(tmp_path, byte_examples)
     path.write_text(
         json.dumps(
             {
-                "schema": "quik-decoder-exchange/1",
+                "schema": "slatequant-decoder-exchange/1",
                 "settings": {},
                 "decoders": {"../other": {}},
             }

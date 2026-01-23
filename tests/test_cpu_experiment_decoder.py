@@ -46,7 +46,7 @@ def _run(directory, *options):
 
 
 def _check_report(report, prompt_length):
-    assert report["schema"] == "quik-cpu-decoder-experiment/1"
+    assert report["schema"] == "slatequant-cpu-decoder-experiment/1"
     assert report["environment"]["device"] == "cpu"
     assert report["environment"]["num_threads"] == 1
     assert report["exact_backend_scores"] == 3

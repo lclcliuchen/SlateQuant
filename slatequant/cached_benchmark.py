@@ -152,7 +152,7 @@ def benchmark_cached_continuation(
                     samples[name].append(durations)
     identity = dumps([prompt, targets], separators=(",", ":")).encode("ascii")
     report = {
-        "schema": "quik-cached-continuation/1",
+        "schema": "slatequant-cached-continuation/1",
         "environment": _environment(torch.device("cpu")),
         "workload": workload,
         "model_type": model.config.model_type,

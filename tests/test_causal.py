@@ -183,7 +183,7 @@ def test_paired_local_lm_matches_independent_prefix_oracle_after_archive_roundtr
         "head": LayerCalibrationOptions(bits=8, group_size=4),
     }
     fitted = calibrate_model(model, options, calibration, max_rows=16, seed=17)
-    path = tmp_path / "lm.quik"
+    path = tmp_path / "lm.sqpack"
     save_bundle(path, fitted.projections)
     restored = load_bundle(path)
     documents = [

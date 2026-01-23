@@ -172,7 +172,7 @@ def inspect_stock_model(
         path, max_template_bytes=max_template_bytes, max_tensor_bytes=max_tensor_bytes
     ) as (directory, source, model, state, binding_counts):
         report = {
-            "schema": "quik-stock-inspection/1",
+            "schema": "slatequant-stock-inspection/1",
             "model_type": model.config.model_type,
             "attention_implementation": model.config._attn_implementation,
             "config_sha256": source.config_sha256,

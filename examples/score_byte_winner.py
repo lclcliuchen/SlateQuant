@@ -14,7 +14,10 @@ def replay(training, source, candidates, selection, *, expected_sha256):
     if not expected_sha256:
         raise ValueError("Provide the selection SHA-256 from the ranking run")
     chosen, digest = read_json(selection, 1 << 20, expected_sha256=expected_sha256)
-    if not isinstance(chosen, dict) or chosen.get("schema") != "quik-byte-selection/1":
+    if (
+        not isinstance(chosen, dict)
+        or chosen.get("schema") != "slatequant-byte-selection/1"
+    ):
         raise ValueError("Unsupported byte selection")
     limits = chosen.get("limits")
     if not isinstance(limits, dict) or set(limits) != {
@@ -52,7 +55,7 @@ def evaluate(training, source, candidates, selection, *, expected_sha256):
         checkpoint=chosen["checkpoint_sha256"],
     )
     return {
-        "schema": "quik-byte-evaluation/1",
+        "schema": "slatequant-byte-evaluation/1",
         "family": chosen["family"],
         "selection_sha256": digest,
         "training_sha256": chosen["training_sha256"],

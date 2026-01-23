@@ -355,7 +355,9 @@ def save_stock_model(
     fields = _checked_fields(model, constructor, config)
     parts = _partition(fields, max_shard_bytes, maximum)
     total = sum(part.payload for part in parts)
-    with TemporaryDirectory(dir=destination.parent, prefix=".quik-stock-") as folder:
+    with TemporaryDirectory(
+        dir=destination.parent, prefix=".slatequant-stock-"
+    ) as folder:
         stage = Path(folder)
         files = (_write_file(stage / "config.json", [data], len(data)),)
         files += _write_weights(stage, parts)

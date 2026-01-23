@@ -227,7 +227,7 @@ def run(args):
         timing = measure(timed, warmup=warmup, repeats=repeats, rows=args.rows)
 
     return {
-        "schema": "quik-cpu-qkv-experiment/1",
+        "schema": "slatequant-cpu-qkv-experiment/1",
         "environment": {**environment(), "transformers": transformers.__version__},
         "fixture": {
             "seed": args.seed,

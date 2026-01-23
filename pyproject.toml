@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "slatequant"
-version = "2.0.0"
+version = "3.0.0"
 description = "Packed INT4 and INT8 mixed-precision projections for CPU and NVIDIA CUDA"
 readme = "README.md"
 requires-python = ">=3.10"

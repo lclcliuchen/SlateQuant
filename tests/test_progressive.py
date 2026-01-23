@@ -128,7 +128,7 @@ def test_grouped_fit_matches_independent_sequential_array_reference_and_reload(
     for name, actual in model.state_dict().items():
         torch.testing.assert_close(actual, source[name], atol=0, rtol=0)
 
-    archive = tmp_path / "progressive.quik"
+    archive = tmp_path / "progressive.sqpack"
     save_bundle(archive, result.projections)
     restored = deepcopy(model).eval()
     plan_projection_bindings(restored, load_bundle(archive)).apply()

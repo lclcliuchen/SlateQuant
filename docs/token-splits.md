@@ -40,7 +40,7 @@ slatequant prepare-text sums.jsonl sums.tokens \
 slatequant split-tokens sums.tokens parts --config dense/config.json \
   --shares 6 2 2 --seed 1024 > split.json
 slatequant verify-token-split parts \
-  --expect-manifest-sha256 696e8f6eeace48869ec0f047883900b0c73a0f2b579e18da6a1c0f4d4e46e352 \
+  --expect-manifest-sha256 ed2a65918e7b8fa6a940a86ea3f19833ea93fc9fb5b271c8d9c5131fd8f824d3 \
   > verified.json
 ```
 
@@ -74,23 +74,23 @@ for role, name in report["files"].items():
         assert owners.setdefault(ids, role) == role
 assert len(owners) == 60 and report["input_lines"] == 61
 assert {key: value["documents"] for key, value in report["outputs"].items()} == {
-    "fit": 42, "ranking": 10, "held_out": 9,
+    "fit": 36, "ranking": 13, "held_out": 12,
 }
 ```
 
 ## Pool disjoint windows
 
-Collect the first 20 fit windows and the remaining 22 in separate runs.
+Collect the first 20 fit windows and the remaining 16 in separate runs.
 Each command checks the full split. Only the requested windows reach
 the decoder. The second command asks for up to 64 windows and records
 where the input actually ends. The ranges refer to the fit file alone.
 
 ```sh
 slatequant profile-stock dense sums-first.ap --token-split parts \
-  --expect-split-sha256 696e8f6eeace48869ec0f047883900b0c73a0f2b579e18da6a1c0f4d4e46e352 \
+  --expect-split-sha256 ed2a65918e7b8fa6a940a86ea3f19833ea93fc9fb5b271c8d9c5131fd8f824d3 \
   --block 0 --smoothing-only --context-size 32 --max-windows 20 > sums-first.json
 slatequant profile-stock dense sums-last.ap --token-split parts \
-  --expect-split-sha256 696e8f6eeace48869ec0f047883900b0c73a0f2b579e18da6a1c0f4d4e46e352 \
+  --expect-split-sha256 ed2a65918e7b8fa6a940a86ea3f19833ea93fc9fb5b271c8d9c5131fd8f824d3 \
   --block 0 --smoothing-only --context-size 32 --start-window 20 \
   --max-windows 64 > sums-last.json
 slatequant merge-profiles sums.ap sums-first.ap sums-last.ap > sums-profile.json
@@ -108,10 +108,10 @@ def read(name):
     return json.loads(Path(name).read_bytes())
 
 assert read("sums-first.json")["window_ranges"] == [[0, 20]]
-assert read("sums-last.json")["window_ranges"] == [[20, 42]]
+assert read("sums-last.json")["window_ranges"] == [[20, 36]]
 pooled = read("sums-profile.json")
 assert pooled == read("sums-inspected.json")
-assert pooled["window_ranges"] == [[0, 42]]
+assert pooled["window_ranges"] == [[0, 36]]
 model_id = inspect_stock_model("dense", verify_weights=True)["model_sha256"]
 assert pooled["model_sha256"] == model_id
 assert all(item.origin.model_sha256 == model_id for item in load_input_profiles("sums.ap").values())
@@ -122,7 +122,7 @@ whole = profile_stock_inputs(
 )
 for name, item in load_input_profiles("sums.ap").items():
     assert item.origin == whole[name].origin
-    assert item.origin.windows == item.calls == 42
+    assert item.origin.windows == item.calls == 36
     assert torch.equal(item.peaks, whole[name].peaks)
     torch.testing.assert_close(item.rms, whole[name].rms, rtol=1e-12, atol=0)
 ```
@@ -150,13 +150,13 @@ slatequant estimate-stock dense --with-source \
   --menu sums-menu.json --layer transformer.h.0.attn.c_attn \
   --input-profile sums.ap > sums-estimate.json
 slatequant budget-stock dense --token-split parts \
-  --expect-split-sha256 696e8f6eeace48869ec0f047883900b0c73a0f2b579e18da6a1c0f4d4e46e352 \
+  --expect-split-sha256 ed2a65918e7b8fa6a940a86ea3f19833ea93fc9fb5b271c8d9c5131fd8f824d3 \
   --menu sums-menu.json --layer transformer.h.0.attn.c_attn \
   --input-profile sums.ap --max-model-bytes 150000 \
   --search joint --max-trials 2 --seed 1294 --workload sums \
   --context-size 32 --max-windows 64 --output sums.qmc > sums-search.json
 slatequant score-stock sums.qmc dense/config.json --token-split parts \
-  --expect-split-sha256 696e8f6eeace48869ec0f047883900b0c73a0f2b579e18da6a1c0f4d4e46e352 \
+  --expect-split-sha256 ed2a65918e7b8fa6a940a86ea3f19833ea93fc9fb5b271c8d9c5131fd8f824d3 \
   --reference dense --workload sums --context-size 32 \
   --max-logit-bytes 1536 > sums-score.json
 ```
@@ -181,18 +181,18 @@ assert estimate["source"]["input_profiles"] == plan["input_profiles"]
 assert estimate["minimum_model_bytes"] == plan["minimum_model_bytes"]
 assert estimate["maximum_model_bytes"] >= plan["measured_model_bytes"]
 assert plan["checkpoint_sha256"] == score["checkpoint_sha256"]
-assert plan["input_profiles"]["window_ranges"] == [[0, 42]]
+assert plan["input_profiles"]["window_ranges"] == [[0, 36]]
 assert plan["input_profiles"]["token_split_sha256"] == profile["token_split_sha256"]
 assert plan["input_profiles"]["model_sha256"] == profile["model_sha256"]
-assert profile["layers"]["transformer.h.0.attn.c_attn"]["rows"] == 530
+assert profile["layers"]["transformer.h.0.attn.c_attn"]["rows"] == 457
 assert plan["status"] == "selected" and plan["checkpoint"]["published"]
 assert plan["search_complete"] and len(plan["trials"]) == 2
 assert plan["streams"]["fit"]["tokens"] == split["outputs"]["fit"]["tokens"]
 for role in ("ranking", "held_out"):
     assert plan["streams"][role]["targets"] == split["outputs"][role]["scored_tokens"]
 assert score["token_split_role"] == "held_out"
-assert score["documents"] == 9
-assert score["scored_tokens"] == plan["streams"]["held_out"]["targets"] == 17
+assert score["documents"] == 12
+assert score["scored_tokens"] == plan["streams"]["held_out"]["targets"] == 26
 assert score["logit_blocks"]["peak_logit_bytes"] <= 1536
 print(plan["allocation"], score["comparison"]["mean_nll_delta"])
 ```
@@ -206,7 +206,7 @@ for the next final measurement.
 
 The same two profiles cover all direct consumers of the block's normalization
 layers. The following independent [smoothing check](stock-smoothing.md)
-compares all vocabulary entries at each of the 17 held-out target positions.
+compares all vocabulary entries at each of the 26 held-out target positions.
 The calibration file pins the split and the original decoder automatically.
 Only the dense source and the saved profile enter the channel calculation.
 
@@ -224,8 +224,8 @@ report = json.loads(Path("sums-balanced.json").read_bytes())
 fit = report["profile_origin"]
 check = report["validation"]
 assert fit["model_sha256"] == json.loads(Path("sums-profile.json").read_bytes())["model_sha256"]
-assert fit["token_split_role"] == "fit" and fit["window_ranges"] == [[0, 42]]
-assert check["token_split_role"] == "held_out" and check["scored_tokens"] == 17
+assert fit["token_split_role"] == "fit" and fit["window_ranges"] == [[0, 36]]
+assert check["token_split_role"] == "held_out" and check["scored_tokens"] == 26
 assert check["token_split_sha256"] == fit["token_split_sha256"]
 assert report["status"] == "exported" and check["outside_tolerance"] == 0
 ```
@@ -262,7 +262,7 @@ answers to one question or alternate encodings must stay in the same set.
 The routing rule detects exact token sequences only.
 
 Use `TokenSplit.role(document)` to reproduce the assignment. The router
-hashes a fixed version tag, the unsigned little-endian 64-bit seed and
+hashes the ASCII tag `slatequant.tokens.v1` followed by one zero byte, the unsigned little-endian 64-bit seed and
 the token IDs as signed little-endian 64-bit integers. Interpret the first
 eight bytes of SHA-256 as an unsigned big-endian integer. Multiply by the
 sum of the three shares and shift right by 64. The resulting integer falls

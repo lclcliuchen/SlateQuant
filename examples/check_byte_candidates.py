@@ -122,7 +122,10 @@ def check(directory, *, expected_sha256=None):
     report, digest = read_json(
         directory / "candidates.json", 1 << 20, expected_sha256=expected_sha256
     )
-    if not isinstance(report, dict) or report.get("schema") != "quik-byte-candidates/1":
+    if (
+        not isinstance(report, dict)
+        or report.get("schema") != "slatequant-byte-candidates/1"
+    ):
         raise ValueError("Unsupported candidate report")
     entries = report.get("candidates")
     if not isinstance(entries, dict) or not entries or len(entries) > len(PLANS):

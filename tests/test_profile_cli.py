@@ -96,7 +96,7 @@ def test_invalid_capture_does_not_leave_output(capture, flags, tmp_path):
     with pytest.raises(SystemExit):
         main([*capture, *flags])
     assert not (tmp_path / "stats.ap").exists()
-    assert not list(tmp_path.glob(".quik-*"))
+    assert not list(tmp_path.glob(".slatequant-*"))
 
 
 def test_inspect_reads_verified_file_without_source(capture, capsys):
@@ -284,7 +284,7 @@ def test_capture_cli_pins_fit_rows_and_reports_the_partition(capture, capsys, tm
     doc.write_bytes(b"[1,2]\n[12,2]\n[0,2]\n[1,23]\n")
     folder = tmp_path / "parts"
     split = split_token_documents(
-        doc, folder, split=TokenSplit(fit=9, ranking=0, seed=7), vocabulary_size=61
+        doc, folder, split=TokenSplit(fit=9, ranking=0, seed=23313), vocabulary_size=61
     )
     command = [
         *capture[:2],
@@ -316,7 +316,7 @@ def test_merge_and_inspect_report_actual_fit_windows(tmp_path, decoder, capsys):
     doc.write_bytes(b"[1,2]\n[12,2]\n[0,2]\n[1,23]\n")
     folder = tmp_path / "split"
     split = split_token_documents(
-        doc, folder, split=TokenSplit(fit=9, ranking=0, seed=7), vocabulary_size=61
+        doc, folder, split=TokenSplit(fit=9, ranking=0, seed=23313), vocabulary_size=61
     )
 
     def run(*cmd):

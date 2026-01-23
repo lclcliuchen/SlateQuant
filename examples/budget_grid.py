@@ -197,7 +197,11 @@ def main():
         parser.error(f"Cannot use estimate: {exc}")
     print(
         json.dumps(
-            {"schema": "quik-budget-grid/1", "estimate_sha256": digest, "limits": rows},
+            {
+                "schema": "slatequant-budget-grid/1",
+                "estimate_sha256": digest,
+                "limits": rows,
+            },
             indent=2,
         )
     )

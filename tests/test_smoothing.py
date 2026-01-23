@@ -247,7 +247,7 @@ def _entries(path):
 )
 def test_smoothing_archive_validates_schema_factors_and_members(fault, tmp_path):
     projection = PackedProjection.from_weight(torch.ones(1, 2))
-    path = tmp_path / "valid.quik"
+    path = tmp_path / "valid.sqpack"
     save_smoothed_projection(
         path, SmoothedProjection(projection, torch.tensor([2.0, 0.5]))
     )
@@ -268,8 +268,8 @@ def test_smoothing_archive_validates_schema_factors_and_members(fault, tmp_path)
     if fault == "oversized":
         entries["manifest.json"] = b" " * 4097
     if fault == "member":
-        del entries["projection.quik"]
-    invalid = tmp_path / "invalid.quik"
+        del entries["projection.sqpack"]
+    invalid = tmp_path / "invalid.sqpack"
     with ZipFile(
         invalid, "w", **({"compression": ZIP_DEFLATED} if fault == "compressed" else {})
     ) as sink:
@@ -293,11 +293,11 @@ def test_smoothing_archive_validates_the_native_bundle_independently(
     fault, message, tmp_path
 ):
     packed = PackedProjection.from_weight(torch.ones(1, 2))
-    original = tmp_path / "valid.quik"
+    original = tmp_path / "valid.sqpack"
     save_smoothed_projection(original, SmoothedProjection(packed, torch.ones(2)))
     outer = _entries(original)
     if fault in {"name", "width"}:
-        native = tmp_path / "foreign.quik"
+        native = tmp_path / "foreign.sqpack"
         name = "other" if fault == "name" else "projection"
         replacement = (
             PackedProjection.from_weight(torch.ones(1, 3))
@@ -305,9 +305,9 @@ def test_smoothing_archive_validates_the_native_bundle_independently(
             else packed
         )
         save_bundle(native, {name: replacement})
-        outer["projection.quik"] = native.read_bytes()
+        outer["projection.sqpack"] = native.read_bytes()
     else:
-        entries = _entries(BytesIO(outer["projection.quik"]))
+        entries = _entries(BytesIO(outer["projection.sqpack"]))
         if fault == "schema":
             manifest = json.loads(entries["manifest.json"])
             manifest["schema"] = "invalid"
@@ -322,8 +322,8 @@ def test_smoothing_archive_validates_the_native_bundle_independently(
         ) as inner:
             for name, value in entries.items():
                 inner.writestr(name, value)
-        outer["projection.quik"] = rewritten.getvalue()
-    invalid = tmp_path / "invalid.quik"
+        outer["projection.sqpack"] = rewritten.getvalue()
+    invalid = tmp_path / "invalid.sqpack"
     with ZipFile(invalid, "w") as archive:
         for name, value in outer.items():
             archive.writestr(name, value)
@@ -337,7 +337,7 @@ def test_archive_write_is_atomic_if_wrapping_the_packed_bundle_fails(
     layer = SmoothedProjection(
         PackedProjection.from_weight(torch.ones(1, 2)), torch.ones(2)
     )
-    path = tmp_path / "artifact.quik"
+    path = tmp_path / "artifact.sqpack"
     save_smoothed_projection(path, layer)
     original = path.read_bytes()
 

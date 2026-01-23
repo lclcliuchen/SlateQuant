@@ -2,6 +2,21 @@
 
 [Project guide](../README.md) · [Local decoder workflow](stock-models.md)
 
+## SlateQuant 3 data compatibility
+
+Use a new output directory when switching from 2.x. Version 3 changes the
+archive identifiers, profile and checkpoint headers, packed state metadata
+and the hash domains used for partitioning and precision selection. The
+numeric suffix in a bundle schema describes the feature set within the
+format, independently of the package version.
+
+Keep a copy of your 2.x artifacts and the environment that produced them.
+Start from the dense weights and the source corpus. Regenerate the split,
+profiles, packed weights and reports together. Pin the new manifest digest
+before fitting. The same split seed can now select different documents.
+Compare models on identical held-out records and verify that those records
+were excluded from both calibration runs.
+
 ## Packed runtime and bundle format
 
 Every weight row has an independent scale for each input group. INT4 stores

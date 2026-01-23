@@ -209,7 +209,9 @@ def main():
         parser.error(f"Inconsistent reports: {exc}")
     print(
         json.dumps(
-            {"schema": "quik-checked-search/1", **receipt}, allow_nan=False, indent=2
+            {"schema": "slatequant-checked-search/1", **receipt},
+            allow_nan=False,
+            indent=2,
         )
     )
 

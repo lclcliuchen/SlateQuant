@@ -147,7 +147,7 @@ def test_feedback_codes_match_independent_schur_solve_and_keep_packed_lattice(
     torch.testing.assert_close(
         fitted.residual_weight, weight[:, [1, 5]], atol=0, rtol=0
     )
-    bundle = tmp_path / "gptq.quik"
+    bundle = tmp_path / "gptq.sqpack"
     save_bundle(bundle, {"head": fitted})
     restored = load_bundle(bundle)["head"]
     torch.testing.assert_close(restored.codes, fitted.codes, atol=0, rtol=0)

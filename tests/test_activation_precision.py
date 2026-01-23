@@ -227,11 +227,11 @@ def test_bundle_persists_activation_precision_and_older_layouts(tmp_path):
     values = torch.tensor([[8.0, 1.2, 2.4, -3.0]])
     for version, (name, kwargs) in enumerate(layouts.items(), 2):
         bundle[name] = PackedProjection.from_weight(weight, **kwargs)
-        path = tmp_path / f"version-{version}.quik"
+        path = tmp_path / f"version-{version}.sqpack"
         save_bundle(path, bundle)
         with ZipFile(path) as archive:
             manifest = json.loads(archive.read("manifest.json"))
-        assert manifest["schema"] == f"quik-packed/{version}"
+        assert manifest["schema"] == f"slatequant-packed/{version}"
         for entry in manifest["projections"]:
             assert ("activation_bits" in entry["shape"]) == (version == 6)
         loaded = load_bundle(path)
@@ -244,7 +244,7 @@ def test_bundle_persists_activation_precision_and_older_layouts(tmp_path):
 
 @pytest.mark.parametrize("invalid_bits", (None, True, 3, "4"))
 def test_schema_6_rejects_null_or_invalid_precision(tmp_path, invalid_bits):
-    valid, invalid = tmp_path / "valid.quik", tmp_path / "invalid.quik"
+    valid, invalid = tmp_path / "valid.sqpack", tmp_path / "invalid.sqpack"
     layer = PackedProjection.from_weight(torch.ones(2, 5), activation_bits=4)
     save_bundle(valid, {"layer": layer})
     with ZipFile(valid) as original, ZipFile(invalid, "w") as replacement:

@@ -27,7 +27,7 @@ def receipt(tmp_path):
         )
         (tmp_path / f"{role}.jsonl").write_text(json.dumps(data) + "\n")
     record = {
-        "schema": "quik-byte-decoders/1",
+        "schema": "slatequant-byte-decoders/1",
         "regions": {
             key: {
                 "tokens": len(value.encode()),

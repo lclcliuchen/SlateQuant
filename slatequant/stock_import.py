@@ -446,7 +446,7 @@ def _tensor_entries(source, state, loaded=None):
     return sorted(entries, key=lambda entry: entry["names"])
 
 
-STOCK_SOURCE_SCHEMA = "quik-stock-source/1"
+STOCK_SOURCE_SCHEMA = "slatequant-stock-source/1"
 
 
 def _model_fingerprint(source, entries):

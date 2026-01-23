@@ -103,7 +103,7 @@ def test_calibration_and_progressive_checkpoint_preserve_conv1d_aliases(tmp_path
     assert loaded.front is loaded.alias
     assert template.training and type(template.alias) is Conv1D
 
-    bundle = tmp_path / "legacy.quik"
+    bundle = tmp_path / "legacy.sqpack"
     save_bundle(bundle, fitted.projections)
     bound = deepcopy(source).eval()
     plan_projection_bindings(bound, load_bundle(bundle)).apply()

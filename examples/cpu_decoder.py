@@ -216,7 +216,7 @@ def run(args):
     )
     token_sha256 = comparison.pop("token_sha256")
     return {
-        "schema": "quik-cpu-decoder-experiment/1",
+        "schema": "slatequant-cpu-decoder-experiment/1",
         "environment": environment(),
         "model": {
             **provenance,

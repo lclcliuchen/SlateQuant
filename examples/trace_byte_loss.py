@@ -124,7 +124,10 @@ def trace(training, source, candidates, result, *, expected_sha256):
     if not expected_sha256:
         raise ValueError("Supply the expected evaluation SHA-256")
     report, digest = read_json(result, 1 << 20, expected_sha256=expected_sha256)
-    if not isinstance(report, dict) or report.get("schema") != "quik-byte-evaluation/1":
+    if (
+        not isinstance(report, dict)
+        or report.get("schema") != "slatequant-byte-evaluation/1"
+    ):
         raise ValueError("Expected a byte evaluation report")
     name = report.get("winner")
     if not isinstance(name, str) or name not in PLANS:
@@ -164,7 +167,7 @@ def trace(training, source, candidates, result, *, expected_sha256):
     records = paired(dense.eval(), packed.eval(), tokens)
     summary = verify(records, evaluation)
     return {
-        "schema": "quik-byte-trace/1",
+        "schema": "slatequant-byte-trace/1",
         "evaluation_sha256": digest,
         "winner": name,
         "family": family,

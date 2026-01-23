@@ -64,7 +64,7 @@ def load_receipt(folder, *, expected_sha256=None):
     data, digest = read_json(
         folder / "training.json", 65536, expected_sha256=expected_sha256
     )
-    if not isinstance(data, dict) or data.get("schema") != "quik-byte-decoders/1":
+    if not isinstance(data, dict) or data.get("schema") != "slatequant-byte-decoders/1":
         raise ValueError("Unsupported training receipt")
     if not _digest(data.get("corpus_sha256")) or not _digest(
         data.get("tokenizer_sha256")
@@ -154,7 +154,7 @@ def audit(folder, *, expected_sha256=None):
     if accumulator.hexdigest() != receipt["corpus_sha256"]:
         raise ValueError("Reconstructed corpus differs from the training receipt")
     return {
-        "schema": "quik-byte-audit/1",
+        "schema": "slatequant-byte-audit/1",
         "training_sha256": digest,
         "corpus_sha256": accumulator.hexdigest(),
         "bytes": offset,

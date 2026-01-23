@@ -64,7 +64,7 @@ def _round_trip(source, staging, before, budget, compression):
     )
     tensors = _check_exchange(before, after, original, rebuilt)
     return {
-        "schema": "quik-weight-transfer/1",
+        "schema": "slatequant-weight-transfer/1",
         "model_type": before["model_type"],
         "model_sha256": before["model_sha256"],
         "config_file_sha256": _digest(restored / _CONFIG),

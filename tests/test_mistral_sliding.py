@@ -180,7 +180,7 @@ def test_mistral_checkpoint_requires_same_attention_configuration(tmp_path, fami
     save_model_checkpoint(archive, bound)
     with archive.open("rb") as stream:
         manifest, _ = checkpoint._read_manifest(stream)
-    assert manifest["schema"] == "quik-model/2"
+    assert manifest["schema"] == "slatequant-model/2"
     assert manifest["architecture"]["sliding_window"] == 4
     template = {
         "wrong window": lambda: _mistral(5),

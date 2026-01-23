@@ -6,7 +6,6 @@ build/
 dist/
 *.egg-info/
 *.npy
-*.quik
 .DS_Store
 
 # Local guide outputs with model weights, token IDs and evaluation reports

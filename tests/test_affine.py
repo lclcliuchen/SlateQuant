@@ -167,11 +167,11 @@ def test_affine_archive_preserves_each_mode_and_historical_symmetry(tmp_path):
         (3, ("dense", "sparse")),
         (4, tuple(layers)),
     ):
-        path = tmp_path / f"bundle-{version}.quik"
+        path = tmp_path / f"bundle-{version}.sqpack"
         save_bundle(path, {name: layers[name] for name in names})
         with ZipFile(path) as archive:
             manifest = json.loads(archive.read("manifest.json"))
-        assert manifest["schema"] == f"quik-packed/{version}"
+        assert manifest["schema"] == f"slatequant-packed/{version}"
         assert all(
             ("activation_mode" in item["shape"]) == (version == 4)
             for item in manifest["projections"]
@@ -187,7 +187,7 @@ def test_affine_archive_preserves_each_mode_and_historical_symmetry(tmp_path):
 
 
 def test_affine_archive_rejects_invalid_activation_mode(tmp_path):
-    valid, invalid = tmp_path / "valid.quik", tmp_path / "invalid.quik"
+    valid, invalid = tmp_path / "valid.sqpack", tmp_path / "invalid.sqpack"
     layer = PackedProjection.from_weight(torch.ones(1, 4), activation_mode="affine")
     save_bundle(valid, {"projection": layer})
     with ZipFile(valid) as source, ZipFile(invalid, "w") as target:
@@ -216,7 +216,7 @@ def test_affine_mode_is_validated_and_survives_model_binding():
 
 def test_affine_cli_uses_stored_mode_for_fit_run_and_evaluate(tmp_path, capsys):
     w, x, bundle, target = (
-        tmp_path / name for name in ("w.npy", "x.npy", "affine.quik", "y.npy")
+        tmp_path / name for name in ("w.npy", "x.npy", "affine.sqpack", "y.npy")
     )
     np.save(w, np.array([[7.0, -6.0, 4.0, 2.0]], dtype=np.float32))
     np.save(x, np.array([[3.0, 4.0, 5.0, 5.5], [2.0, 3.0, 5.0, 6.0]], dtype=np.float32))

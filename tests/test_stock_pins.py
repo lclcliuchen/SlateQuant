@@ -85,7 +85,7 @@ def test_verified_cli_capture_reuses_the_same_digest_for_pack_and_merge(
     split = tmp_path / "parts"
 
     partition = split_token_documents(
-        data, split, split=TokenSplit(fit=9, ranking=0, seed=7), vocabulary_size=61
+        data, split, split=TokenSplit(fit=9, ranking=0, seed=23313), vocabulary_size=61
     )
     options = [
         "--token-split",
@@ -115,7 +115,7 @@ def test_verified_cli_capture_reuses_the_same_digest_for_pack_and_merge(
             ]
         )
         assert json.loads(capsys.readouterr().out)["model_sha256"] == pin
-        assert path.read_bytes()[:8] == b"QUIKAP03"
+        assert path.read_bytes()[:8] == b"SQNTAP03"
         profile_files.append(str(path))
     merged = tmp_path / "complete.ap"
     main(["merge-profiles", str(merged), *profile_files])

@@ -24,7 +24,7 @@ from .model_calibration import _positive_integer
 from .projection import _integer
 from .text_preparation import _DEFAULT_OUTPUT_BYTES, TokenFile, _TokenWriter
 
-_DOMAIN = b"quik.tokens.v1\0"
+_DOMAIN = b"slatequant.tokens.v1\0"
 
 
 @dataclass(frozen=True)
@@ -126,7 +126,7 @@ def _route_records(
     return summary
 
 
-_SCHEMA = "quik-token-split/1"
+_SCHEMA = "slatequant-token-split/1"
 _INDEX = "manifest.json"
 _FILENAMES = {
     "fit": "fit.jsonl",
@@ -203,7 +203,7 @@ def split_token_documents(
     target = Path(destination)
     if os.path.lexists(target):
         raise FileExistsError(f"Token split destination already exists: {target}")
-    with TemporaryDirectory(dir=target.parent, prefix=".quik-split-") as folder:
+    with TemporaryDirectory(dir=target.parent, prefix=".slatequant-split-") as folder:
         stage = Path(folder)
         with ExitStack() as files:
             streams = {

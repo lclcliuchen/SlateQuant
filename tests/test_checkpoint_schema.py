@@ -153,7 +153,10 @@ def test_stock_signature_validation_precedes_template_creation(tmp_path, issue):
         return
     path = _shared(tmp_path)
     _replace(
-        path, lambda manifest: manifest.update(schema="quik-model/2", architecture=data)
+        path,
+        lambda manifest: manifest.update(
+            schema="slatequant-model/2", architecture=data
+        ),
     )
     _reject(path, "architecture metadata")
 

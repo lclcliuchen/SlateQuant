@@ -72,7 +72,7 @@ def byte_decoder(tmp_path):
         "heldout": b"held" * 128,
     }
     receipt = {
-        "schema": "quik-byte-decoders/1",
+        "schema": "slatequant-byte-decoders/1",
         "context": 64,
         "tokenizer_sha256": "d" * 64,
         "corpus_sha256": sha256(b"".join(spans.values())).hexdigest(),

@@ -293,7 +293,7 @@ def test_mandatory_checkpoint_bypasses_dense_result_and_measures_file(
     result = plan_stock_budget(decoder, require_checkpoint=True, **search_inputs).plan
     assert result.require_checkpoint and result.max_checkpoint_bytes is None
     assert result.projections and result.status == "selected"
-    path = tmp_path / "selected.quik"
+    path = tmp_path / "selected.sqpack"
     save_model_checkpoint(path, result.model)
     assert result.measured_checkpoint_bytes == path.stat().st_size
     assert result.allocations_considered == 2
@@ -562,7 +562,7 @@ def test_search_cli_distinguishes_resource_and_quality_limits(
 def test_output_publishes_the_ranked_model_with_exact_checkpoint_size(
     decoder, search_inputs, tmp_path, capsys
 ):
-    path = tmp_path / "winner.quik"
+    path = tmp_path / "winner.sqpack"
     args = _search_args(decoder, search_inputs)
     assert main(args + ["--output", str(path)]) == 0
     report = json.loads(capsys.readouterr().out)
@@ -597,7 +597,7 @@ def test_output_gate_failure_creates_no_file_or_staging_artifact(
 ):
     args = _search_args(decoder, search_inputs)
     before = set(tmp_path.iterdir())
-    assert main(args + ["--output", str(tmp_path / "rejected.quik"), *flags]) == 1
+    assert main(args + ["--output", str(tmp_path / "rejected.sqpack"), *flags]) == 1
     report = json.loads(capsys.readouterr().out)
     assert report["checkpoint"] == {"format": "single", "published": False}
     assert "checkpoint_sha256" not in report
@@ -896,7 +896,7 @@ def split_search(search_inputs, tmp_path):
     raw.write_bytes(b"[1,2]\n[12,2]\n[59,2]\n[0,2]\n[1,2]\n")
     folder = tmp_path / "split"
     report = split_token_documents(
-        raw, folder, split=TokenSplit(seed=7), vocabulary_size=61
+        raw, folder, split=TokenSplit(seed=23313), vocabulary_size=61
     )
     args = {
         key: value
@@ -938,7 +938,9 @@ def test_search_requires_three_way_inputs_and_matching_identity(decoder, split_s
     folder, _, args = split_search
     binary = folder.parent / "no-ranking"
     split_token_documents(
-        folder.parent / "all.jsonl", binary, split=TokenSplit(fit=9, ranking=0, seed=7)
+        folder.parent / "all.jsonl",
+        binary,
+        split=TokenSplit(fit=9, ranking=0, seed=23313),
     )
     for options, message in [
         ({"token_split": binary}, "ranking partition"),
@@ -973,7 +975,7 @@ def _split_args(decoder, folder):
 
 def test_split_search_cli_checks_all_roles_before_export(decoder, split_search, capsys):
     folder, split, _ = split_search
-    out = folder.parent / "selected.quik"
+    out = folder.parent / "selected.sqpack"
     args = _split_args(decoder, folder)
     assert (
         main([*args, "--expect-split-sha256", split.sha256, "--output", str(out)]) == 0
@@ -997,7 +999,7 @@ def test_split_search_cli_checks_all_roles_before_export(decoder, split_search, 
 )
 def test_invalid_split_does_not_publish(decoder, split_search, capsys, flags, error):
     folder, _, _ = split_search
-    out = folder.parent / "selected.quik"
+    out = folder.parent / "selected.sqpack"
     with pytest.raises(SystemExit) as failure:
         main([*_split_args(decoder, folder), "--output", str(out), *flags])
     assert failure.value.code == 2

@@ -126,7 +126,7 @@ class LayerInputProfile:
         The digest covers the column count, calls, rows and raw vectors.
         It cannot determine whether two corpora had identical tokens.
         """
-        digest = sha256(b"QUIKAP01-moments")
+        digest = sha256(b"SQNTAP01-moments")
         digest.update(pack("<QQQ", self.binding.inputs, self.calls, self.rows))
         digest.update(self._peak_bytes)
         digest.update(self._square_bytes)

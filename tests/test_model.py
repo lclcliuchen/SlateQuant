@@ -35,7 +35,7 @@ def test_model_binds_restored_bundle_and_runs_multiple_layers_end_to_end(tmp_pat
     inputs = torch.tensor([[-1.0, 1.0, 1.0, -1.0], [1.0, 1.0, -1.0, -1.0]])
     expected = model(inputs).detach()
     relu, skip = model.encoder[1], model.skip
-    bundle = tmp_path / "tiny.quik"
+    bundle = tmp_path / "tiny.sqpack"
     save_bundle(
         bundle,
         {

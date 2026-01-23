@@ -52,7 +52,7 @@ def test_cpu_projection_experiment_reports_measured_cpu_paths(tmp_path):
         check=True,
     )
     report = json.loads(completed.stdout)
-    assert report["schema"] == "quik-cpu-projection-experiment/1"
+    assert report["schema"] == "slatequant-cpu-projection-experiment/1"
     assert report["environment"]["device"] == "cpu"
     assert report["environment"]["num_threads"] == 1
     assert report["rows"] == 3

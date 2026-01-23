@@ -40,7 +40,7 @@ def _run(cwd, *options):
 
 def test_cpu_dispatch_experiment_exercises_native_and_portable_boundaries(tmp_path):
     report = _run(tmp_path)
-    assert report["schema"] == "quik-cpu-dispatch-experiment/1"
+    assert report["schema"] == "slatequant-cpu-dispatch-experiment/1"
     cases = {case["case"]: case for case in report["cases"]}
     assert len(cases) == 8
     assert (

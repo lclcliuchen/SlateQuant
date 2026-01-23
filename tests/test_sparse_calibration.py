@@ -181,7 +181,7 @@ def test_command_line_fits_activation_masks_and_reports_held_out_error(
     weight, calibration, held_out = (
         tmp_path / f"{name}.npy" for name in ("w", "cal", "held")
     )
-    bundle = tmp_path / "weights.quik"
+    bundle = tmp_path / "weights.sqpack"
     np.save(weight, np.array([[7.0, -7.0, 4.0, -3.0]], dtype=np.float32))
     np.save(calibration, _samples(128, 9021, "correlated").numpy())
     np.save(held_out, _samples(192, 9022, "correlated").numpy())

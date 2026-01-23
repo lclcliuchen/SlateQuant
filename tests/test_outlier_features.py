@@ -196,7 +196,7 @@ def test_budget_and_model_archive_count_fractional_kept_columns(tmp_path):
 def test_pack_cli_calibrates_activation_peaks_and_round_trips_bundle(tmp_path):
     weight = tmp_path / "weights.npy"
     data = tmp_path / "fit.npy"
-    archive = tmp_path / "outliers.quik"
+    archive = tmp_path / "outliers.sqpack"
     np.save(weight, np.array([[10.0, 0.5, 0.25, 0.375]], dtype=np.float32))
     np.save(data, np.array([[3.0, 50.0, -60.0, 25.0]], dtype=np.float32))
     assert (

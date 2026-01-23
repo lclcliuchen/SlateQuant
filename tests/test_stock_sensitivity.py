@@ -101,7 +101,10 @@ def test_verified_sensitivity_only_scores_the_ranking_role(tmp_path):
     combined.write_bytes(b"".join(f"[{n},2,1]\n".encode() for n in range(37)))
     folder = tmp_path / "split"
     split = split_token_documents(
-        combined, folder, split=TokenSplit(fit=2, ranking=1, seed=7), vocabulary_size=37
+        combined,
+        folder,
+        split=TokenSplit(fit=2, ranking=1, seed=23313),
+        vocabulary_size=37,
     )
     pinned = dict(token_split=folder, expected_split_sha256=split.sha256)
     result = analyze_stock_sensitivity(archive, config, **pinned, **options)
@@ -126,7 +129,10 @@ def test_two_way_split_cannot_substitute_a_heldout_role_for_ranking(tmp_path):
     combined.write_bytes(b"[1,2]\n[12,2]\n[0,2]\n[1,23]\n")
     folder = tmp_path / "split"
     split = split_token_documents(
-        combined, folder, split=TokenSplit(fit=9, ranking=0, seed=7), vocabulary_size=37
+        combined,
+        folder,
+        split=TokenSplit(fit=9, ranking=0, seed=23313),
+        vocabulary_size=37,
     )
     with pytest.raises(ValueError, match="disabled token split role.*ranking"):
         analyze_stock_sensitivity(
@@ -366,7 +372,7 @@ def test_publish_selected_checkpoint_and_rescore_it_under_its_new_digest(
     from slatequant import inspect_model_checkpoint
 
     files, options = _inputs(tmp_path, shards=True)
-    target = tmp_path / "winner.quik"
+    target = tmp_path / "winner.sqpack"
     result = analyze_stock_sensitivity(
         *files, **options, group_by="joint" if joint else "layer", output=target
     )

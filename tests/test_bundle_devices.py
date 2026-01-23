@@ -9,7 +9,7 @@ def test_bundle_loads_cpu_buffers_with_a_meta_default(tmp_path, residual_columns
     layer = PackedProjection.from_weight(
         torch.tensor([[1.0]]), group_size=1, residual_columns=residual_columns
     )
-    path = tmp_path / "layer.quik"
+    path = tmp_path / "layer.sqpack"
     save_bundle(path, {"layer": layer})
 
     with torch.device("meta"):
@@ -33,7 +33,7 @@ def test_bundle_round_trips_negative_float_views(tmp_path):
         base.shape, base.codes, base.scales, base.residual_columns, residual, bias
     )
     assert layer.bias.is_neg() and layer.residual_weight.is_neg()
-    path = tmp_path / "views.quik"
+    path = tmp_path / "views.sqpack"
 
     save_bundle(path, {"layer": layer})
     restored = load_bundle(path)["layer"]

@@ -164,7 +164,7 @@ def benchmark_projection(
         error = _errors(actual, weight, rows, bias)
 
     return {
-        "schema": "quik-projection-benchmark/1",
+        "schema": "slatequant-projection-benchmark/1",
         "workload": workload,
         "environment": _environment(device),
         "input_rows": len(rows),

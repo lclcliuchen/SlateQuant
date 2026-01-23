@@ -231,13 +231,13 @@ def test_minimum_offset_bundle_round_trip_and_model_alias(tmp_path):
         activation_dtype="bfloat16",
         sparsity="2:4",
     )
-    path = tmp_path / "mixed.quik"
+    path = tmp_path / "mixed.sqpack"
     save_bundle(path, layers)
     values = torch.tensor([[4.0, 4.5, 5.0, 5.5]])
     restored = load_bundle(path)
     with ZipFile(path) as archive:
         manifest = json.loads(archive.read("manifest.json"))
-    assert manifest["schema"] == "quik-packed/5"
+    assert manifest["schema"] == "slatequant-packed/5"
     assert [
         entry["shape"]["activation_dtype"] for entry in manifest["projections"]
     ] == [None, None, "float16", "bfloat16"]
@@ -257,7 +257,7 @@ def test_minimum_offset_bundle_round_trip_and_model_alias(tmp_path):
 
 @pytest.mark.parametrize("dtype", [None, [], "float32", "inherit"])
 def test_minimum_offset_archive_requires_an_explicit_supported_dtype(tmp_path, dtype):
-    valid, invalid = tmp_path / "valid.quik", tmp_path / "invalid.quik"
+    valid, invalid = tmp_path / "valid.sqpack", tmp_path / "invalid.sqpack"
     layer = PackedProjection.from_weight(torch.ones(1, 4), activation_mode="min-offset")
     save_bundle(valid, {"projection": layer})
     with ZipFile(valid) as source, ZipFile(invalid, "w") as target:
@@ -273,7 +273,7 @@ def test_minimum_offset_archive_requires_an_explicit_supported_dtype(tmp_path, d
 
 def test_minimum_offset_cli_persists_layout_for_fit_and_evaluate(tmp_path, capsys):
     w, x, bundle, target = (
-        tmp_path / name for name in ("w.npy", "x.npy", "bundle.quik", "y.npy")
+        tmp_path / name for name in ("w.npy", "x.npy", "bundle.sqpack", "y.npy")
     )
     np.save(w, np.array([[7.0, -6.0, 4.0, 2.0]], dtype=np.float32))
     np.save(x, np.array([[3.0, 4.0, 5.0, 5.5], [2.0, 3.0, 5.0, 6.0]], dtype=np.float32))

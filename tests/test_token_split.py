@@ -21,7 +21,7 @@ from slatequant.token_split import TokenSplit, _route_records
     ],
 )
 def test_assignment_wire_vectors(tokens, role):
-    split = TokenSplit(seed=7)
+    split = TokenSplit(seed=23313)
     for values in (
         tokens,
         iter(tokens),
@@ -99,7 +99,7 @@ def _examples():
 
 
 def test_partition_preserves_record_order_repeated_ids_and_masks():
-    split = TokenSplit(seed=7)
+    split = TokenSplit(seed=23313)
     outputs = {role: BytesIO() for role in split.roles}
     summary = _route_records(_examples(), outputs, split)
     assert (
@@ -118,7 +118,7 @@ def test_partition_preserves_record_order_repeated_ids_and_masks():
 
 
 def test_two_way_partition_preserves_documents_and_skips_ranking():
-    split = TokenSplit(fit=9, ranking=0, seed=7)
+    split = TokenSplit(fit=9, ranking=0, seed=23313)
     outputs = {role: BytesIO() for role in split.roles}
     summary = _route_records(_examples(), outputs, split)
     assert summary.ranking is None
@@ -136,7 +136,7 @@ def test_two_way_partition_preserves_documents_and_skips_ranking():
     ],
 )
 def test_each_enabled_role_requires_useful_input(where, message):
-    split = TokenSplit(seed=7)
+    split = TokenSplit(seed=23313)
     outputs = {role: BytesIO() for role in split.roles}
     examples = [
         CausalDocument([1, 2]),
@@ -152,7 +152,7 @@ def test_each_enabled_role_requires_useful_input(where, message):
 
 
 def test_limit_spans_all_writers_and_keeps_full_records():
-    split = TokenSplit(seed=7)
+    split = TokenSplit(seed=23313)
     outputs = {role: BytesIO() for role in split.roles}
     with pytest.raises(ValueError, match="total byte limit"):
         _route_records(_examples(), outputs, split, max_output_bytes=12)

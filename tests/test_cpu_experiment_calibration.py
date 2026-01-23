@@ -55,7 +55,7 @@ def test_cpu_calibration_experiment_checks_fit_and_held_out_rows(
         timeout=40,
     )
     report = json.loads(completed.stdout)
-    assert report["schema"] == "quik-cpu-calibration-experiment/1"
+    assert report["schema"] == "slatequant-cpu-calibration-experiment/1"
     assert report["environment"]["device"] == "cpu"
     assert report["environment"]["num_threads"] == 1
     assert list(report["methods"]) == ["unclipped", "clip", feedback]

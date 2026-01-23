@@ -15,11 +15,11 @@ import torch
 
 from .projection import PackedProjection, ProjectionShape
 
-_DENSE_SCHEMA = "quik-packed/2"
-_SPARSE_SCHEMA = "quik-packed/3"
-_AFFINE_SCHEMA = "quik-packed/4"
-_MIN_OFFSET_SCHEMA = "quik-packed/5"
-_ACTIVATION_BITS_SCHEMA = "quik-packed/6"
+_DENSE_SCHEMA = "slatequant-packed/2"
+_SPARSE_SCHEMA = "slatequant-packed/3"
+_AFFINE_SCHEMA = "slatequant-packed/4"
+_MIN_OFFSET_SCHEMA = "slatequant-packed/5"
+_ACTIVATION_BITS_SCHEMA = "slatequant-packed/6"
 _MANIFEST_LIMIT = 1 << 20
 _DENSE_SHAPE_KEYS = {"inputs", "outputs", "bits", "group_size"}
 
@@ -30,7 +30,7 @@ def atomic_output(path, *, overwrite=True):
     temporary = None
     try:
         with NamedTemporaryFile(
-            mode="w+b", dir=target.parent, prefix=".quik-", delete=False
+            mode="w+b", dir=target.parent, prefix=".slatequant-", delete=False
         ) as stream:
             temporary = Path(stream.name)
             yield stream

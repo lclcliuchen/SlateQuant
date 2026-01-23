@@ -157,7 +157,7 @@ def pack(
                 progressive=progressive,
             )
         report = {
-            "schema": "quik-byte-candidates/1",
+            "schema": "slatequant-byte-candidates/1",
             "family": family,
             "reference_sha256": pin,
             "training_sha256": digest,

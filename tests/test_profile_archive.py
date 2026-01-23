@@ -30,7 +30,7 @@ def test_deterministic_layout_and_publication_policy(tmp_path, profiles):
     save_input_profiles(other, dict(reversed(list(profiles.items()))))
     raw = path.read_bytes()
     assert raw == other.read_bytes()
-    assert raw[:8] == b"QUIKAP01" and sha256(raw[:-32]).digest() == raw[-32:]
+    assert raw[:8] == b"SQNTAP01" and sha256(raw[:-32]).digest() == raw[-32:]
     end = 12 + int.from_bytes(raw[8:12], "little")
     manifest = json.loads(raw[12:end])
     assert [item["binding"]["name"] for item in manifest["layers"]] == ["0", "1"]
@@ -118,7 +118,7 @@ def test_recomputed_checksum_cannot_override_profile_semantics(
     data = json.dumps(metadata).encode("ascii")
     if problem == "key":
         data = b'{"layers":[],' + data[1:]
-    changed = b"QUIKAP01" + len(data).to_bytes(4, "little") + data + payload
+    changed = b"SQNTAP01" + len(data).to_bytes(4, "little") + data + payload
     path.write_bytes(changed + sha256(changed).digest())
     with pytest.raises(ValueError):
         load_input_profiles(path)
@@ -141,8 +141,8 @@ def test_window_origin_round_trip_keeps_legacy_payload_unchanged(tmp_path, profi
         stop = 12 + int.from_bytes(raw[8:12], "little")
         return json.loads(raw[12:stop]), raw[stop:-32]
 
-    old, old_values = wire(plain, b"QUIKAP01")
-    current, new_values = wire(bound, b"QUIKAP02")
+    old, old_values = wire(plain, b"SQNTAP01")
+    current, new_values = wire(bound, b"SQNTAP02")
     assert current == {**old, "origin": origin.as_dict()}
     assert old_values == new_values
 
@@ -162,9 +162,9 @@ def test_origin_cannot_be_dropped_or_relabelled_by_a_header_mixup(
     end = 12 + int.from_bytes(raw[8:12], "little")
     data = json.loads(raw[12:end])
     if fault == "version":
-        magic = b"QUIKAP01"
+        magic = b"SQNTAP01"
     else:
-        magic = b"QUIKAP02"
+        magic = b"SQNTAP02"
         if fault == "stripped":
             del data["origin"]
         elif fault == "different-role":
@@ -190,7 +190,7 @@ def test_decoder_bound_archive_round_trips_without_changing_statistical_payload(
     path = tmp_path / "captured"
     save_input_profiles(path, values)
     raw = path.read_bytes()
-    assert raw[:8] == b"QUIKAP03"
+    assert raw[:8] == b"SQNTAP03"
     end = 12 + int.from_bytes(raw[8:12], "little")
     assert json.loads(raw[12:end])["origin"] == scope.as_dict()
     assert sha256(raw[:-32]).digest() == raw[-32:]
@@ -219,9 +219,9 @@ def test_recomputed_profile_checksum_cannot_relabel_decoder_scope(
     metadata = json.loads(raw[12:end])
     magic = raw[:8]
     if fault == "older-tag":
-        magic = b"QUIKAP02"
+        magic = b"SQNTAP02"
     elif fault == "newer-tag":
-        magic = b"QUIKAP04"
+        magic = b"SQNTAP04"
     elif fault == "extra":
         metadata["model_sha256"] = origin.model_sha256
     elif fault == "missing":

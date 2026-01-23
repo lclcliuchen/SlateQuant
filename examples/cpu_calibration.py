@@ -143,7 +143,7 @@ def run(args):
             del measurement["rows_per_second"]
 
     return {
-        "schema": "quik-cpu-calibration-experiment/1",
+        "schema": "slatequant-cpu-calibration-experiment/1",
         "environment": environment(),
         "seed": args.seed,
         "inputs": args.inputs,

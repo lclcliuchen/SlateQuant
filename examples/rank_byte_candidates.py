@@ -120,7 +120,7 @@ def rank(
         scores[name] = row
     winner = choose(scores, entries)
     return {
-        "schema": "quik-byte-selection/1",
+        "schema": "slatequant-byte-selection/1",
         "training_sha256": report["training_sha256"],
         "candidates_sha256": digest,
         "family": report["family"],

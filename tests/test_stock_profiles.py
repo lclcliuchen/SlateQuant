@@ -241,7 +241,10 @@ def test_profiles_replay_only_the_verified_fit_rows(
     )
     folder = tmp_path / "split"
     split = split_token_documents(
-        corpus, folder, split=TokenSplit(fit=9, ranking=0, seed=7), vocabulary_size=61
+        corpus,
+        folder,
+        split=TokenSplit(fit=9, ranking=0, seed=23313),
+        vocabulary_size=61,
     )
     opts = dict(context_size=4, smoothing_only=smoothing_only)
     profiles = profile_stock_inputs(
@@ -265,7 +268,10 @@ def test_verified_profiles_keep_consumed_window_ranges_through_merging(
     corpus.write_bytes(b"[]\n[1,2]\n[12,2]\n[0,2]\n[1,23]\n")
     folder = tmp_path / "split"
     split = split_token_documents(
-        corpus, folder, split=TokenSplit(fit=9, ranking=0, seed=7), vocabulary_size=61
+        corpus,
+        folder,
+        split=TokenSplit(fit=9, ranking=0, seed=23313),
+        vocabulary_size=61,
     )
 
     def capture(first, count):
@@ -362,7 +368,10 @@ def test_bound_windows_cannot_merge_after_an_unprofiled_decoder_change(
     corpus.write_bytes(b"[1,2]\n[12,2]\n[0,2]\n[1,23]\n")
     split = tmp_path / "parts"
     split_token_documents(
-        corpus, split, split=TokenSplit(fit=9, ranking=0, seed=7), vocabulary_size=61
+        corpus,
+        split,
+        split=TokenSplit(fit=9, ranking=0, seed=23313),
+        vocabulary_size=61,
     )
 
     def collect(offset, expected=None):

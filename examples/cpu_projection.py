@@ -108,7 +108,7 @@ def run(args):
         error = _errors(output, weight, values, bias)
 
     return {
-        "schema": "quik-cpu-projection-experiment/1",
+        "schema": "slatequant-cpu-projection-experiment/1",
         "environment": environment(),
         "seed": args.seed,
         "rows": args.rows,

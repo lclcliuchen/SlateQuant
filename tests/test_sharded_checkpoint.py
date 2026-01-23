@@ -279,7 +279,7 @@ def test_invalid_single_shard_index_is_rejected_before_reading(
     index = json.loads(_index(target).read_bytes())
     assert len(index["shards"]) == 1
     if issue == "schema":
-        index["schema"] = "quik-sharded-model/2"
+        index["schema"] = "slatequant-sharded-model/2"
     elif issue == "stream digest":
         index["sha256"] = "!" * 64
     elif issue == "shard digest":

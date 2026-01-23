@@ -11,7 +11,7 @@ _RAW = (
     b'\r\n[1,2]\n{"tokens":[12,2],"score_mask":[false,true]}\r\n'
     b'[59,2]\n[0, 2]\n{"score_mask":[true,false],"tokens":[1,2]}'
 )
-_PLAN = TokenSplit(seed=7)
+_PLAN = TokenSplit(seed=23313)
 
 
 def _publish(tmp_path, *, raw=_RAW, **kwargs):
@@ -71,7 +71,7 @@ def test_two_way_export_omits_the_ranking_file(tmp_path):
     path.write_bytes(_RAW)
     target = tmp_path / "result"
     report = split_token_documents(
-        path, target, split=TokenSplit(fit=9, ranking=0, seed=7)
+        path, target, split=TokenSplit(fit=9, ranking=0, seed=23313)
     )
     assert report.outputs.ranking is None
     assert not (target / "ranking.jsonl").exists()

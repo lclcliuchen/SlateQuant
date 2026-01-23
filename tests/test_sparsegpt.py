@@ -159,7 +159,7 @@ def test_sparse_feedback_matches_conditional_solve_with_dormant_residual_and_pad
     torch.testing.assert_close(lattice.masks, original_masks)
     torch.testing.assert_close(lattice.codes, original_codes)
 
-    archive = tmp_path / "sparsegpt.quik"
+    archive = tmp_path / "sparsegpt.sqpack"
     save_bundle(archive, {"right": candidate})
     restored = load_bundle(archive)["right"]
     torch.testing.assert_close(restored.masks, candidate.masks)

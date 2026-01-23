@@ -271,7 +271,7 @@ def test_profile_moment_digest_compares_rows_across_different_readers():
     assert left.parameter_sha256 != right.parameter_sha256
     assert left.statistics_sha256 == right.statistics_sha256
     raw = (
-        b"QUIKAP01-moments"
+        b"SQNTAP01-moments"
         + pack("<QQQ", 5, 1, 2)
         + rows.abs().amax(0).numpy().astype("<f4").tobytes()
         + rows.double().square().sum(0).numpy().astype("<f8").tobytes()

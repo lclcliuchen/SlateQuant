@@ -41,7 +41,7 @@ def test_inference_checks_paths_before_loading_or_writing(
     tmp_path, operands, command, operand, link, capsys
 ):
     weight, _, samples = operands
-    bundle = tmp_path / "projection.quik"
+    bundle = tmp_path / "projection.sqpack"
     main(["pack", str(weight), str(bundle)])
     path = samples if operand == "input" else bundle
     output = tmp_path / "another-name"

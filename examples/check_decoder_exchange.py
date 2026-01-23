@@ -122,7 +122,7 @@ def _scores(folder, entry, settings):
 
 def validate(root, *, expected_sha256):
     report = _pinned(root / "exchange.json", expected_sha256)
-    if report.get("schema") != "quik-decoder-exchange/1":
+    if report.get("schema") != "slatequant-decoder-exchange/1":
         raise ValueError("Unsupported decoder exchange")
     settings = report["settings"]
     families = report["decoders"]

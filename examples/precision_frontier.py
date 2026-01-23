@@ -115,7 +115,7 @@ def main():
         AttributeError,
     ) as exc:
         parser.error(f"Cannot compute precision frontier: {exc}")
-    report = {"schema": "quik-precision-frontier/1", "search": receipt, **results}
+    report = {"schema": "slatequant-precision-frontier/1", "search": receipt, **results}
     print(json.dumps(report, allow_nan=False, indent=2))
 
 

@@ -19,7 +19,7 @@ def saved(tmp_path):
     source.write_bytes(b"[1,2]\n[59,2]\n[12,2]\n[]\n")
     root = tmp_path / "result"
     report = split_token_documents(
-        source, root, split=TokenSplit(seed=7), vocabulary_size=64
+        source, root, split=TokenSplit(seed=23313), vocabulary_size=64
     )
     return root, report
 
@@ -41,7 +41,7 @@ def test_manifest_reopens_from_published_bytes(saved):
         b"{}",
         b"null",
         b'{"schema":"v1","schema":"v2"}',
-        b'{"schema":"quik-token-split/1"}',
+        b'{"schema":"slatequant-token-split/1"}',
         b"[" * 2000 + b"]" * 2000,
         b" " * (_MANIFEST_LIMIT + 1),
     ],
@@ -56,7 +56,7 @@ def test_invalid_token_manifest_input(raw):
     [
         ("files.fit", "../samples"),
         ("files.ranking", "fit.jsonl"),
-        ("schema", "quik-token-split/2"),
+        ("schema", "slatequant-token-split/2"),
         ("input_sha256", "A" * 64),
         ("input_lines", 2),
         ("input_bytes", 1),
@@ -93,7 +93,7 @@ def test_two_way_manifest_keeps_null_ranking(tmp_path):
     source = tmp_path / "source"
     source.write_bytes(b"[1,2]\n[12,2]\n")
     report = split_token_documents(
-        source, tmp_path / "two", split=TokenSplit(fit=9, ranking=0, seed=7)
+        source, tmp_path / "two", split=TokenSplit(fit=9, ranking=0, seed=23313)
     )
     assert _parse_manifest(report._encoded()) == report
     with pytest.raises(ValueError, match="canonical"):

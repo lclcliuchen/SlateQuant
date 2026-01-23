@@ -15,7 +15,7 @@ _MAX_BYTE_LOSS = 2 * float.fromhex("0x1.fffffep+127") + math.log(256)
 
 
 def _deltas(trace):
-    if not isinstance(trace, dict) or trace.get("schema") != "quik-byte-trace/1":
+    if not isinstance(trace, dict) or trace.get("schema") != "slatequant-byte-trace/1":
         raise ValueError("Unsupported byte trace")
     targets = trace.get("targets")
     if not isinstance(targets, list) or not 511 <= len(targets) <= 2047:
@@ -92,7 +92,7 @@ def summarize(path, *, expected_sha256, block, draws, seed):
     mean = math.fsum(changes) / len(changes)
     largest = max(range(len(changes)), key=lambda i: abs(changes[i]))
     return {
-        "schema": "quik-byte-drift/1",
+        "schema": "slatequant-byte-drift/1",
         "trace_sha256": digest,
         "targets": len(changes),
         "mean_nll_delta": mean,

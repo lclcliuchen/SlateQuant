@@ -145,7 +145,7 @@ def test_shard_sync_failures_report_whether_directory_was_published(
         with pytest.raises(OSError) as failed:
             publish()
     assert failed.value.errno == errno.EIO
-    assert not list(tmp_path.glob(".quik-shards-*"))
+    assert not list(tmp_path.glob(".slatequant-shards-*"))
     if phase == "staging":
         assert failures == [False]
         assert not destination.exists()

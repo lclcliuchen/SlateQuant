@@ -167,7 +167,7 @@ def run(corpus, directory, *, budgets, steps, seed):
     regions = audit(training, expected_sha256=pin)
     audit_pin = write_report(directory / "corpus.json", regions)
     report = {
-        "schema": "quik-decoder-exchange/1",
+        "schema": "slatequant-decoder-exchange/1",
         "settings": settings,
         "packages": packages,
         "corpus_sha256": regions["corpus_sha256"],

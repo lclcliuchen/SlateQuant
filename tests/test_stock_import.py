@@ -703,7 +703,7 @@ def test_logical_fingerprint_survives_resharding_and_tied_name_storage(
     config = json.loads((solo / "config.json").read_bytes())
     expected = digest(
         {
-            "schema": "quik-stock-source/1",
+            "schema": "slatequant-stock-source/1",
             "config_sha256": digest(config),
             "tensors": entries,
         }

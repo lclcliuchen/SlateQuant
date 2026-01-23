@@ -35,9 +35,9 @@ from .model import (
 )
 from .projection import PackedProjection
 
-_MAGIC = b"QUIKMC01"
-_SCHEMA = "quik-model/1"
-_ARCHITECTURE_SCHEMA = "quik-model/2"
+_MAGIC = b"SQNTMC01"
+_SCHEMA = "slatequant-model/1"
+_ARCHITECTURE_SCHEMA = "slatequant-model/2"
 _STOCK_CLASSES = {
     "GPT2LMHeadModel": "gpt2",
     "LlamaForCausalLM": "llama",

@@ -99,7 +99,7 @@ def test_shared_and_multiple_layers_calibrate_from_real_forwards_then_bind(tmp_p
         result.projections["shared"].codes, direct.projection.codes
     )
 
-    path = tmp_path / "tiny.quik"
+    path = tmp_path / "tiny.sqpack"
     save_bundle(path, result.projections)
     restored = load_bundle(path)
     report = evaluate_calibrated_model(

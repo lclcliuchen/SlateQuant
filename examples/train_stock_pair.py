@@ -198,7 +198,7 @@ def run(corpus, destination, *, steps, seed, families):
         for name in families
     }
     report = {
-        "schema": "quik-byte-decoders/1",
+        "schema": "slatequant-byte-decoders/1",
         "seed": seed,
         "context": _CONTEXT,
         "tokenizer_sha256": tokenizer.sha256,

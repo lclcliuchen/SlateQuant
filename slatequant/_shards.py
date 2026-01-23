@@ -15,7 +15,7 @@ from tempfile import TemporaryDirectory
 from ._members import _local_directory, _open_regular_member
 from .archive import _unique_object
 
-_SCHEMA = "quik-sharded-model/1"
+_SCHEMA = "slatequant-sharded-model/1"
 _INDEX = "manifest.json"
 _INDEX_LIMIT = 4 << 20
 _MAX_SHARDS = 16_384
@@ -321,7 +321,9 @@ def _write_shards(path, size, capacity, write):
     destination = Path(path)
     if os.path.lexists(destination):
         raise FileExistsError(f"Checkpoint directory already exists: {destination}")
-    with TemporaryDirectory(dir=destination.parent, prefix=".quik-shards-") as folder:
+    with TemporaryDirectory(
+        dir=destination.parent, prefix=".slatequant-shards-"
+    ) as folder:
         stage = Path(folder)
         writer = _ShardWriter(stage, capacity)
         try:

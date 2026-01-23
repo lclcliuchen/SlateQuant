@@ -111,7 +111,7 @@ def run(args):
         }
         del dense, packed
     return {
-        "schema": "quik-cpu-stock-matrix/1",
+        "schema": "slatequant-cpu-stock-matrix/1",
         "environment": {**environment(), "transformers": transformers.__version__},
         "precision": vars(precision),
         "seed": args.seed,

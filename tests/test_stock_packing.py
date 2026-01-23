@@ -355,7 +355,7 @@ def test_file_publication_loses_a_creation_race_without_overwriting(
     with pytest.raises(FileExistsError):
         save_model_checkpoint(out, packed, overwrite=False)
     assert out.read_bytes() == b"concurrent winner"
-    assert not list(tmp_path.glob(".quik-*"))
+    assert not list(tmp_path.glob(".slatequant-*"))
 
 
 @pytest.mark.parametrize(
@@ -989,7 +989,7 @@ def _prepared_split(tmp_path):
     docs.write_bytes(b"[1,2]\n[12,2]\n[0,2]\n[1,23]\n")
     split = tmp_path / "split"
     report = split_token_documents(
-        docs, split, split=TokenSplit(fit=9, ranking=0, seed=7), vocabulary_size=37
+        docs, split, split=TokenSplit(fit=9, ranking=0, seed=23313), vocabulary_size=37
     )
     return source, split, report
 

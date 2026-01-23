@@ -6,6 +6,8 @@ Run the same bundle on a CPU or an NVIDIA GPU. For a full decoder,
 SlateQuant calibrates local Safetensors, writes sharded checkpoints and
 measures how much each compressed layer changes the next-token distribution.
 
+For existing datasets, read the [version 3 storage and partition changes](docs/format.md#slatequant-3-data-compatibility) before rebuilding.
+
 ## Start here
 
 | Goal | Guide |

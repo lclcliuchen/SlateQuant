@@ -115,7 +115,7 @@ def run(args):
             if name in selected
         ]
     return {
-        "schema": "quik-cpu-dispatch-experiment/1",
+        "schema": "slatequant-cpu-dispatch-experiment/1",
         "environment": environment(),
         "seed": args.seed,
         "warmup": warmup,

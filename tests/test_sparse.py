@@ -202,13 +202,13 @@ def test_sparse_requires_group_alignment_and_layout_matches_mask_buffer():
 
 
 def test_mixed_bundle_roundtrip_and_corrupt_sparse_mask_is_rejected_on_load(tmp_path):
-    original = tmp_path / "mixed.quik"
+    original = tmp_path / "mixed.sqpack"
     dense = PackedProjection.from_weight(torch.ones(2, 8))
     sparse = PackedProjection.from_weight(torch.ones(2, 8), sparsity="2:4")
     save_bundle(original, {"dense": dense, "sparse": sparse})
     with ZipFile(original) as bundle:
         manifest = json.loads(bundle.read("manifest.json"))
-        assert manifest["schema"] == "quik-packed/3"
+        assert manifest["schema"] == "slatequant-packed/3"
         assert [entry["shape"]["sparsity"] for entry in manifest["projections"]] == [
             "dense",
             "2:4",
@@ -222,7 +222,7 @@ def test_mixed_bundle_roundtrip_and_corrupt_sparse_mask_is_rejected_on_load(tmp_
         restored["sparse"](torch.ones(2, 8)), sparse(torch.ones(2, 8))
     )
 
-    corrupt = tmp_path / "corrupt.quik"
+    corrupt = tmp_path / "corrupt.sqpack"
     with ZipFile(corrupt, "w") as bundle:
         for name, payload in entries.items():
             if name == "projections/1/masks.bin":
@@ -233,9 +233,9 @@ def test_mixed_bundle_roundtrip_and_corrupt_sparse_mask_is_rejected_on_load(tmp_
 
 
 def test_legacy_dense_manifest_without_sparsity_still_loads(tmp_path):
-    legacy = tmp_path / "dense-v2.quik"
+    legacy = tmp_path / "dense-v2.sqpack"
     manifest = {
-        "schema": "quik-packed/2",
+        "schema": "slatequant-packed/2",
         "projections": [
             {
                 "name": "projection",
@@ -276,7 +276,7 @@ def test_sparse_model_binding_and_calibration_keep_masks():
 def test_sparse_cli_packs_runs_and_reports_pruning_error(tmp_path, capsys):
     weight = tmp_path / "weights.npy"
     activation = tmp_path / "inputs.npy"
-    bundle = tmp_path / "projection.quik"
+    bundle = tmp_path / "projection.sqpack"
     output = tmp_path / "output.npy"
     np.save(weight, np.array([[7.0, 6.0, 1.0, 1.0]], dtype=np.float32))
     np.save(activation, np.full((1, 4), 127.0, dtype=np.float32))

@@ -56,7 +56,9 @@ def _rows():
 
 def test_report_tracks_both_directions_without_loading_models(summary, tmp_path):
     path = tmp_path / "trace.json"
-    path.write_text(json.dumps({"schema": "quik-byte-trace/1", "targets": _rows()}))
+    path.write_text(
+        json.dumps({"schema": "slatequant-byte-trace/1", "targets": _rows()})
+    )
     result = summary["summarize"](
         path,
         expected_sha256=sha256(path.read_bytes()).hexdigest(),
@@ -89,4 +91,4 @@ def test_discontinuous_targets_or_impossible_predictions_fail(summary, edit):
     rows = _rows()
     rows[0].update(edit)
     with pytest.raises(ValueError):
-        summary["_deltas"]({"schema": "quik-byte-trace/1", "targets": rows})
+        summary["_deltas"]({"schema": "slatequant-byte-trace/1", "targets": rows})

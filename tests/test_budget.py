@@ -374,7 +374,7 @@ def test_real_budget_allocation_counts_aliases_and_unselected_ties_once(tmp_path
     for name, tensor in model.state_dict().items():
         torch.testing.assert_close(tensor, snapshot[name], atol=0, rtol=0)
 
-    path = tmp_path / "budget.quik"
+    path = tmp_path / "budget.sqpack"
     save_bundle(path, result.projections)
     restored = load_bundle(path)
     bound = deepcopy(model).eval()

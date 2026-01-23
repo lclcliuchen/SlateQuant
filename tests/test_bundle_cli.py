@@ -21,12 +21,12 @@ def test_bundle_round_trips_mixed_operators_and_keeps_integer_payload_packed(tmp
         bias=torch.arange(5, dtype=torch.float32),
     )
     second = PackedProjection.from_weight(torch.ones(4, 16), bits=8, group_size=16)
-    bundle = tmp_path / "model.quik"
+    bundle = tmp_path / "model.sqpack"
     save_bundle(bundle, {"encoder.proj": layer, "head": second})
 
     with ZipFile(bundle) as storage:
         manifest = json.loads(storage.read("manifest.json"))
-        assert manifest["schema"] == "quik-packed/2"
+        assert manifest["schema"] == "slatequant-packed/2"
         assert storage.getinfo("projections/0/codes.bin").file_size == 5 * 8
         assert storage.getinfo("projections/1/codes.bin").file_size == 4 * 16
         assert "projections/1/residual_weight.bin" not in storage.namelist()
@@ -41,8 +41,8 @@ def test_bundle_round_trips_mixed_operators_and_keeps_integer_payload_packed(tmp
 
 def test_corrupt_tensor_length_reports_the_payload(tmp_path):
     layer = PackedProjection.from_weight(torch.tensor([[1.0, 2.0]]), group_size=2)
-    correct = tmp_path / "correct.quik"
-    corrupt = tmp_path / "wrong-size.quik"
+    correct = tmp_path / "correct.sqpack"
+    corrupt = tmp_path / "wrong-size.sqpack"
     save_bundle(correct, {"linear": layer})
     with ZipFile(correct) as source, ZipFile(corrupt, "w") as target:
         for name in source.namelist():
@@ -59,7 +59,7 @@ def test_corrupt_tensor_length_reports_the_payload(tmp_path):
 @pytest.mark.parametrize("entry", ["manifest.json", "codes.bin", "scales.bin"])
 def test_interrupted_writes_preserve_the_previous_bundle(tmp_path, monkeypatch, entry):
     layer = PackedProjection.from_weight(torch.ones(2, 3), group_size=3)
-    path = tmp_path / "atomic.quik"
+    path = tmp_path / "atomic.sqpack"
     save_bundle(path, {"linear": layer})
     original = path.read_bytes()
     write = ZipFile.writestr
@@ -83,10 +83,10 @@ def test_interrupted_writes_preserve_the_previous_bundle(tmp_path, monkeypatch, 
 
 
 def test_old_or_unknown_bundle_schemas_are_rejected(tmp_path):
-    path = tmp_path / "old.quik"
+    path = tmp_path / "old.sqpack"
     with ZipFile(path, "w") as storage:
         storage.writestr(
-            "manifest.json", b'{"schema":"quik-packed/1","projections":[]}'
+            "manifest.json", b'{"schema":"slatequant-packed/1","projections":[]}'
         )
     with pytest.raises(ValueError, match="Unsupported SlateQuant bundle schema"):
         load_bundle(path)
@@ -95,7 +95,7 @@ def test_old_or_unknown_bundle_schemas_are_rejected(tmp_path):
 def test_module_cli_packs_runs_and_inspects_a_projection(tmp_path):
     weights = tmp_path / "weight.npy"
     activations = tmp_path / "input.npy"
-    bundle = tmp_path / "weights.quik"
+    bundle = tmp_path / "weights.sqpack"
     output = tmp_path / "result.npy"
     np.save(weights, np.array([[7.0, 2.0, 4.0]], dtype=np.float32))
     np.save(activations, np.array([[127.0, 10000.0, 1.0]], dtype=np.float32))
@@ -129,7 +129,7 @@ def test_module_cli_packs_runs_and_inspects_a_projection(tmp_path):
 def test_cli_packs_w8a4_and_reports_the_effective_width(tmp_path, capsys):
     weights = tmp_path / "weights.npy"
     inputs = tmp_path / "inputs.npy"
-    bundle = tmp_path / "w8a4.quik"
+    bundle = tmp_path / "w8a4.sqpack"
     np.save(weights, np.array([[1.0, 2.0, 3.0, 4.0]], dtype=np.float32))
     np.save(inputs, np.array([[2.0, 4.0, 3.0, 1.0]], dtype=np.float32))
 
@@ -175,7 +175,7 @@ def test_cli_packs_w8a4_and_reports_the_effective_width(tmp_path, capsys):
 def test_module_cli_fits_weight_scales_and_saves_the_selected_projection(tmp_path):
     weights = tmp_path / "weight.npy"
     samples = tmp_path / "samples.npy"
-    bundle = tmp_path / "fitted.quik"
+    bundle = tmp_path / "fitted.sqpack"
     np.save(weights, np.array([[14.0, 1.0, 1.0]], dtype=np.float32))
     np.save(samples, np.array([[0.0, 1.0, 1.0]], dtype=np.float32))
     command = [
@@ -207,7 +207,7 @@ def test_module_cli_packs_gptq_and_runs_the_saved_projection(tmp_path):
     )
     weights_path = tmp_path / "weight.npy"
     samples_path = tmp_path / "samples.npy"
-    bundle = tmp_path / "model.quik"
+    bundle = tmp_path / "model.sqpack"
     output = tmp_path / "output.npy"
     np.save(weights_path, weight.numpy())
     np.save(samples_path, samples.numpy())
@@ -257,7 +257,7 @@ def test_run_many_reuses_input_and_keeps_previous_output_on_incompatible_layer(
         "key": PackedProjection.from_weight(weights, bits=8, group_size=4),
         "other": PackedProjection.from_weight(weights, group_size=8),
     }
-    bundle = tmp_path / "layers.quik"
+    bundle = tmp_path / "layers.sqpack"
     activations = tmp_path / "activations.npy"
     output = tmp_path / "outputs.npz"
     save_bundle(bundle, layers)
@@ -334,7 +334,7 @@ def test_run_many_routes_bounded_outputs_and_preserves_selected_order(
     inputs = torch.arange(48.0).reshape(2, 3, 8) - 23
     expected = [layers[name](inputs).numpy() for name in selected]
     bundle, values, target = (
-        tmp_path / name for name in ("model.quik", "inputs.npy", "outputs.npz")
+        tmp_path / name for name in ("model.sqpack", "inputs.npy", "outputs.npz")
     )
     save_bundle(bundle, layers)
     np.save(values, inputs.numpy())
@@ -389,7 +389,7 @@ def test_run_many_streamed_failure_discards_an_already_written_projection(
 ):
     weights = torch.arange(16.0).reshape(2, 8)
     bundle, values, target = (
-        tmp_path / name for name in ("model.quik", "inputs.npy", "outputs.npz")
+        tmp_path / name for name in ("model.sqpack", "inputs.npy", "outputs.npz")
     )
     save_bundle(
         bundle,
@@ -421,14 +421,14 @@ def test_run_many_streamed_failure_discards_an_already_written_projection(
     )
     assert entries == ["names.npy", "output_0.npy"]
     assert target.read_bytes() == previous
-    assert not list(tmp_path.glob(".quik-*"))
+    assert not list(tmp_path.glob(".slatequant-*"))
 
 
 def test_evaluation_cli_emits_json_and_enforces_requested_tolerance(tmp_path):
     weight = torch.tensor([[7.0, 3.4]])
     weights = tmp_path / "weights.npy"
     inputs = tmp_path / "inputs.npy"
-    bundle = tmp_path / "named.quik"
+    bundle = tmp_path / "named.sqpack"
     np.save(weights, weight.numpy())
     np.save(inputs, np.array([[0.0, 1.0]], dtype=np.float32))
     save_bundle(bundle, {"attention": PackedProjection.from_weight(weight)})
@@ -467,7 +467,7 @@ def test_evaluation_cli_emits_json_and_enforces_requested_tolerance(tmp_path):
 def test_benchmark_cli_uses_named_layer_and_distinct_reference_bias(tmp_path, capsys):
     weights = torch.tensor([[1.0, -2.0], [-3.0, 4.0]])
     projection = PackedProjection.from_weight(weights, bias=torch.ones(2))
-    bundle = tmp_path / "layer.quik"
+    bundle = tmp_path / "layer.sqpack"
     save_bundle(bundle, {"selected": projection})
     paths = [tmp_path / f"{name}.npy" for name in ("w", "x", "b")]
     for path, data in zip(

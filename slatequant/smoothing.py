@@ -38,8 +38,8 @@ from .projection import (
 
 _FACTOR_LIMIT = 256.0
 _DEFAULT_FACTOR = 64.0
-_SCHEMA = "quik-smoothed/1"
-_PACKED_ENTRY = "projection.quik"
+_SCHEMA = "slatequant-smoothed/1"
+_PACKED_ENTRY = "projection.sqpack"
 _FACTORS_ENTRY = "input_factors.bin"
 _MANIFEST_ENTRY = "manifest.json"
 _MAX_MANIFEST_BYTES = 4096
@@ -385,7 +385,7 @@ def save_smoothed_projection(path, layer):
     inputs = layer.projection.shape.inputs
     factors = _validated_factors(layer.factors, inputs)
     metadata = json.dumps({"schema": _SCHEMA, "inputs": inputs, "factor_dtype": "<f4"})
-    with TemporaryDirectory(prefix="quik-smoothing-") as scratch:
+    with TemporaryDirectory(prefix="slatequant-smoothing-") as scratch:
         nested = Path(scratch) / _PACKED_ENTRY
         save_bundle(nested, {"projection": layer.projection})
         with (
@@ -404,7 +404,7 @@ def load_smoothed_projection(path):
     expected = {_MANIFEST_ENTRY, _FACTORS_ENTRY, _PACKED_ENTRY}
     with (
         ZipFile(path, "r") as storage,
-        TemporaryDirectory(prefix="quik-smoothing-") as scratch,
+        TemporaryDirectory(prefix="slatequant-smoothing-") as scratch,
     ):
         names = storage.namelist()
         if len(names) != len(expected) or set(names) != expected:

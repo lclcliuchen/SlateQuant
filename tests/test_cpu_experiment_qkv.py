@@ -58,7 +58,7 @@ def test_cpu_qkv_experiment_observes_compatible_activation_reuse(
         timeout=60,
     )
     report = json.loads(completed.stdout)
-    assert report["schema"] == "quik-cpu-qkv-experiment/1"
+    assert report["schema"] == "slatequant-cpu-qkv-experiment/1"
     assert report["environment"]["device"] == "cpu"
     assert report["environment"]["num_threads"] == 1
     fixture = report["fixture"]

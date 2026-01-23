@@ -29,7 +29,7 @@ def _menu_sha256(targets, choices):
     Automatic residual selection is recorded before binding profile columns.
     Model weights, profile values and the fit stream have independent identities.
     """
-    digest = sha256(b"quik-precision-menu/1\n")
+    digest = sha256(b"slatequant-precision-menu/1\n")
     ordered = sorted((binding for binding, _ in targets), key=lambda b: b.name)
     for binding in ordered:
         options = choices[binding.name]

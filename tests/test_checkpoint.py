@@ -101,7 +101,7 @@ def test_checkpoint_reloads_tied_parameters_shared_modules_and_typed_buffers(
     tokens = torch.tensor([[1, 8, 3], [6, 5, 4]])
     torch.testing.assert_close(restored(tokens), source(tokens), rtol=0, atol=0)
 
-    legacy = tmp_path / "layer.quik"
+    legacy = tmp_path / "layer.sqpack"
     save_bundle(legacy, {"hidden": source.hidden})
     assert load_bundle(legacy)["hidden"].shape == source.hidden.shape
     with pytest.raises(ValueError, match="checkpoint header"):
@@ -159,7 +159,9 @@ def test_checkpoint_rejects_malformed_manifest_before_loading(tmp_path, issue):
     if issue == "extra field":
         manifest["executable"] = "__main__"
     elif issue == "duplicate keys":
-        duplicate = b'{"schema":"quik-model/1",' + checkpoint._metadata(manifest)[1:]
+        duplicate = (
+            b'{"schema":"slatequant-model/1",' + checkpoint._metadata(manifest)[1:]
+        )
         _wire_write(path, duplicate, payload, encode=False)
     elif issue == "array shape":
         manifest["tensors"][0]["shape"] = [True]

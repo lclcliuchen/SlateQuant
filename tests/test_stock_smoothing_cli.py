@@ -157,7 +157,7 @@ def test_command_errors_leave_no_export_or_success_report(
     result = capsys.readouterr()
     assert result.out == "" and message in result.err
     assert not (tmp_path / "folded").exists()
-    assert not list(tmp_path.glob(".quik-stock-*"))
+    assert not list(tmp_path.glob(".slatequant-stock-*"))
 
 
 def test_command_checks_destination_before_model_and_profile(capsys, tmp_path):
@@ -251,7 +251,7 @@ def test_checked_export_reports_the_same_split_as_profile_capture(
     docs.write_bytes(b"[1,2]\n[12,2]\n[0,2]\n[1,23]\n")
     folder = tmp_path / "split"
     split = split_token_documents(
-        docs, folder, split=TokenSplit(fit=9, ranking=0, seed=7), vocabulary_size=61
+        docs, folder, split=TokenSplit(fit=9, ranking=0, seed=23313), vocabulary_size=61
     )
     archive = str(tmp_path / "profile")
     output = tmp_path / "exported"
@@ -314,7 +314,7 @@ def test_smoothing_cannot_switch_partitions_between_profile_and_validation(
         split = split_token_documents(
             docs,
             tmp_path / name,
-            split=TokenSplit(fit=9, ranking=0, seed=7),
+            split=TokenSplit(fit=9, ranking=0, seed=23313),
             vocabulary_size=61,
         )
     main(

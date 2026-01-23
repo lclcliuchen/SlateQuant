@@ -73,7 +73,7 @@ def _check_native_calls(result, projection_count, num_bits, sparsity):
 
 def test_cpu_model_matrix_checks_five_stock_families(tmp_path):
     report = json.loads(_run(tmp_path).stdout)
-    assert report["schema"] == "quik-cpu-stock-matrix/1"
+    assert report["schema"] == "slatequant-cpu-stock-matrix/1"
     assert report["environment"]["num_threads"] == 1
     assert report["environment"]["device"] == "cpu"
     assert report["precision"] == {

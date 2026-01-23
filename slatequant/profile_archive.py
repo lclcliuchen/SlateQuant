@@ -19,9 +19,9 @@ from .profiles import (
     _validate_binding,
 )
 
-_MAGIC = b"QUIKAP01"
-_BOUND_MAGIC = b"QUIKAP02"
-_MODEL_MAGIC = b"QUIKAP03"
+_MAGIC = b"SQNTAP01"
+_BOUND_MAGIC = b"SQNTAP02"
+_MODEL_MAGIC = b"SQNTAP03"
 _HEADER = Struct("<8sI")
 _MAX_MANIFEST_BYTES = 4 << 20
 _CHECKSUM_BYTES = sha256().digest_size

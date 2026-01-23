@@ -16,7 +16,7 @@ def command(tmp_path):
         str(tmp_path / "data"),
         str(tmp_path / "result"),
         "--seed",
-        "7",
+        "23313",
     ]
 
 
@@ -41,7 +41,7 @@ def test_split_cli_produces_verifiable_manifest_and_files(tmp_path, capsys, comm
     assert result.manifest() == data
     assert result.vocabulary_size == 60
     assert result.input_sha256 == sha256(b"[1,2]\n[12,2]\n[59,2]").hexdigest()
-    assert data["split"] == dict(fit=8, ranking=1, held_out=1, seed=7)
+    assert data["split"] == dict(fit=8, ranking=1, held_out=1, seed=23313)
     assert data["outputs"]["ranking"]["scored_tokens"] == 1
     assert str(tmp_path) not in json.dumps(data)
 

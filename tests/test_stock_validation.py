@@ -150,7 +150,7 @@ def test_held_out_logit_reference_keeps_the_original_verified_manifest(
     rows.write_bytes(b"[1,2]\n[12,2]\n[0,2]\n[1,23]\n")
     root = tmp_path / "tokens"
     report = split_token_documents(
-        rows, root, split=TokenSplit(fit=9, ranking=0, seed=7), vocabulary_size=61
+        rows, root, split=TokenSplit(fit=9, ranking=0, seed=23313), vocabulary_size=61
     )
     opts = StockLogitCheck.from_split(
         root, context_size=4, expected_split_sha256=report.sha256

@@ -483,7 +483,7 @@ def _split_inputs(tmp_path):
     raw.write_bytes(b"[1,2]\n[12,2]\n[0,2]\n[1,23]\n")
     folder = tmp_path / "split"
     report = split_token_documents(
-        raw, folder, split=TokenSplit(fit=9, ranking=0, seed=7), vocabulary_size=37
+        raw, folder, split=TokenSplit(fit=9, ranking=0, seed=23313), vocabulary_size=37
     )
     return weights, config, folder, report
 
