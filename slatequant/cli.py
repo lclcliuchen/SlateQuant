@@ -1,4 +1,4 @@
-"""Commands for packing, running, evaluating and inspecting SlateQuant v2 projections."""
+"""Commands for packing, running, evaluating and inspecting SlateQuant projections."""
 
 import argparse
 import json
