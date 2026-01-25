@@ -89,3 +89,12 @@ def test_evaluation_rejects_unavailable_cuda_modes(operands, tmp_path, capsys, f
     output = capsys.readouterr()
     assert output.out == ""
     assert "requires a CUDA" in output.err
+
+def test_cli_reports_package_version(capsys):
+    from slatequant import __version__
+
+    with pytest.raises(SystemExit) as error:
+        main(["--version"])
+    assert error.value.code == 0
+    assert capsys.readouterr().out.strip().endswith(__version__)
+

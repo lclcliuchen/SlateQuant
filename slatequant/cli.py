@@ -9,6 +9,7 @@ from zipfile import BadZipFile, ZipFile
 import numpy as np
 import torch
 
+from . import __version__
 from ._activations import MIN_OFFSET_DTYPES
 from ._cuda import require_cuda_device
 from ._shards import inspect_sharded_model_checkpoint
@@ -497,6 +498,9 @@ def _add_stock_packing(commands):
 def main(argv=None):
     parser = argparse.ArgumentParser(
         prog="slatequant", description="Run packed projections on CPU or NVIDIA CUDA."
+    )
+    parser.add_argument(
+        "--version", action="version", version=f"%(prog)s {__version__}"
     )
     commands = parser.add_subparsers(dest="command", required=True)
 
