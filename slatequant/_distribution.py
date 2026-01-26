@@ -193,9 +193,9 @@ class _PairedHeads:
                 )
                 for target, values in zip(output, (p, q)):
                     target[0][selection], target[1][selection] = values
-                for field in fields(changes):
-                    getattr(changes, field.name)[selection] = getattr(
-                        distances, field.name
+                for entry in fields(changes):
+                    getattr(changes, entry.name)[selection] = getattr(
+                        distances, entry.name
                     )
         self.peak = max(self.peak, block.matrix_bytes)
         self.projected_rows += (2 if block.columns == size else 4) * len(labels)
