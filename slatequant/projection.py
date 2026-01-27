@@ -606,6 +606,11 @@ def _residual_count(width, count, fraction, method, *, label="Residual column co
 
 
 def _select_residual_columns(scores, count):
+    if count <= 0:
+        return ()
+    width = scores.numel()
+    if count >= width:
+        return tuple(range(width))
     selected = scores.argsort(descending=True, stable=True)[:count]
     return tuple(sorted(selected.tolist()))
 

@@ -57,6 +57,8 @@ def _check_destination(path):
 
 
 def _top_features(values, count):
+    if count <= 0:
+        return []
     return [
         {"column": i, "value": values[i].item()}
         for i in values.argsort(descending=True, stable=True)[:count].tolist()

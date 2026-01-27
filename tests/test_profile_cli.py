@@ -9,6 +9,7 @@ import torch
 
 from slatequant import TokenSplit, load_input_profiles, split_token_documents
 from slatequant.cli import main
+from slatequant.profile_cli import _top_features
 
 _QUERY = "model.layers.0.self_attn.q_proj"
 
@@ -357,3 +358,8 @@ def test_merge_and_inspect_report_actual_fit_windows(tmp_path, decoder, capsys):
         main(["merge-profiles", str(output), str(joined), str(tmp_path / "first")])
     assert "overlap at index 0" in capsys.readouterr().err
     assert not output.exists()
+
+
+def test_top_features_returns_nothing_for_zero_count():
+    values = torch.tensor([0.1, 0.9, 0.5])
+    assert _top_features(values, 0) == []

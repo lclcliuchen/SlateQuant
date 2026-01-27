@@ -19,6 +19,7 @@ from slatequant import (
     save_model_checkpoint,
 )
 from slatequant.cli import main
+from slatequant.projection import _select_residual_columns
 
 
 class SharedOutlierProjection(nn.Module):
@@ -328,3 +329,9 @@ def test_activation_tiles_preserve_row_order_with_bounded_materialization(layout
             chunks[0].untyped_storage().data_ptr()
             == values.untyped_storage().data_ptr()
         )
+
+
+def test_residual_column_selection_handles_boundary_counts():
+    scores = torch.tensor([0.2, 0.9, 0.5])
+    assert _select_residual_columns(scores, 0) == ()
+    assert _select_residual_columns(scores, 3) == (0, 1, 2)
