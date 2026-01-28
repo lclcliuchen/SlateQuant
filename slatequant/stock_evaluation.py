@@ -11,9 +11,7 @@ from ._stock_inputs import StockInput
 from ._token_records import (
     _DEFAULT_DOCUMENT_TOKENS,
     _DEFAULT_LINE_BYTES,
-)
-from ._token_records import (
-    iter_stock_token_documents as iter_stock_token_documents,
+    iter_stock_token_documents,
 )
 from .causal import (
     _evaluate_windows,
