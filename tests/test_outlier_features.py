@@ -335,3 +335,16 @@ def test_residual_column_selection_handles_boundary_counts():
     scores = torch.tensor([0.2, 0.9, 0.5])
     assert _select_residual_columns(scores, 0) == ()
     assert _select_residual_columns(scores, 3) == (0, 1, 2)
+
+
+def test_residual_column_selection_avoids_sorting_at_the_boundaries():
+    class Scores:
+        def numel(self):
+            return 4
+
+        def argsort(self, **kwargs):
+            raise AssertionError("argsort must not run for empty or full selections")
+
+    scores = Scores()
+    assert _select_residual_columns(scores, 0) == ()
+    assert _select_residual_columns(scores, 4) == (0, 1, 2, 3)
