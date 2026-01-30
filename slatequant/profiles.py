@@ -187,12 +187,18 @@ def _check_reference(binding, layer, item):
         raise ValueError(f"Input profile does not match projection {binding.name!r}")
 
 
-def _profile_order(binding, layer, item, metric):
+def _profile_scores(binding, layer, item, metric):
     _check_reference(binding, layer, item)
     scores = item.rms if metric.endswith("rms") else item.peaks.double()
     if metric.startswith("weighted-"):
         scores = scores * _weight_peaks(binding, layer)
-    return scores.argsort(descending=True, stable=True)
+    return scores
+
+
+def _profile_order(binding, layer, item, metric):
+    return _profile_scores(binding, layer, item, metric).argsort(
+        descending=True, stable=True
+    )
 
 
 @torch.no_grad()
@@ -211,8 +217,14 @@ def rank_profile_columns(model, profiles, count=0, *, fraction=0.0, metric="peak
         _, targets = _resolve_targets(model, selected)
         for binding, layer in targets:
             keep = _residual_count(binding.inputs, count, fraction, "activation-peak")
-            order = _profile_order(binding, layer, selected[binding.name], metric)
-            result[binding.name] = tuple(sorted(order[:keep].tolist()))
+            scores = _profile_scores(binding, layer, selected[binding.name], metric)
+            if keep <= 0:
+                result[binding.name] = ()
+            elif keep >= binding.inputs:
+                result[binding.name] = tuple(range(binding.inputs))
+            else:
+                order = scores.argsort(descending=True, stable=True)
+                result[binding.name] = tuple(sorted(order[:keep].tolist()))
     return result
 
 

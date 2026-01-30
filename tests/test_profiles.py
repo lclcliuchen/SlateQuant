@@ -233,6 +233,8 @@ def test_profile_metrics_separate_rare_peaks_frequency_and_weight_influence():
         assert fit.projections["0"].residual_columns.tolist() == [index]
     assert model.training and model[0].training
     assert rank_profile_columns(model, profiles, count=1, fraction=0.5) == {"0": (0, 1)}
+    assert rank_profile_columns(model, profiles) == {"0": ()}
+    assert rank_profile_columns(model, profiles, count=4) == {"0": (0, 1, 2, 3)}
     with pytest.raises(ValueError, match="weighted-rms"):
         rank_profile_columns(model, profiles, count=1, metric="invalid")
     with pytest.raises(ValueError, match="width"):
