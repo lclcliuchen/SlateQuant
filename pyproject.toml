@@ -27,7 +27,7 @@ slatequant = "slatequant.cli:main"
 packages = ["slatequant"]
 
 [tool.setuptools.package-data]
-slatequant = ["*.cu"]
+slatequant = ["*.cu", "py.typed"]
 
 [tool.pytest.ini_options]
 markers = ["cuda: executes the native packed projection on an NVIDIA CUDA device"]
