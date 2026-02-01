@@ -32,9 +32,12 @@ def signed_codes(codes, bits):
         return codes.contiguous().view(torch.int8)
     signed = codes.view(torch.int8)
     # Bring the low nibble's sign to bit seven before the arithmetic shift.
-    low = (signed << 4) >> 4
-    high = signed >> 4
-    return torch.stack((low, high), dim=-1).flatten(-2)
+    decoded = torch.empty(
+        signed.shape[:-1] + (signed.shape[-1] * 2,), dtype=torch.int8
+    )
+    decoded[..., 0::2] = (signed << 4) >> 4
+    decoded[..., 1::2] = signed >> 4
+    return decoded
 
 
 def pack_codes(signed, bits):
