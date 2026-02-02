@@ -683,6 +683,7 @@ class PackedProjection(nn.Module):
         error_msgs,
     ):
         # Run after user pre-hooks, but before PyTorch copies any packed buffer.
+        self.__dict__.pop("_integer_weight_cache", None)
         with self._register_load_state_dict_pre_hook(self._check_packed_state):
             super()._load_from_state_dict(
                 state_dict,
@@ -1060,13 +1061,25 @@ class PackedProjection(nn.Module):
         return packed
 
     def _integer_weights(self, group, width, columns=slice(None)):
+        key = (group, width, columns.start, columns.stop, columns.step)
+        cache = self.__dict__.setdefault("_integer_weight_cache", {})
+        cached = cache.get(key)
+        if cached is not None:
+            return cached
         signed = signed_codes(self.codes[columns, group], self.shape.bits)
         if self.masks is None:
-            return signed[:, :width]
-        blocks = self.shape.blocks
-        positions = sparse_positions(self.masks[columns, group], blocks)
-        dense = signed.new_zeros((signed.shape[0], 4 * blocks))
-        return dense.scatter_(1, positions, signed)[:, :width]
+            result = signed[:, :width]
+        else:
+            blocks = self.shape.blocks
+            positions = sparse_positions(self.masks[columns, group], blocks)
+            dense = signed.new_zeros((signed.shape[0], 4 * blocks))
+            result = dense.scatter_(1, positions, signed)[:, :width]
+        cache[key] = result
+        return result
+
+    def _apply(self, fn, *args, **kwargs):
+        self.__dict__.pop("_integer_weight_cache", None)
+        return super()._apply(fn, *args, **kwargs)
 
     @torch.no_grad()
     def dequantized_weight(self):
