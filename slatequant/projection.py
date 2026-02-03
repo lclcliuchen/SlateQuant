@@ -239,7 +239,9 @@ def _rescale_products(
     if zero_points is not None:
         dot = dot.to(torch.int64) - zero_points.to(torch.int64) * weight_sums
     # Rescale in float64, including when two operand scales are very different.
-    scaled = dot.double() * activation_scales * weight_scales
+    scaled = dot.double()
+    scaled.mul_(activation_scales)
+    scaled.mul_(weight_scales)
     if minimums is not None:
         scaled.add_(minimums.double() * weight_sums * weight_scales)
     return scaled
