@@ -210,14 +210,11 @@ def _quantize_activations(values, mode, bits=8):
     unsigned_zero = torch.where(
         width == 0, float(shift), (-lower / step).round_().clamp_(0, limit)
     )
+    offset = unsigned_zero - shift
     codes = values.to(torch.float64, copy=True)
     codes.div_(step).round_()
-    codes.add_(unsigned_zero).clamp_(0, limit).sub_(shift)
-    return (
-        codes.to(torch.int8),
-        scales,
-        unsigned_zero.sub_(shift).to(torch.int32),
-    )
+    codes.add_(offset).clamp_(-shift, limit - shift)
+    return codes.to(torch.int8), scales, offset.to(torch.int32)
 
 
 def _activation_parameters(values, geometry, included):
