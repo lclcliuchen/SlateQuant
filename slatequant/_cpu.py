@@ -61,8 +61,11 @@ def _macos_arm_torch_version():
 
 _MACOS_ARM_TORCH = _macos_arm_torch_version()
 _FAST_SINGLE_ROW_INT8 = _MACOS_ARM_TORCH is not None and _MACOS_ARM_TORCH >= (2, 13)
-# On this build, widening to INT32 is faster than native INT8 for batched tiles.
+# On this build, native INT8 only pays off for large output tiles.
 _WIDEN_INT8_CPU_DOTS = _MACOS_ARM_TORCH == (2, 8)
+_NATIVE_INT8_LARGE_OUTPUTS = 2048
+_NATIVE_INT8_WIDE_ROWS = 32
+_NATIVE_INT8_WIDE_OUTPUTS = 512
 
 
 def _dot_tile(activations, outputs):
@@ -76,12 +79,22 @@ def _dot_tile(activations, outputs):
     )
 
 
+def _native_int8_tile(activations, outputs):
+    """Keep native INT8 for output tiles large enough to beat widened products."""
+    if not _WIDEN_INT8_CPU_DOTS:
+        return True
+    return outputs >= _NATIVE_INT8_LARGE_OUTPUTS or (
+        activations.shape[0] >= _NATIVE_INT8_WIDE_ROWS
+        and outputs >= _NATIVE_INT8_WIDE_OUTPUTS
+    )
+
+
 def use_int8_mm(activations, outputs):
     """Select native CPU INT8 dot products for sufficiently large tiles."""
     return (
         _INT8_MM is not None
-        and not _WIDEN_INT8_CPU_DOTS
         and _dot_tile(activations, outputs)
+        and _native_int8_tile(activations, outputs)
     )
 
 
@@ -92,9 +105,11 @@ def use_sparse_mm(activations, outputs):
     )
 
 
-def sparse_tile_weights(weights):
-    """Widen a weight tile once on the measured INT32 backend."""
-    return weights.to(torch.int32) if _WIDEN_INT8_CPU_DOTS else weights
+def sparse_tile_weights(weights, activations):
+    """Widen a weight tile unless its activations keep using native INT8."""
+    if _WIDEN_INT8_CPU_DOTS and not use_int8_mm(activations, weights.shape[0]):
+        return weights.to(torch.int32)
+    return weights
 
 
 def integer_mm(activations, weights):

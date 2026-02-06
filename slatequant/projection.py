@@ -1193,7 +1193,7 @@ class PackedProjection(nn.Module):
             weights = (
                 weights.to(torch.int32)
                 if activations.dtype == torch.int32
-                else _widen_integer_tile_weights(weights)
+                else _widen_integer_tile_weights(weights, activations)
             ).contiguous()
             sums = (
                 weights.sum(dim=-1, dtype=torch.int64)

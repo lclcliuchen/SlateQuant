@@ -26,6 +26,64 @@ def test_cpu_int8_dispatch_thresholds(
     assert _cpu.use_int8_mm(activations, outputs) is expected
 
 
+def test_widened_build_uses_native_int8_only_for_large_output_tiles(monkeypatch):
+    monkeypatch.setattr(_cpu, "_WIDEN_INT8_CPU_DOTS", True)
+    monkeypatch.setattr(_cpu, "_INT8_MM", object())
+    narrow = torch.empty((4, 128), dtype=torch.int8)
+    wide = torch.empty((32, 128), dtype=torch.int8)
+    assert not _cpu.use_int8_mm(narrow, 511)
+    assert not _cpu.use_int8_mm(narrow, 1024)
+    assert _cpu.use_int8_mm(narrow, 2048)
+    assert _cpu.use_int8_mm(wide, 512)
+    assert not _cpu.use_int8_mm(torch.empty((16, 128), dtype=torch.int8), 511)
+    assert not _cpu.use_int8_mm(torch.empty((4, 31), dtype=torch.int8), 2048)
+    assert not _cpu.use_int8_mm(torch.empty((4, 128), dtype=torch.int32), 2048)
+
+
+def test_widened_build_matches_weight_widening_to_selected_dots(monkeypatch):
+    monkeypatch.setattr(_cpu, "_WIDEN_INT8_CPU_DOTS", True)
+    monkeypatch.setattr(_cpu, "_INT8_MM", object())
+    activations = torch.empty((4, 128), dtype=torch.int8)
+    large = torch.ones((2048, 128), dtype=torch.int8)
+    small = torch.ones((512, 128), dtype=torch.int8)
+    assert _cpu.sparse_tile_weights(large, activations) is large
+    widened = _cpu.sparse_tile_weights(small, activations)
+    assert widened.dtype == torch.int32
+    torch.testing.assert_close(widened, small.to(torch.int32), rtol=0, atol=0)
+    int32 = torch.empty((4, 128), dtype=torch.int32)
+    assert _cpu.sparse_tile_weights(large, int32).dtype == torch.int32
+    monkeypatch.setattr(_cpu, "_WIDEN_INT8_CPU_DOTS", False)
+    assert _cpu.sparse_tile_weights(small, activations) is small
+
+
+@pytest.mark.parametrize("sparsity", ["dense", "2:4"])
+def test_large_output_tiles_reach_native_int8_with_exact_outputs(monkeypatch, sparsity):
+    rng = torch.Generator().manual_seed(9417)
+    layer = PackedProjection.from_weight(
+        torch.randn(512, 512, generator=rng),
+        bits=4,
+        group_size=128,
+        sparsity=sparsity,
+        activation_bits=4,
+    )
+    values = torch.randn(32, 512, generator=rng)
+    with monkeypatch.context() as fallback:
+        fallback.setattr(_cpu, "_WIDEN_INT8_CPU_DOTS", True)
+        fallback.setattr(_cpu, "_INT8_MM", None)
+        expected = layer(values)
+
+    def native(left, right):
+        calls.append((left.shape, right.shape))
+        return (left.to(torch.int64) @ right.to(torch.int64)).to(torch.int32)
+
+    calls = []
+    monkeypatch.setattr(_cpu, "_WIDEN_INT8_CPU_DOTS", True)
+    monkeypatch.setattr(_cpu, "_INT8_MM", native)
+    actual = layer(values)
+    assert torch.equal(actual.view(torch.int32), expected.view(torch.int32))
+    assert calls == [((32, 128), (128, 512))] * 4
+
+
 def test_signed_int8_dot_stays_exact_at_the_accumulator_bound():
     width = 131_071
     activations = torch.full((4, width), -128, dtype=torch.int8)
