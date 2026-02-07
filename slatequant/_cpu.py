@@ -136,14 +136,21 @@ def _row_operator(layer):
     return operators.get(layer.shape.bits)
 
 
-def use_native_rows(projections, row_count):
-    """Check the installed row kernels and the PyTorch buffer adapter."""
+def native_row_limit(projections):
+    """Return the row tile accepted by the installed native row kernels."""
     if not (
-        1 <= row_count <= _NATIVE_ROW_LIMIT
-        and projections
+        projections
         and bool(_NATIVE_ROWS or _NATIVE_SPARSE_ROWS)
         and all(_row_operator(layer) is not None for layer in projections)
+        and _numpy_buffers_available()
     ):
+        return 0
+    return _NATIVE_ROW_LIMIT
+
+
+def use_native_rows(projections, row_count):
+    """Check the installed row kernels and the PyTorch buffer adapter."""
+    if not 1 <= row_count <= native_row_limit(projections):
         return False
     if row_count > 16:
         geometry = projections[0].shape
@@ -154,7 +161,7 @@ def use_native_rows(projections, row_count):
             and sum(layer.shape.outputs for layer in projections) > 32
         ):
             return False
-    return _numpy_buffers_available()
+    return True
 
 
 def _read_buffer(tensor):

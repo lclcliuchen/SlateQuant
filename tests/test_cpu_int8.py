@@ -58,6 +58,7 @@ def test_widened_build_matches_weight_widening_to_selected_dots(monkeypatch):
 
 @pytest.mark.parametrize("sparsity", ["dense", "2:4"])
 def test_large_output_tiles_reach_native_int8_with_exact_outputs(monkeypatch, sparsity):
+    monkeypatch.setattr(_cpu, "_NATIVE_ROW_LIMIT", 1)
     rng = torch.Generator().manual_seed(9417)
     layer = PackedProjection.from_weight(
         torch.randn(512, 512, generator=rng),

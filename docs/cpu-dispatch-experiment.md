@@ -25,9 +25,10 @@ sparsity. These observations happen outside the timed trials.
 
 With the ARM dot-product extension and the NumPy buffer adapter, the
 17-row narrow dense case takes the Torch path. Its mixed counterpart
-uses native kernels. At 128 rows and 2049 input features, the padded
-activation groups exceed the raw work buffer and the prepared snapshot
-remains eligible.
+uses native kernels. The 129-row case runs as 128-row and one-row native
+tiles, which appear as separate calls in the report. At 128 rows and
+2049 input features, the padded activation groups exceed the raw work
+buffer and the prepared snapshot remains eligible.
 A pure Python wheel reports empty native call lists and exercises the
 same bitwise checks.
 

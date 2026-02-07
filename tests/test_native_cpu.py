@@ -1350,12 +1350,86 @@ def test_native_batch_limits_respect_compiled_features_and_raw_buffer_size(monke
     assert calls == [limit]
     calls.clear()
     torch.testing.assert_close(layer(values), expected, atol=0, rtol=0)
-    assert not calls
+    assert calls == [limit, 1]
+    calls.clear()
     monkeypatch.setattr(projection, "_CPU_ACTIVATION_TILE_ELEMENTS", bound - 1)
     torch.testing.assert_close(layer(values[:limit]), expected[:limit], atol=0, rtol=0)
     assert not calls
     torch.testing.assert_close(layer(prepared), expected[:limit], atol=0, rtol=0)
     assert calls == [limit]
+
+
+@pytest.mark.skipif(not native.ARM_DOTPROD, reason="ARM dot-product row dispatch")
+def test_native_row_kernels_tile_larger_batches(monkeypatch):
+    limit = _cpu._NATIVE_ROW_LIMIT
+    assert limit > 1
+    rng = torch.Generator().manual_seed(7314)
+    layer = PackedProjection.from_weight(
+        torch.randn(67, 129, generator=rng),
+        bits=4,
+        group_size=64,
+        activation_bits=4,
+        activation_mode="affine",
+        residual_columns=(3, 128),
+    )
+    values = torch.randn(limit * 2 + 1, 129, generator=rng)
+    prepared = layer.prepare_activations(values)
+    with monkeypatch.context() as fallback:
+        fallback.setattr(_cpu, "_NATIVE_ROWS", {})
+        fallback.setattr(_cpu, "_NATIVE_SPARSE_ROWS", {})
+        expected = layer(values)
+        expected_prepared = layer(prepared)
+
+    calls = []
+    operation = _cpu._NATIVE_ROWS[4]
+
+    def record(*args):
+        calls.append(args[0].shape[0])
+        return operation(*args)
+
+    monkeypatch.setitem(_cpu._NATIVE_ROWS, 4, record)
+    for argument, reference in ((values, expected), (prepared, expected_prepared)):
+        actual = layer(argument)
+        assert torch.equal(actual.view(torch.int32), reference.view(torch.int32))
+        assert calls == [limit, limit, 1]
+        calls.clear()
+
+
+@pytest.mark.skipif(not native.ARM_DOTPROD, reason="ARM dot-product row dispatch")
+def test_native_raw_row_tiles_bound_the_activation_work_buffer(monkeypatch):
+    limit = _cpu._NATIVE_ROW_LIMIT
+    rng = torch.Generator().manual_seed(9183)
+    layer = PackedProjection.from_weight(
+        torch.randn(33, 1025, generator=rng),
+        bits=4,
+        group_size=64,
+        activation_bits=4,
+        activation_mode="symmetric",
+    )
+    values = torch.randn(limit + 1, 1025, generator=rng)
+    prepared = layer.prepare_activations(values)
+    with monkeypatch.context() as fallback:
+        fallback.setattr(_cpu, "_NATIVE_ROWS", {})
+        expected = layer(values)
+        expected_prepared = layer(prepared)
+    elements = layer.shape.groups * layer.shape.stored_width
+    budget = elements * 24
+    monkeypatch.setattr(projection, "_CPU_ACTIVATION_TILE_ELEMENTS", budget)
+    calls = []
+    operation = _cpu._NATIVE_ROWS[4]
+
+    def record(*args):
+        calls.append(args[0].shape[0])
+        return operation(*args)
+
+    monkeypatch.setitem(_cpu._NATIVE_ROWS, 4, record)
+    actual = layer(values)
+    assert torch.equal(actual.view(torch.int32), expected.view(torch.int32))
+    assert calls == [24] * 5 + [9]
+    calls.clear()
+    actual = layer(prepared)
+    assert torch.equal(actual.view(torch.int32), expected_prepared.view(torch.int32))
+    assert calls == [limit, 1]
 
 
 @pytest.mark.skipif(not native.ARM_DOTPROD, reason="ARM dot-product row dispatch")

@@ -32,7 +32,7 @@ def _exact(actual, expected):
         ("min-offset", 8, "dense"),
     ],
 )
-def test_large_raw_banks_stage_one_native_signed_code_buffer(
+def test_large_raw_banks_stage_native_code_buffers_in_row_tiles(
     monkeypatch, mode, bits, layout
 ):
     rows, inputs = _cpu._NATIVE_ROW_LIMIT + 1, 513
@@ -75,7 +75,15 @@ def test_large_raw_banks_stage_one_native_signed_code_buffer(
 
     monkeypatch.setattr(projection, "native_activation_groups", track)
     _exact(run_projections(layers, values), expected)
-    assert calls == [((rows, inputs), False, torch.int8, (rows, 9, 64))]
+    packed = bits == 4 and layout == "dense"
+    storage_bits = 4 if packed else 8
+    code_width = (64 * storage_bits + 7) // 8
+    dtype = torch.uint8 if packed else torch.int8
+    limit = _cpu._NATIVE_ROW_LIMIT
+    assert calls == [
+        ((chunk, inputs), packed, dtype, (chunk, 9, code_width))
+        for chunk in (limit, rows - limit)
+    ]
     calls.clear()
     _exact(run_projections(layers, snapshot), expected)
     assert not calls
@@ -95,6 +103,7 @@ def test_large_raw_banks_stage_one_native_signed_code_buffer(
 def test_native_staging_respects_the_raw_activation_work_budget(
     monkeypatch, rows, inputs, width, mode, staged_widths
 ):
+    monkeypatch.setattr(_cpu, "_NATIVE_ROW_LIMIT", 1)
     rng = torch.Generator().manual_seed(41586)
     layer = PackedProjection.from_weight(
         torch.randn(33, inputs, generator=rng),
@@ -132,6 +141,7 @@ def test_native_staging_preserves_ambiguous_minimum_offset_fallback(
         rows, inputs, width = _cpu._NATIVE_ROW_LIMIT + 1, 257, 32
         columns = (3, 256)
         expected_attempts = [(inputs, False)]
+    monkeypatch.setattr(_cpu, "_NATIVE_ROW_LIMIT", 1)
     rng = torch.Generator().manual_seed(26841)
     layer = PackedProjection.from_weight(
         torch.randn(17, inputs, generator=rng),

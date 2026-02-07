@@ -58,25 +58,28 @@ assert torch.equal(output, layer(snapshot))
 
 The native CPU path accepts dense and 2:4 W4/W8 weights. After flattening
 the leading input dimensions, builds with ARM dot-product support use
-the kernel for up to 128 rows in one call. Scalar builds use it for one
-row. Torch handles larger batches. It also handles batches above 16 rows
-for an all-dense bank with a single group shorter than 16 input features
-and more than 32 output columns in total. The native kernel accepts A4
-and A8 activations in symmetric and affine modes. Minimum-offset mode
-uses matching activation and weight precisions. Residual features and
-bias use the regular float64 epilogue and return float32.
+the kernel in row tiles of up to 128 rows; larger batches take consecutive
+tiles. Scalar builds use it for one row. Torch handles a raw batch whose
+tile does not fit the activation work buffer and batches above 16 rows for
+an all-dense bank with a single group shorter than 16 input features and
+more than 32 output columns in total. The native kernel accepts A4 and A8
+activations in symmetric and affine modes. Minimum-offset mode uses
+matching activation and weight precisions. Residual features and bias use
+the regular float64 epilogue and return float32.
 
-For raw inputs to the native projection kernel, the padded groups across
-**all rows** must fit the activation work buffer. Prepared snapshots
-already contain these groups.
+For raw inputs to the native projection kernel, the padded groups in each
+row tile must fit the activation work buffer. Prepared snapshots already
+contain these groups, so their tiles only follow the compiled row limit.
 `run_projections` can use the kernel for a compatible bank on the same
 input rows, including layers with mixed weight precisions or sparsity.
-When a raw batch exceeds the native row limit, the native quantizer can
-still supply signed byte codes for the Torch grouped products. It handles
-32,768 to 262,144 padded activation values across the batch at once.
-Larger affine and minimum-offset workloads quantize consecutive group
-windows within the same budget when a whole group fits. Torch handles
-individual groups when a window falls outside native quantization support.
+When a raw batch exceeds the native row limit, consecutive tiles are
+quantized and projected natively within the buffer budget. If the native
+row kernels are unavailable, the native quantizer can still supply signed
+byte codes for the Torch grouped products. It handles 32,768 to 262,144
+padded activation values at once. Larger affine and minimum-offset
+workloads quantize consecutive group windows within the same budget when
+a whole group fits. Torch handles individual groups when a window falls
+outside native quantization support.
 
 On ARM dot-product builds, `prepare_activations` can zero selected residual
 features inside the quantizer for contiguous CPU inputs in symmetric and
@@ -215,18 +218,16 @@ and from 709 to 695 microseconds on PyTorch 2.8. The 128-row, 1024-input
 case removed a 512 KiB copy. A nearby 1023-input control kept the regular
 route and measured 345 microseconds on both revisions with PyTorch 2.13.
 
-For 129 raw rows with 513 inputs, 64 outputs and 64-feature groups,
-native quantization before Torch grouped products reduced A4
-minimum-offset latency from 947 to 510 microseconds on PyTorch 2.13.
-The 128-row control used the full native projection path and measured
-173 microseconds across both builds. The raw projection outputs were
-bitwise identical in each comparison.
+For 129 raw rows with 513 inputs, 64 outputs and 64-feature groups, an A4
+minimum-offset projection runs in 128-row and one-row native tiles. Median
+direct latency on an Apple M5 Max with one PyTorch 2.8.0 math thread fell
+from 830 to 198 microseconds; the 128-row control measured 182
+microseconds. The raw projection outputs were bitwise identical.
 
-A4 minimum-offset projection for 257 rows with 4097 inputs, 64 outputs
-and 128-feature groups exceeded the single-window budget. Quantizing
-successive group windows reduced median raw latency from 8.14 to 4.29
-milliseconds on PyTorch 2.13 and from 16.10 to 10.36 milliseconds on
-PyTorch 2.8. The fixed weighted products remained bitwise identical.
+An A4 minimum-offset projection for 257 rows with 4097 inputs, 64 outputs
+and 128-feature groups uses 62-row tiles to stay inside the activation
+work buffer. Median raw latency on the same CPU and PyTorch build fell
+from 9.45 to 1.93 milliseconds, and the outputs remained bitwise identical.
 
 With the native wheel and pytest available, run the dense column checks to
 compare the kernel against the independent integer and float64 reference.

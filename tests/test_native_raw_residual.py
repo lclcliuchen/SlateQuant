@@ -61,7 +61,11 @@ def test_raw_residuals_reach_native_quantization_without_a_full_input_copy(
     monkeypatch.setattr(projection, "native_activation_groups", trace)
     for actual, reference in zip(run(), expected, strict=True):
         assert torch.equal(actual.view(torch.int32), reference.view(torch.int32))
-    assert calls == [(values.data_ptr(), columns)]
+    expected_calls = [(values.data_ptr(), columns)]
+    if bank:
+        limit = _cpu._NATIVE_ROW_LIMIT
+        expected_calls.append((values[limit:].data_ptr(), columns))
+    assert calls == expected_calls
     assert torch.equal(values.view(torch.int32), untouched.view(torch.int32))
 
 

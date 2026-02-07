@@ -15,6 +15,7 @@ from ._cpu import (
     native_activation_groups,
     native_float32_isfinite,
     native_residual_mask,
+    native_row_limit,
     native_rows,
     use_int8_mm,
     use_native_rows,
@@ -419,34 +420,72 @@ def _cpu_joint_dense_products(projections, groups, row_count, widths):
     return output.split(widths, dim=1)
 
 
+def _native_cpu_products(projections, rows, included, prepared_groups):
+    """Run native row kernels in bounded row tiles, or return None to fall back."""
+    if not all(type(layer) is PackedProjection for layer in projections):
+        return None
+    limit = native_row_limit(projections)
+    row_count = (
+        rows.shape[0] if prepared_groups is None else prepared_groups[0].shape[0]
+    )
+    geometry = projections[0].shape
+    if limit < 1 or (limit == 1 and row_count > 1):
+        return None
+    if row_count > 16 and (
+        geometry.groups == 1
+        and geometry.stored_width < 16
+        and all(layer.masks is None for layer in projections)
+        and sum(layer.shape.outputs for layer in projections) > 32
+    ):
+        return None
+    if prepared_groups is None:
+        elements = geometry.groups * geometry.stored_width
+        if row_count <= limit:
+            if row_count * elements > _CPU_ACTIVATION_TILE_ELEMENTS:
+                return None
+            step = row_count
+        else:
+            if elements > _CPU_ACTIVATION_TILE_ELEMENTS:
+                return None
+            step = min(limit, _CPU_ACTIVATION_TILE_ELEMENTS // elements)
+    else:
+        step = min(limit, row_count)
+    if step < 1 or not use_native_rows(projections, step):
+        return None
+    packed = prepared_groups is None and geometry.activation_bits == 4 and all(
+        layer.masks is None for layer in projections
+    )
+    outputs = []
+    for start in range(0, row_count, step):
+        stop = min(row_count, start + step)
+        if prepared_groups is None:
+            groups = native_activation_groups(
+                rows[start:stop], geometry, included, packed=packed
+            )
+            if groups is None:
+                groups = _grouped_activation_codes(rows[start:stop], geometry, included)
+                packed = False
+            activation_bits = geometry.activation_bits if packed else 8
+        else:
+            groups = tuple(
+                None if group is None else group[start:stop]
+                for group in prepared_groups
+            )
+            activation_bits = geometry.activation_bits
+        outputs.append(native_rows(projections, groups, activation_bits))
+        if outputs[-1] is None:
+            return None
+    return [torch.cat(chunks, dim=0) for chunks in zip(*outputs, strict=True)]
+
+
 def _cpu_group_products(projections, rows, included, prepared_groups):
     geometry = projections[0].shape
     row_count = (
         rows.shape[0] if prepared_groups is None else prepared_groups[0].shape[0]
     )
-    if (
-        use_native_rows(projections, row_count)
-        and (
-            prepared_groups is not None
-            or row_count * geometry.groups * geometry.stored_width
-            <= _CPU_ACTIVATION_TILE_ELEMENTS
-        )
-        and all(type(layer) is PackedProjection for layer in projections)
-    ):
-        groups = prepared_groups
-        activation_bits = geometry.activation_bits
-        if groups is None:
-            packed = activation_bits == 4 and all(
-                layer.masks is None for layer in projections
-            )
-            groups = native_activation_groups(rows, geometry, included, packed=packed)
-            if groups is None:
-                groups = _grouped_activation_codes(rows, geometry, included)
-                packed = False
-            activation_bits = activation_bits if packed else 8
-        native_outputs = native_rows(projections, groups, activation_bits)
-        if native_outputs is not None:
-            return native_outputs
+    native_outputs = _native_cpu_products(projections, rows, included, prepared_groups)
+    if native_outputs is not None:
+        return native_outputs
 
     if (
         row_count == 1
