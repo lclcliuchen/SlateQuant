@@ -69,7 +69,7 @@ def test_cpu_dispatch_experiment_exercises_native_and_portable_boundaries(tmp_pa
             "at-arm-cap": ([128], [128]),
             "above-arm-cap": ([128, 1], [128, 1]),
             "at-raw-budget": ([128], [128]),
-            "above-raw-budget": ([], [128]),
+            "above-raw-budget": ([120, 8], [128]),
         }
     elif limit == 1:
         expected_rows = {name: ([], []) for name in cases}

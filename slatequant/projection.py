@@ -440,14 +440,9 @@ def _native_cpu_products(projections, rows, included, prepared_groups):
         return None
     if prepared_groups is None:
         elements = geometry.groups * geometry.stored_width
-        if row_count <= limit:
-            if row_count * elements > _CPU_ACTIVATION_TILE_ELEMENTS:
-                return None
-            step = row_count
-        else:
-            if elements > _CPU_ACTIVATION_TILE_ELEMENTS:
-                return None
-            step = min(limit, _CPU_ACTIVATION_TILE_ELEMENTS // elements)
+        if elements > _CPU_ACTIVATION_TILE_ELEMENTS:
+            return None
+        step = min(limit, row_count, _CPU_ACTIVATION_TILE_ELEMENTS // elements)
     else:
         step = min(limit, row_count)
     if step < 1 or not use_native_rows(projections, step):

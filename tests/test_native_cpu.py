@@ -1354,7 +1354,8 @@ def test_native_batch_limits_respect_compiled_features_and_raw_buffer_size(monke
     calls.clear()
     monkeypatch.setattr(projection, "_CPU_ACTIVATION_TILE_ELEMENTS", bound - 1)
     torch.testing.assert_close(layer(values[:limit]), expected[:limit], atol=0, rtol=0)
-    assert not calls
+    assert calls == [limit - 1, 1]
+    calls.clear()
     torch.testing.assert_close(layer(prepared), expected[:limit], atol=0, rtol=0)
     assert calls == [limit]
 
