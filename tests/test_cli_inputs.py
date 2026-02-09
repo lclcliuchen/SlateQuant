@@ -1,5 +1,6 @@
 """Source operands are preserved when CLI paths refer to the same file."""
 
+import json
 import os
 
 import numpy as np
@@ -97,4 +98,39 @@ def test_cli_reports_package_version(capsys):
         main(["--version"])
     assert error.value.code == 0
     assert capsys.readouterr().out.strip().endswith(__version__)
+
+
+def test_evaluate_cli_adds_diagnostics_only_on_request(operands, tmp_path, capsys):
+    weight, _, inputs = operands
+    bundle = tmp_path / "layer"
+    main(["pack", str(weight), str(bundle)])
+    arguments = [
+        "evaluate",
+        str(bundle),
+        str(weight),
+        str(inputs),
+        "--workload",
+        "diagnostics",
+    ]
+    assert main(arguments) == 0
+    base = json.loads(capsys.readouterr().out)
+    assert "diagnostics" not in base
+    assert main([*arguments, "--diagnostics"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    diagnostics = report["diagnostics"]
+    assert set(diagnostics["row_max_absolute_error_quantiles"]) == {
+        "p50",
+        "p90",
+        "p95",
+        "p99",
+    }
+    assert set(diagnostics["output_mean_absolute_error_quantiles"]) == {
+        "p50",
+        "p90",
+        "p95",
+        "p99",
+    }
+    assert diagnostics["worst_rows"]
+    assert diagnostics["worst_outputs"]
+    assert report["error"] == base["error"]
 

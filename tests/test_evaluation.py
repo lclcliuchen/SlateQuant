@@ -40,6 +40,70 @@ def test_evaluation_measures_actual_errors_across_batches_and_reports_payload():
     assert report["storage"]["packed_to_dense_ratio"] == 0.5
 
 
+def test_evaluation_can_report_row_and_output_error_diagnostics():
+    weights = torch.tensor([[7.0, 3.4], [-1.2, 2.5]])
+    inputs = torch.tensor([[1.0, 0.0], [0.0, 1.0], [1.0, 1.0], [2.0, -1.0]])
+    projection = PackedProjection.from_weight(weights, group_size=2)
+    report = evaluate_projection(
+        projection,
+        weights,
+        inputs,
+        workload="diagnostics",
+        batch_rows=2,
+        diagnostics=True,
+    )
+    reference = F.linear(inputs.double(), weights.double())
+    error = (projection(inputs).double() - reference).abs()
+    row_errors = error.amax(dim=1)
+    output_errors = error.mean(dim=0)
+    output_maxima = error.amax(dim=0)
+    diagnostics = report["diagnostics"]
+    quantiles = {"p50": 0.5, "p90": 0.9, "p95": 0.95, "p99": 0.99}
+    assert diagnostics["row_max_absolute_error_quantiles"] == pytest.approx(
+        {
+            name: torch.quantile(row_errors, value).item()
+            for name, value in quantiles.items()
+        }
+    )
+    assert diagnostics["output_mean_absolute_error_quantiles"] == pytest.approx(
+        {
+            name: torch.quantile(output_errors, value).item()
+            for name, value in quantiles.items()
+        }
+    )
+    row_order = torch.argsort(row_errors, descending=True, stable=True)[:5]
+    assert [item["row"] for item in diagnostics["worst_rows"]] == [
+        int(index) for index in row_order
+    ]
+    for item, index in zip(diagnostics["worst_rows"], row_order, strict=True):
+        assert item["max_absolute_error"] == pytest.approx(row_errors[index].item())
+    output_order = torch.argsort(output_errors, descending=True, stable=True)[:5]
+    assert [item["output"] for item in diagnostics["worst_outputs"]] == [
+        int(index) for index in output_order
+    ]
+    for item, index in zip(diagnostics["worst_outputs"], output_order, strict=True):
+        assert item["mean_absolute_error"] == pytest.approx(output_errors[index].item())
+        assert item["max_absolute_error"] == pytest.approx(
+            output_maxima[index].item()
+        )
+    assert "diagnostics" not in evaluate_projection(
+        projection, weights, inputs, workload="diagnostics"
+    )
+
+
+def test_evaluation_rejects_non_boolean_diagnostics():
+    weights = torch.ones(2, 2)
+    projection = PackedProjection.from_weight(weights)
+    with pytest.raises(TypeError, match="diagnostics"):
+        evaluate_projection(
+            projection,
+            weights,
+            torch.ones(1, 2),
+            workload="diagnostics",
+            diagnostics=1,
+        )
+
+
 def test_evaluation_handles_stored_and_reference_bias_and_counts_residual_bytes():
     weights = torch.tensor([[7.0, 1.0]])
     projection = PackedProjection.from_weight(

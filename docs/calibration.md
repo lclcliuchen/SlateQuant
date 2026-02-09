@@ -243,7 +243,11 @@ squared error, relative L2 error, and counts by multiple of the element's
 tolerance. An element passes when its absolute error is at most
 `atol + rtol * abs(reference)`. Both tolerances default to zero. The reference
 uses the bias in the bundle unless you supply `--bias`. Relative L2 error is
-`null` when the reference norm is zero.
+`null` when the reference norm is zero. Pass `--diagnostics` to add p50,
+p90, p95 and p99 quantiles of each row's maximum absolute error and each
+output's mean absolute error, plus the five worst rows and output columns.
+The error measurements and payload counts do not change. Set
+`diagnostics=True` in `evaluate_projection` for the same fields.
 
 Payload bytes count packed codes, scales, sparse masks, residual indices
 and weights, and bias. The dense comparison uses float32 weights and bias.

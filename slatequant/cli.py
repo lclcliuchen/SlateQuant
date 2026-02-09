@@ -287,6 +287,7 @@ def _evaluate(args):
         atol=args.atol,
         rtol=args.rtol,
         batch_rows=args.batch_rows,
+        diagnostics=args.diagnostics,
     )
     report["projection_name"] = args.name
     print(json.dumps(report, indent=2, allow_nan=False))
@@ -582,6 +583,11 @@ def main(argv=None):
     )
     evaluate.add_argument(
         "--batch-rows", type=int, default=256, help="Rows per evaluation batch."
+    )
+    evaluate.add_argument(
+        "--diagnostics",
+        action="store_true",
+        help="Add worst rows, worst outputs and per-row/output error quantiles.",
     )
     evaluate.add_argument(
         "--require-within-tolerance",

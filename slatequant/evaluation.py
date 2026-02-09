@@ -11,6 +11,40 @@ from torch.nn import functional as F
 from .projection import PackedProjection, _finite_float, _integer, _matching_input_rows
 
 _TOLERANCE_MULTIPLIERS = (0.25, 0.5, 1.0, 2.0)
+_DIAGNOSTIC_QUANTILES = ((0.5, "p50"), (0.9, "p90"), (0.95, "p95"), (0.99, "p99"))
+_DIAGNOSTIC_WORST = 5
+
+
+def _quantiles(values):
+    return {
+        name: float(torch.quantile(values, quantile).item())
+        for quantile, name in _DIAGNOSTIC_QUANTILES
+    }
+
+
+def _error_diagnostics(row_maxima, output_sums, output_maxima, row_count):
+    rows = torch.cat(row_maxima)
+    outputs = output_sums / row_count
+    row_order = torch.argsort(rows, descending=True, stable=True)[:_DIAGNOSTIC_WORST]
+    output_order = torch.argsort(outputs, descending=True, stable=True)[
+        :_DIAGNOSTIC_WORST
+    ]
+    return {
+        "row_max_absolute_error_quantiles": _quantiles(rows),
+        "output_mean_absolute_error_quantiles": _quantiles(outputs),
+        "worst_rows": [
+            {"row": int(index), "max_absolute_error": float(rows[index])}
+            for index in row_order
+        ],
+        "worst_outputs": [
+            {
+                "output": int(index),
+                "mean_absolute_error": float(outputs[index]),
+                "max_absolute_error": float(output_maxima[index]),
+            }
+            for index in output_order
+        ],
+    }
 
 
 class _LogitMetrics:
@@ -129,6 +163,7 @@ def evaluate_projection(
     atol=0.0,
     rtol=0.0,
     batch_rows=256,
+    diagnostics=False,
     fuse_cuda_epilogue=False,
     cuda_tiled=False,
     cuda_mma=False,
@@ -140,7 +175,12 @@ def evaluate_projection(
     uses the bias stored in the projection. Errors are measured over every
     output element, and payload bytes exclude bundle metadata. CUDA options
     are requests, and ineligible shapes retain their regular fallbacks.
+    Enabling diagnostics adds per-row and per-output error summaries: quantiles
+    of each row's maximum error and each output's mean error, plus the five
+    worst rows and outputs.
     """
+    if not isinstance(diagnostics, bool):
+        raise TypeError("diagnostics must be a boolean")
     weight, rows, bias = _reference_inputs(projection, weight, inputs, workload, bias)
     options = _kernel_options(
         projection.codes.device,
@@ -159,6 +199,8 @@ def evaluate_projection(
     count = len(rows) * projection.shape.outputs
     absolute_sum = squared_sum = reference_squared_sum = maximum = 0.0
     cumulative = [0] * len(_TOLERANCE_MULTIPLIERS)
+    row_maxima = [] if diagnostics else None
+    output_sums = output_maxima = None
 
     for actual, expected in _projection_output_batches(
         projection, rows, weight.double(), reference_bias, batch_rows, **options
@@ -173,12 +215,21 @@ def evaluate_projection(
         threshold = atol + rtol * expected.abs()
         for index, multiplier in enumerate(_TOLERANCE_MULTIPLIERS):
             cumulative[index] += (error <= threshold * multiplier).sum().item()
+        if diagnostics:
+            row_maxima.append(error.amax(dim=1))
+            channel_sum = error.sum(dim=0)
+            channel_max = error.amax(dim=0)
+            if output_sums is None:
+                output_sums, output_maxima = channel_sum, channel_max
+            else:
+                output_sums.add_(channel_sum)
+                output_maxima = torch.maximum(output_maxima, channel_max)
 
     violations = count - cumulative[2]
     geometry = asdict(projection.shape)
     if geometry["activation_dtype"] is None:
         del geometry["activation_dtype"]
-    return {
+    report = {
         "workload": workload,
         "device": str(projection.codes.device),
         **({"requested_cuda_options": options} if options else {}),
@@ -205,3 +256,8 @@ def evaluate_projection(
         },
         "storage": storage,
     }
+    if diagnostics:
+        report["diagnostics"] = _error_diagnostics(
+            row_maxima, output_sums, output_maxima, len(rows)
+        )
+    return report
