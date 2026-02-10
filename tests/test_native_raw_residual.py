@@ -73,7 +73,6 @@ def test_raw_residuals_reach_native_quantization_without_a_full_input_copy(
     ("rows", "inputs", "case"),
     [
         (128, 1023, "small"),
-        (129, 2049, "over_budget"),
         (128, 1025, "dense_residuals"),
         (128, 1025, "no_residuals"),
         (128, 1025, "strided"),
@@ -110,6 +109,36 @@ def test_raw_residuals_keep_regular_zeroing_for_other_inputs(
 
     monkeypatch.setattr(projection, "native_activation_groups", trace)
     assert torch.equal(layer(values).view(torch.int32), expected.view(torch.int32))
+
+
+def test_over_budget_raw_batches_use_masked_native_row_tiles(monkeypatch):
+    rng = torch.Generator().manual_seed(1319)
+    rows, inputs, columns = 129, 2049, (2, 17)
+    values = torch.randn(rows, inputs, generator=rng)
+    values[:, columns] = 70000
+    untouched = values.clone()
+    layer = PackedProjection.from_weight(
+        torch.randn(7, inputs, generator=rng),
+        group_size=64,
+        activation_mode="affine",
+        residual_columns=columns,
+    )
+    with monkeypatch.context() as portable:
+        portable.setattr(_cpu, "_NATIVE_QUANTIZE", None)
+        portable.setattr(_cpu, "_NATIVE_ROWS", {})
+        expected = layer(values)
+    original = projection.native_activation_groups
+    calls = []
+
+    def trace(source, geometry, included, *, packed):
+        assert included is not None
+        calls.append((source.shape[0], tuple(torch.where(~included)[0].tolist())))
+        return original(source, geometry, included, packed=packed)
+
+    monkeypatch.setattr(projection, "native_activation_groups", trace)
+    assert torch.equal(layer(values).view(torch.int32), expected.view(torch.int32))
+    assert calls == [(124, columns), (5, columns)]
+    assert torch.equal(values.view(torch.int32), untouched.view(torch.int32))
 
 
 def test_raw_residual_fast_path_preserves_subclass_activation_override():

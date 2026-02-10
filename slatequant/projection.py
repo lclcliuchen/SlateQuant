@@ -1342,7 +1342,7 @@ class PackedProjection(nn.Module):
             rows.numel() >= 131072
             and rows.shape[0] >= 8
             and type(self) is PackedProjection
-            and rows.shape[0] * geometry.groups * geometry.stored_width
+            and geometry.groups * geometry.stored_width
             <= _CPU_ACTIVATION_TILE_ELEMENTS
         ):
             included = native_residual_mask(rows, geometry, self.residual_columns)

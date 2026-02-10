@@ -94,8 +94,9 @@ path.
 
 Raw symmetric and affine projections can use the same residual zeroing
 when the input has at least eight rows, its contiguous float32 tensor is
-at least 512 KiB, and the padded batch fits the existing activation work
-buffer. The projection still takes residual values from the original
+at least 512 KiB, and one row's padded groups fit the activation work
+buffer. Larger batches quantize consecutive row tiles without copying the
+whole input. The projection still takes residual values from the original
 input for the epilogue.
 
 On ARM dot-product builds, dense and 2:4 kernels share a W4 or W8 weight
@@ -224,7 +225,10 @@ For a 128-row affine A4 raw projection with 4096 inputs, 128 outputs and
 128-feature groups, the padded batch exceeds the activation work buffer and
 runs as two 64-row native tiles. Median raw latency on an Apple M5 Max with
 one PyTorch 2.8.0 math thread fell from 8.58 to 1.26 milliseconds, and the
-outputs remained bitwise identical.
+outputs remained bitwise identical. With four residual columns, tiled masked
+quantization removed the full input copy and reduced median raw latency from
+1.48 to 1.29 milliseconds; a 512-row batch went from 6.44 to 5.13
+milliseconds on the same CPU and PyTorch build.
 
 For 129 raw rows with 513 inputs, 64 outputs and 64-feature groups, an A4
 minimum-offset projection runs in 128-row and one-row native tiles. Median
