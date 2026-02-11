@@ -93,10 +93,17 @@ def _fit_block(source, steps, step_groups, inverse_factor, limit):
         dtype=torch.float64, copy=True, memory_format=torch.contiguous_format
     )
     result = torch.empty_like(updated, dtype=torch.int8)
+    width = updated.shape[0]
     for column, group in enumerate(step_groups):
-        result[column] = _feedback_column(
-            updated, steps[group], inverse_factor, limit, column
-        )
+        value = updated[column]
+        scale = steps[group]
+        code = (value / scale).round().clamp(-limit, limit)
+        result[column] = code.to(torch.int8)
+        if column + 1 < width:
+            correction = (value - code * scale) / inverse_factor[column, column]
+            updated[column + 1 :].addr_(
+                inverse_factor[column, column + 1 :], correction, alpha=-1
+            )
     if not torch.isfinite(updated).all():
         raise ValueError("GPTQ error feedback exceeded the finite arithmetic range")
     return result.T

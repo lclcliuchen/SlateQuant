@@ -318,3 +318,22 @@ def test_model_options_and_reports_cover_gptq_selection():
     )
     assert decode_dense(result.projections["0"]).tolist() == [[7, 2, 3]]
     assert isinstance(model[0], nn.Linear) and model.training
+
+
+def test_fit_block_matches_column_feedback_updates():
+    rng = torch.Generator().manual_seed(9917)
+    source = torch.randn(17, 33, generator=rng).double()
+    steps = torch.linspace(1.0, 0.25, 2, dtype=torch.float64)
+    step_groups = [index // 32 for index in range(33)]
+    factor = torch.triu(
+        torch.randn(33, 33, generator=rng, dtype=torch.float64)
+    )
+    factor.diagonal().add_(1.0)
+    actual = _gptq._fit_block(source, steps, step_groups, factor, 7)
+    updated = source.T.to(dtype=torch.float64, copy=True).contiguous()
+    expected = torch.empty_like(updated, dtype=torch.int8)
+    for column, group in enumerate(step_groups):
+        expected[column] = _gptq._feedback_column(
+            updated, steps[group], factor, 7, column
+        )
+    assert torch.equal(actual, expected.T)
