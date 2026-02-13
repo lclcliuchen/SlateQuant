@@ -241,6 +241,22 @@ slatequant pack weights.npy layer.sqpack --bits 4 --group-size 128 --sparsity 2:
 
 SparseGPT selects two positions per quartet using activation Hessian sensitivity. It compensates later weights for both pruning and rounding within each block. The fitter preserves residual columns and the packed 2:4 layout. It tries SparseGPT after the clipping fit and uses the candidate only if measured calibration error improves. The Python APIs accept `weight_method="sparsegpt"` on a single layer or in `LayerCalibrationOptions`. Keep a separate evaluation set to measure changes in activation distribution.
 
+## Compare two bundles
+
+`compare-bundles` loads and validates both bundles without dense reference
+weights. It compares projection names and order, shape settings, residual
+columns, and stored tensors bitwise. The report lists added, removed and
+changed projections with the changed field names and payload summaries, plus
+the unchanged count and each bundle's packed payload total. Pass
+`--require-identical` to exit with status 1 unless the bundles match.
+
+```sh
+slatequant compare-bundles reference.sqpack candidate.sqpack
+```
+
+The Python API is `slatequant.compare_bundles(reference, candidate)`. Its
+`same_bundle` flag also requires the same projection order.
+
 ## Use from Python
 
 ```python

@@ -2,6 +2,7 @@
 
 from ._shards import ShardPublicationDurabilityError, inspect_sharded_model_checkpoint
 from .archive import load_bundle, save_bundle
+from .bundle_comparison import compare_bundles
 from .benchmark import benchmark_projection
 from .budget import (
     PrecisionBudgetEstimate,
@@ -166,6 +167,7 @@ __all__ = [
     "calibrate_model_progressively",
     "calibrate_projection",
     "calibrate_smoothed_projection",
+    "compare_bundles",
     "compare_causal_lm",
     "compare_model_checkpoints",
     "estimate_precision_budget",

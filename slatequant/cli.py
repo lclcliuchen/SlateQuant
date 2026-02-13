@@ -16,6 +16,7 @@ from ._shards import inspect_sharded_model_checkpoint
 from ._token_records import _DEFAULT_DOCUMENT_TOKENS, _DEFAULT_LINE_BYTES
 from .archive import atomic_output, load_bundle, save_bundle
 from .benchmark import benchmark_projection
+from .bundle_comparison import compare_bundles
 from .cached_benchmark import add_cached_benchmark_command
 from .calibration import calibrate_projection
 from .checkpoint_cli import add_checkpoint_commands
@@ -257,6 +258,12 @@ def _inspect(args):
         if layer.shape.activation_dtype is not None:
             properties[name]["activation_dtype"] = layer.shape.activation_dtype
     print(json.dumps(properties, indent=2))
+
+
+def _compare_bundles(args):
+    report = compare_bundles(args.reference, args.candidate)
+    print(json.dumps(report, indent=2, allow_nan=False))
+    return int(args.require_identical and not report["same_bundle"])
 
 
 def _measure_inputs(args):
@@ -548,6 +555,19 @@ def main(argv=None):
     inspect.add_argument("--max-shard-bytes", type=int)
     inspect.add_argument("bundle", type=Path)
     inspect.set_defaults(handler=_inspect)
+
+    compare = commands.add_parser(
+        "compare-bundles",
+        help="Compare two packed projection bundles without reference weights.",
+    )
+    compare.add_argument("reference", type=Path)
+    compare.add_argument("candidate", type=Path)
+    compare.add_argument(
+        "--require-identical",
+        action="store_true",
+        help="Exit with status 1 when any projection differs.",
+    )
+    compare.set_defaults(handler=_compare_bundles)
 
     evaluate = commands.add_parser(
         "evaluate", help="Measure output error and stored tensor bytes."
