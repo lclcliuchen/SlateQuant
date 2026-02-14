@@ -199,6 +199,7 @@ def evaluate_projection(
     count = len(rows) * projection.shape.outputs
     absolute_sum = squared_sum = reference_squared_sum = maximum = 0.0
     cumulative = [0] * len(_TOLERANCE_MULTIPLIERS)
+    zero_tolerance = atol == 0.0 and rtol == 0.0
     row_maxima = [] if diagnostics else None
     output_sums = output_maxima = None
 
@@ -212,9 +213,14 @@ def evaluate_projection(
         squared_sum += error.square().sum().item()
         reference_squared_sum += expected.square().sum().item()
         maximum = max(maximum, error.amax().item())
-        threshold = atol + rtol * expected.abs()
-        for index, multiplier in enumerate(_TOLERANCE_MULTIPLIERS):
-            cumulative[index] += (error <= threshold * multiplier).sum().item()
+        if zero_tolerance:
+            exact = (error == 0).sum().item()
+            for index in range(len(_TOLERANCE_MULTIPLIERS)):
+                cumulative[index] += exact
+        else:
+            threshold = atol + rtol * expected.abs()
+            for index, multiplier in enumerate(_TOLERANCE_MULTIPLIERS):
+                cumulative[index] += (error <= threshold * multiplier).sum().item()
         if diagnostics:
             row_maxima.append(error.amax(dim=1))
             channel_sum = error.sum(dim=0)
