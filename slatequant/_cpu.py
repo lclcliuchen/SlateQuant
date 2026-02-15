@@ -61,8 +61,9 @@ def _macos_arm_torch_version():
 
 _MACOS_ARM_TORCH = _macos_arm_torch_version()
 _FAST_SINGLE_ROW_INT8 = _MACOS_ARM_TORCH is not None and _MACOS_ARM_TORCH >= (2, 13)
-# On this build, native INT8 only pays off for sufficiently large tiles.
+# On this build, native INT8 only pays off for large, multithreaded tiles.
 _WIDEN_INT8_CPU_DOTS = _MACOS_ARM_TORCH == (2, 8)
+_NATIVE_INT8_MIN_THREADS = 8
 _NATIVE_INT8_FULL_ROWS = 8
 _NATIVE_INT8_FULL_OUTPUTS = 4096
 _NATIVE_INT8_LARGE_ROWS = 16
@@ -86,6 +87,8 @@ def _native_int8_tile(activations, outputs):
     """Keep native INT8 for output tiles large enough to beat widened products."""
     if not _WIDEN_INT8_CPU_DOTS:
         return True
+    if torch.get_num_threads() < _NATIVE_INT8_MIN_THREADS:
+        return False
     rows = activations.shape[0]
     return (
         (rows >= _NATIVE_INT8_FULL_ROWS and outputs >= _NATIVE_INT8_FULL_OUTPUTS)

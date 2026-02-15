@@ -29,6 +29,7 @@ def test_cpu_int8_dispatch_thresholds(
 def test_widened_build_uses_native_int8_only_for_large_output_tiles(monkeypatch):
     monkeypatch.setattr(_cpu, "_WIDEN_INT8_CPU_DOTS", True)
     monkeypatch.setattr(_cpu, "_INT8_MM", object())
+    monkeypatch.setattr(_cpu.torch, "get_num_threads", lambda: 8)
     narrow = torch.empty((4, 128), dtype=torch.int8)
     wide = torch.empty((32, 128), dtype=torch.int8)
     assert not _cpu.use_int8_mm(narrow, 511)
@@ -42,11 +43,16 @@ def test_widened_build_uses_native_int8_only_for_large_output_tiles(monkeypatch)
     assert _cpu.use_int8_mm(torch.empty((16, 128), dtype=torch.int8), 2048)
     assert not _cpu.use_int8_mm(torch.empty((16, 31), dtype=torch.int8), 2048)
     assert not _cpu.use_int8_mm(torch.empty((16, 128), dtype=torch.int32), 2048)
+    with monkeypatch.context() as single:
+        single.setattr(_cpu.torch, "get_num_threads", lambda: 1)
+        assert not _cpu.use_int8_mm(wide, 512)
+        assert not _cpu.use_int8_mm(wide, 4096)
 
 
 def test_widened_build_matches_weight_widening_to_selected_dots(monkeypatch):
     monkeypatch.setattr(_cpu, "_WIDEN_INT8_CPU_DOTS", True)
     monkeypatch.setattr(_cpu, "_INT8_MM", object())
+    monkeypatch.setattr(_cpu.torch, "get_num_threads", lambda: 8)
     activations = torch.empty((16, 128), dtype=torch.int8)
     large = torch.ones((2048, 128), dtype=torch.int8)
     small = torch.ones((512, 128), dtype=torch.int8)
@@ -63,6 +69,7 @@ def test_widened_build_matches_weight_widening_to_selected_dots(monkeypatch):
 @pytest.mark.parametrize("sparsity", ["dense", "2:4"])
 def test_large_output_tiles_reach_native_int8_with_exact_outputs(monkeypatch, sparsity):
     monkeypatch.setattr(_cpu, "_NATIVE_ROW_LIMIT", 1)
+    monkeypatch.setattr(_cpu.torch, "get_num_threads", lambda: 8)
     rng = torch.Generator().manual_seed(9417)
     layer = PackedProjection.from_weight(
         torch.randn(512, 512, generator=rng),
