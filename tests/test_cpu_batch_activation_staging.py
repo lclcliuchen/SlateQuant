@@ -89,6 +89,21 @@ def test_large_raw_banks_stage_native_code_buffers_in_row_tiles(
     assert not calls
 
 
+def test_single_native_row_tile_skips_output_concatenation(monkeypatch):
+    rng = torch.Generator().manual_seed(29514)
+    layer = PackedProjection.from_weight(
+        torch.randn(17, 65, generator=rng), bits=4, group_size=32
+    )
+    values = torch.randn(4, 65, generator=rng)
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("single native row tile was concatenated")
+
+    monkeypatch.setattr(projection.torch, "cat", unexpected)
+    result = layer(values)
+    assert result.shape == (4, 17)
+
+
 @pytest.mark.parametrize(
     ("rows", "inputs", "width", "mode", "staged_widths"),
     [

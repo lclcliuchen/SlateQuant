@@ -470,6 +470,8 @@ def _native_cpu_products(projections, rows, included, prepared_groups):
         outputs.append(native_rows(projections, groups, activation_bits))
         if outputs[-1] is None:
             return None
+    if len(outputs) == 1:
+        return list(outputs[0])
     return [torch.cat(chunks, dim=0) for chunks in zip(*outputs, strict=True)]
 
 
