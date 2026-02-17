@@ -169,16 +169,26 @@ def _dense_tensor(tensor, name, device):
     return tensor
 
 
-def _finite_float(tensor, name, *, device=_CPU):
+def _float_tensor(tensor, name, *, device=_CPU):
     tensor = _dense_tensor(tensor, name, device)
     if not tensor.is_floating_point():
         raise ValueError(f"{name} must be a real floating-point tensor")
-    tensor = tensor.detach().to(torch.float32)
+    if type(tensor) is torch.Tensor and tensor.dtype == torch.float32:
+        return tensor.detach() if tensor.requires_grad else tensor
+    return tensor.detach().to(torch.float32)
+
+
+def _require_finite_float(tensor, name):
     finite = native_float32_isfinite(tensor)
     if finite is None:
         finite = torch.isfinite(tensor).all()
     if not finite:
         raise ValueError(f"{name} must be finite in float32")
+
+
+def _finite_float(tensor, name, *, device=_CPU):
+    tensor = _float_tensor(tensor, name, device=device)
+    _require_finite_float(tensor, name)
     return tensor
 
 
@@ -219,6 +229,7 @@ def _quantize_activations(values, mode, bits=8):
 
 
 def _activation_parameters(values, geometry, included):
+    _require_finite_float(values, "Activations")
     if geometry.activation_mode == "min-offset":
         return min_offset_codes(
             values, included, geometry.activation_bits, geometry.activation_dtype
@@ -1319,7 +1330,7 @@ class PackedProjection(nn.Module):
 
     def _activation_rows(self, activations, device):
         geometry = self.shape
-        activations = _finite_float(activations, "Activations", device=device)
+        activations = _float_tensor(activations, "Activations", device=device)
         if activations.ndim == 0 or activations.shape[-1] != geometry.inputs:
             raise ValueError(
                 f"Activations must have a trailing width of {geometry.inputs}"
@@ -1383,6 +1394,8 @@ class PackedProjection(nn.Module):
         device = self._execution_device(validate_cpu=True)
         layout = self._prepared_layout(device)
         source_rows, input_shape = self._activation_rows(activations, device)
+        if device.type == "cuda":
+            _require_finite_float(source_rows, "Activations")
         groups = None
         if (
             type(self) is PackedProjection
@@ -1459,6 +1472,8 @@ class PackedProjection(nn.Module):
             if device.type == "cuda":
                 self._validate_residual_columns(self.residual_columns)
             source_rows, input_shape = self._activation_rows(activations, device)
+            if device.type == "cuda":
+                _require_finite_float(source_rows, "Activations")
             rows, included = self._raw_quantization_inputs(source_rows)
             prepared_groups = None
             residual_input = None

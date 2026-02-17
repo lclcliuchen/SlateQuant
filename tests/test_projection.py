@@ -4,6 +4,7 @@ import torch
 from slatequant import (
     PackedProjection,
     ProjectionShape,
+    _cpu,
     projection,
     rank_residual_columns,
 )
@@ -169,3 +170,20 @@ def test_runtime_validates_float_geometry_and_finite_inputs():
         layer(torch.ones(1, 4))
     with pytest.raises(ValueError, match="finite"):
         layer(torch.tensor([1.0, float("nan"), 0.0]))
+
+
+@pytest.mark.parametrize("action", ["forward", "prepare"])
+def test_deferred_activation_validation_rejects_nonfinite_in_torch_fallback(
+    monkeypatch, action
+):
+    layer = PackedProjection.from_weight(torch.ones(3, 64), bits=4, group_size=32)
+    values = torch.ones(2, 64)
+    values[0, 0] = float("nan")
+    with monkeypatch.context() as torch_only:
+        torch_only.setattr(_cpu, "_NATIVE_QUANTIZE", None)
+        torch_only.setattr(_cpu, "_NATIVE_MIN_OFFSET", None)
+        call = layer if action == "forward" else layer.prepare_activations
+        with pytest.raises(
+            ValueError, match="Activations must be finite in float32"
+        ):
+            call(values)
