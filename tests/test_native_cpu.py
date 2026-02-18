@@ -1723,3 +1723,21 @@ def test_native_dispatch_falls_back_when_torch_has_no_numpy_adapter(monkeypatch)
         assert attempts == [(0,)]
     finally:
         _cpu._numpy_buffers_available.cache_clear()
+
+
+@pytest.mark.parametrize("assign", [False, True])
+def test_native_weight_buffer_cache_refreshes_after_state_load(assign):
+    rng = torch.Generator().manual_seed(87131)
+    source = PackedProjection.from_weight(
+        torch.randn(23, 65, generator=rng), bits=4, group_size=32
+    )
+    target = PackedProjection.from_weight(
+        torch.randn(23, 65, generator=rng), bits=4, group_size=32
+    )
+    values = torch.randn(7, 65, generator=rng)
+    expected = target(values)
+    source(values)
+    assert "_native_buffer_cache" in source.__dict__
+    source.load_state_dict(target.state_dict(), assign=assign)
+    actual = source(values)
+    assert torch.equal(actual.view(torch.int32), expected.view(torch.int32))

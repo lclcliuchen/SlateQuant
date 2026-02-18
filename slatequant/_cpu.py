@@ -180,6 +180,20 @@ def _read_buffer(tensor):
     return np.from_dlpack(tensor.resolve_neg().contiguous())
 
 
+def _layer_read_buffer(layer, name):
+    """Export a packed weight buffer once while its tensor view is unchanged."""
+    tensor = getattr(layer, name)
+    if tensor is None:
+        return None
+    cache = layer.__dict__.setdefault("_native_buffer_cache", {})
+    cached = cache.get(name)
+    if cached is not None and cached[0] is tensor and cached[1] == tensor.data_ptr():
+        return cached[2]
+    array = _read_buffer(tensor)
+    cache[name] = (tensor, tensor.data_ptr(), array)
+    return array
+
+
 def native_float32_isfinite(tensor):
     """Check contiguous CPU float32 values without allocating a mask."""
     if _NATIVE_FINITE_FLOAT32 is None or type(tensor) is not torch.Tensor:
@@ -302,10 +316,10 @@ def native_rows(projections, groups, activation_bits):
     for layer in projections:
         shape = layer.shape
         try:
-            payload = (activations, _read_buffer(layer.codes))
+            payload = (activations, _layer_read_buffer(layer, "codes"))
             if layer.masks is not None:
-                payload += (_read_buffer(layer.masks),)
-            weight_scales = _read_buffer(layer.scales)
+                payload += (_layer_read_buffer(layer, "masks"),)
+            weight_scales = _layer_read_buffer(layer, "scales")
         except _DLPACK_EXPORT_ERRORS:
             return None
         result = torch.empty(

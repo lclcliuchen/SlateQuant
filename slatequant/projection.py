@@ -730,6 +730,7 @@ class PackedProjection(nn.Module):
     ):
         # Run after user pre-hooks, but before PyTorch copies any packed buffer.
         self.__dict__.pop("_integer_weight_cache", None)
+        self.__dict__.pop("_native_buffer_cache", None)
         with self._register_load_state_dict_pre_hook(self._check_packed_state):
             super()._load_from_state_dict(
                 state_dict,
@@ -1125,6 +1126,7 @@ class PackedProjection(nn.Module):
 
     def _apply(self, fn, *args, **kwargs):
         self.__dict__.pop("_integer_weight_cache", None)
+        self.__dict__.pop("_native_buffer_cache", None)
         return super()._apply(fn, *args, **kwargs)
 
     @torch.no_grad()
