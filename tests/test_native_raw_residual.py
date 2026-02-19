@@ -52,11 +52,11 @@ def test_raw_residuals_reach_native_quantization_without_a_full_input_copy(
     original = projection.native_activation_groups
     calls = []
 
-    def trace(source, geometry, included, *, packed):
+    def trace(source, geometry, included, *, packed, arrays=False):
         calls.append((source.data_ptr(), tuple(torch.where(~included)[0].tolist())))
         if force_torch_quantization:
             return None
-        return original(source, geometry, included, packed=packed)
+        return original(source, geometry, included, packed=packed, arrays=arrays)
 
     monkeypatch.setattr(projection, "native_activation_groups", trace)
     for actual, reference in zip(run(), expected, strict=True):
@@ -103,9 +103,9 @@ def test_raw_residuals_keep_regular_zeroing_for_other_inputs(
         expected = layer(values)
     original = projection.native_activation_groups
 
-    def trace(source, geometry, included, *, packed):
+    def trace(source, geometry, included, *, packed, arrays=False):
         assert included is None
-        return original(source, geometry, included, packed=packed)
+        return original(source, geometry, included, packed=packed, arrays=arrays)
 
     monkeypatch.setattr(projection, "native_activation_groups", trace)
     assert torch.equal(layer(values).view(torch.int32), expected.view(torch.int32))
@@ -130,10 +130,10 @@ def test_over_budget_raw_batches_use_masked_native_row_tiles(monkeypatch):
     original = projection.native_activation_groups
     calls = []
 
-    def trace(source, geometry, included, *, packed):
+    def trace(source, geometry, included, *, packed, arrays=False):
         assert included is not None
         calls.append((source.shape[0], tuple(torch.where(~included)[0].tolist())))
-        return original(source, geometry, included, packed=packed)
+        return original(source, geometry, included, packed=packed, arrays=arrays)
 
     monkeypatch.setattr(projection, "native_activation_groups", trace)
     assert torch.equal(layer(values).view(torch.int32), expected.view(torch.int32))

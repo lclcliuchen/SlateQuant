@@ -1,5 +1,6 @@
 """Check bounded native quantization before large Torch projection products."""
 
+import numpy as np
 import pytest
 import torch
 
@@ -67,8 +68,8 @@ def test_large_raw_banks_stage_native_code_buffers_in_row_tiles(
     native = projection.native_activation_groups
     calls = []
 
-    def track(source, geometry, included, *, packed):
-        grouped = native(source, geometry, included, packed=packed)
+    def track(source, geometry, included, *, packed, arrays=False):
+        grouped = native(source, geometry, included, packed=packed, arrays=arrays)
         assert grouped is not None
         calls.append((source.shape, packed, grouped[0].dtype, grouped[0].shape))
         return grouped
@@ -78,7 +79,7 @@ def test_large_raw_banks_stage_native_code_buffers_in_row_tiles(
     packed = bits == 4 and layout == "dense"
     storage_bits = 4 if packed else 8
     code_width = (64 * storage_bits + 7) // 8
-    dtype = torch.uint8 if packed else torch.int8
+    dtype = np.uint8 if packed else np.int8
     limit = _cpu._NATIVE_ROW_LIMIT
     assert calls == [
         ((chunk, inputs), packed, dtype, (chunk, 9, code_width))
@@ -133,11 +134,11 @@ def test_native_staging_respects_the_raw_activation_work_budget(
     original = projection.native_activation_groups
     observed_widths = []
 
-    def trace(source, geometry, included, *, packed):
+    def trace(source, geometry, included, *, packed, arrays=False):
         assert not packed
         assert rows * geometry.groups * geometry.stored_width <= 262144
         observed_widths.append(source.shape[1])
-        return original(source, geometry, included, packed=packed)
+        return original(source, geometry, included, packed=packed, arrays=arrays)
 
     monkeypatch.setattr(projection, "native_activation_groups", trace)
     assert torch.equal(layer(values).view(torch.int32), expected.view(torch.int32))

@@ -18,7 +18,6 @@ from ._cpu import (
     native_row_limit,
     native_rows,
     use_int8_mm,
-    use_native_rows,
     use_sparse_mm,
 )
 from ._cpu import sparse_tile_weights as _widen_integer_tile_weights
@@ -442,10 +441,12 @@ def _native_cpu_products(projections, rows, included, prepared_groups):
     geometry = projections[0].shape
     if limit < 1 or (limit == 1 and row_count > 1):
         return None
-    if row_count > 16 and (
-        geometry.groups == 1
+    dense = all(layer.masks is None for layer in projections)
+    if (
+        row_count > 16
+        and dense
+        and geometry.groups == 1
         and geometry.stored_width < 16
-        and all(layer.masks is None for layer in projections)
         and sum(layer.shape.outputs for layer in projections) > 32
     ):
         return None
@@ -456,17 +457,15 @@ def _native_cpu_products(projections, rows, included, prepared_groups):
         step = min(limit, row_count, _CPU_ACTIVATION_TILE_ELEMENTS // elements)
     else:
         step = min(limit, row_count)
-    if step < 1 or not use_native_rows(projections, step):
+    if step < 1:
         return None
-    packed = prepared_groups is None and geometry.activation_bits == 4 and all(
-        layer.masks is None for layer in projections
-    )
+    packed = prepared_groups is None and geometry.activation_bits == 4 and dense
     outputs = []
     for start in range(0, row_count, step):
         stop = min(row_count, start + step)
         if prepared_groups is None:
             groups = native_activation_groups(
-                rows[start:stop], geometry, included, packed=packed
+                rows[start:stop], geometry, included, packed=packed, arrays=True
             )
             if groups is None:
                 groups = _grouped_activation_codes(rows[start:stop], geometry, included)

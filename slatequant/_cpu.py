@@ -156,28 +156,16 @@ def native_row_limit(projections):
     return _NATIVE_ROW_LIMIT
 
 
-def use_native_rows(projections, row_count):
-    """Check the installed row kernels and the PyTorch buffer adapter."""
-    if not 1 <= row_count <= native_row_limit(projections):
-        return False
-    if row_count > 16:
-        geometry = projections[0].shape
-        if (
-            geometry.groups == 1
-            and geometry.stored_width < 16
-            and all(layer.masks is None for layer in projections)
-            and sum(layer.shape.outputs for layer in projections) > 32
-        ):
-            return False
-    return True
-
-
 def _read_buffer(tensor):
     if tensor is None:
         return None
     if tensor.requires_grad:
         tensor = tensor.detach()
     return np.from_dlpack(tensor.resolve_neg().contiguous())
+
+
+def _read_array(value):
+    return value if isinstance(value, np.ndarray) else _read_buffer(value)
 
 
 def _layer_read_buffer(layer, name):
@@ -234,8 +222,14 @@ def native_residual_mask(rows, geometry, columns):
     )
 
 
-def native_activation_groups(rows, geometry, included=None, *, packed=True):
-    """Quantize CPU groups into packed snapshots or signed execution lanes."""
+def native_activation_groups(
+    rows, geometry, included=None, *, packed=True, arrays=False
+):
+    """Quantize CPU groups into packed snapshots or signed execution lanes.
+
+    With ``arrays=True`` the output buffers are NumPy arrays and can be passed
+    directly to :func:`native_rows` without another tensor export.
+    """
     mode = geometry.activation_mode
     min_offset = mode == "min-offset"
     kernel = _NATIVE_MIN_OFFSET if min_offset else _NATIVE_QUANTIZE
@@ -261,27 +255,47 @@ def native_activation_groups(rows, geometry, included=None, *, packed=True):
     groups = geometry.groups
     row_count = rows.shape[0]
     code_width = (width * storage_bits + 7) // 8
-    codes = rows.new_empty(
-        (row_count, groups, code_width),
-        dtype=torch.uint8 if storage_bits == 4 else torch.int8,
-    )
-    scales = rows.new_empty((row_count, groups), dtype=torch.float32)
-    zero_points = (
-        rows.new_empty((row_count, groups), dtype=torch.int32)
-        if mode != "symmetric"
-        else None
-    )
-    minimums = torch.empty_like(scales) if min_offset else None
+    if arrays:
+        codes = np.empty(
+            (row_count, groups, code_width),
+            dtype=np.uint8 if storage_bits == 4 else np.int8,
+        )
+        scales = np.empty((row_count, groups), dtype=np.float32)
+        zero_points = (
+            np.empty((row_count, groups), dtype=np.int32)
+            if mode != "symmetric"
+            else None
+        )
+        minimums = (
+            np.empty((row_count, groups), dtype=np.float32) if min_offset else None
+        )
+        code_values, scale_values = codes, scales
+        zero_values, minimum_values = zero_points, minimums
+    else:
+        codes = rows.new_empty(
+            (row_count, groups, code_width),
+            dtype=torch.uint8 if storage_bits == 4 else torch.int8,
+        )
+        scales = rows.new_empty((row_count, groups), dtype=torch.float32)
+        zero_points = (
+            rows.new_empty((row_count, groups), dtype=torch.int32)
+            if mode != "symmetric"
+            else None
+        )
+        minimums = torch.empty_like(scales) if min_offset else None
+        code_values, scale_values = codes.numpy(), scales.numpy()
+        zero_values = zero_points.numpy() if zero_points is not None else None
+        minimum_values = minimums.numpy() if minimums is not None else None
     dimensions = (row_count, geometry.inputs, groups, width, bits)
     storage = () if storage_bits == bits else (storage_bits,)
     if min_offset:
         if not kernel(
             source,
             included.contiguous().numpy(),
-            codes.numpy(),
-            scales.numpy(),
-            zero_points.numpy(),
-            minimums.numpy(),
+            code_values,
+            scale_values,
+            zero_values,
+            minimum_values,
             *dimensions,
             geometry.activation_dtype == "bfloat16",
             *storage,
@@ -292,9 +306,9 @@ def native_activation_groups(rows, geometry, included=None, *, packed=True):
             storage = (storage_bits, included.contiguous().numpy())
         kernel(
             source,
-            codes.numpy(),
-            scales.numpy(),
-            zero_points.numpy() if zero_points is not None else None,
+            code_values,
+            scale_values,
+            zero_values,
             *dimensions,
             mode == "affine",
             *storage,
@@ -306,7 +320,7 @@ def native_rows(projections, groups, activation_bits):
     """Return native FP64 group sums when every input buffer can be exported."""
     try:
         activations, activation_scales, zero_points, minimums = map(
-            _read_buffer, groups
+            _read_array, groups
         )
     except _DLPACK_EXPORT_ERRORS:
         return None
