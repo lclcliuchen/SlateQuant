@@ -441,7 +441,7 @@ def _native_cpu_products(projections, rows, included, prepared_groups):
     geometry = projections[0].shape
     if limit < 1 or (limit == 1 and row_count > 1):
         return None
-    dense = all(layer.masks is None for layer in projections)
+    dense = all(layer._buffers["masks"] is None for layer in projections)
     if (
         row_count > 16
         and dense
@@ -1306,25 +1306,29 @@ class PackedProjection(nn.Module):
                 )
 
     def _finish_output(self, output, input_shape, residual_fp64, *, fused=False):
+        buffers = self._buffers
         if not fused:
             if residual_fp64 is not None:
-                output.add_(F.linear(residual_fp64, self.residual_weight.double()))
-            if self.bias is not None:
-                output.add_(self.bias)
+                output.add_(
+                    F.linear(residual_fp64, buffers["residual_weight"].double())
+                )
+            if buffers["bias"] is not None:
+                output.add_(buffers["bias"])
         return output.float().reshape(*input_shape[:-1], self.shape.outputs)
 
     def _execution_device(self, *, validate_cpu=False):
-        device = self.codes.device
+        buffers = self._buffers
+        device = buffers["codes"].device
         if device.type not in {"cpu", "cuda"}:
             raise ValueError("PackedProjection supports CPU and NVIDIA CUDA devices")
         if device.type == "cuda" or validate_cpu:
             self._validate_layout(
-                self.codes,
-                self.scales,
-                self.residual_columns,
-                self.residual_weight,
-                self.bias,
-                masks=self.masks,
+                buffers["codes"],
+                buffers["scales"],
+                buffers["residual_columns"],
+                buffers["residual_weight"],
+                buffers["bias"],
+                masks=buffers["masks"],
                 device=device,
             )
         return device
@@ -1339,19 +1343,21 @@ class PackedProjection(nn.Module):
         return activations.reshape(-1, geometry.inputs), activations.shape
 
     def _quantization_inputs(self, rows):
+        columns = self._buffers["residual_columns"]
         if self.shape.activation_mode == "min-offset":
             included = torch.ones(
                 self.shape.inputs, dtype=torch.bool, device=rows.device
             )
-            included.index_fill_(0, self.residual_columns, False)
+            included.index_fill_(0, columns, False)
             return rows, included
-        if self.residual_columns.numel():
+        if columns.numel():
             rows = rows.clone()
-            rows.index_fill_(1, self.residual_columns, 0.0)
+            rows.index_fill_(1, columns, 0.0)
         return rows, None
 
     def _raw_quantization_inputs(self, rows):
         geometry = self.shape
+        columns = self._buffers["residual_columns"]
         if (
             rows.numel() >= 131072
             and rows.shape[0] >= 8
@@ -1359,7 +1365,7 @@ class PackedProjection(nn.Module):
             and geometry.groups * geometry.stored_width
             <= _CPU_ACTIVATION_TILE_ELEMENTS
         ):
-            included = native_residual_mask(rows, geometry, self.residual_columns)
+            included = native_residual_mask(rows, geometry, columns)
             if included is not None:
                 return rows, included
         return self._quantization_inputs(rows)
@@ -1442,15 +1448,17 @@ class PackedProjection(nn.Module):
             if activations is not None or (input is not None and x is not None):
                 raise TypeError("Pass activations through a single argument")
             activations = input if input is not None else x
+        buffers = self._buffers
         geometry = self.shape
         prepared = isinstance(activations, PreparedActivations)
         device = self._execution_device(validate_cpu=prepared)
-        residual_count = self.residual_columns.numel()
+        residual_columns_buffer = buffers["residual_columns"]
+        residual_count = residual_columns_buffer.numel()
         fused = (
             fuse_cuda_epilogue
             and device.type == "cuda"
             and residual_count <= MAX_FUSED_RESIDUALS
-            and (residual_count != 0 or self.bias is not None)
+            and (residual_count != 0 or buffers["bias"] is not None)
         )
         fused_residual = fused and residual_count != 0
         if prepared:
@@ -1471,7 +1479,7 @@ class PackedProjection(nn.Module):
             rows, included = None, None
         else:
             if device.type == "cuda":
-                self._validate_residual_columns(self.residual_columns)
+                self._validate_residual_columns(residual_columns_buffer)
             source_rows, input_shape = self._activation_rows(activations, device)
             if device.type == "cuda":
                 _require_finite_float(source_rows, "Activations")
@@ -1479,9 +1487,9 @@ class PackedProjection(nn.Module):
             prepared_groups = None
             residual_input = None
             if residual_count and not fused_residual:
-                residual_input = source_rows.index_select(1, self.residual_columns)
+                residual_input = source_rows.index_select(1, residual_columns_buffer)
             residual_source = source_rows if fused_residual else None
-            residual_columns = self.residual_columns if fused_residual else None
+            residual_columns = residual_columns_buffer if fused_residual else None
         if device.type == "cuda":
             groups = prepared_groups
             if groups is None:
@@ -1492,18 +1500,20 @@ class PackedProjection(nn.Module):
             output = _cuda_grouped_projection(
                 codes,
                 scales,
-                self.codes.contiguous(),
-                self.scales.contiguous(),
+                buffers["codes"].contiguous(),
+                buffers["scales"].contiguous(),
                 geometry.bits,
                 activation_bits=geometry.activation_bits,
                 activation_width=geometry.stored_width,
-                masks=self.masks,
+                masks=buffers["masks"],
                 zero_points=zero_points,
                 minimums=minimums,
                 residual_source=residual_source,
                 residual_columns=residual_columns,
-                residual_weight=self.residual_weight if fused_residual else None,
-                bias=self.bias if fused else None,
+                residual_weight=(
+                    buffers["residual_weight"] if fused_residual else None
+                ),
+                bias=buffers["bias"] if fused else None,
                 tiled=cuda_tiled,
                 mma=cuda_mma,
             )

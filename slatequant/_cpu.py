@@ -140,7 +140,9 @@ def _numpy_buffers_available():
 
 
 def _row_operator(layer):
-    operators = _NATIVE_ROWS if layer.masks is None else _NATIVE_SPARSE_ROWS
+    operators = (
+        _NATIVE_ROWS if layer._buffers["masks"] is None else _NATIVE_SPARSE_ROWS
+    )
     return operators.get(layer.shape.bits)
 
 
@@ -170,7 +172,7 @@ def _read_array(value):
 
 def _layer_read_buffer(layer, name):
     """Export a packed weight buffer once while its tensor view is unchanged."""
-    tensor = getattr(layer, name)
+    tensor = layer._buffers[name]
     if tensor is None:
         return None
     cache = layer.__dict__.setdefault("_native_buffer_cache", {})
@@ -331,7 +333,7 @@ def native_rows(projections, groups, activation_bits):
         shape = layer.shape
         try:
             payload = (activations, _layer_read_buffer(layer, "codes"))
-            if layer.masks is not None:
+            if layer._buffers["masks"] is not None:
                 payload += (_layer_read_buffer(layer, "masks"),)
             weight_scales = _layer_read_buffer(layer, "scales")
         except _DLPACK_EXPORT_ERRORS:
