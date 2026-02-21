@@ -4,6 +4,8 @@
 #include <cstdint>
 #include <initializer_list>
 #include <limits>
+#include <new>
+#include <vector>
 
 #include "_cpu_min_offset.h"
 #include "_cpu_quantize.h"
@@ -230,6 +232,109 @@ PyObject *project_row(PyObject *, PyObject *arguments) {
     } else {
       slatequant::cpu::project_dense_row<PackedWeight>(selected,
                                                        activation_bits);
+    }
+    index += quad ? 4 : (pair ? 2 : 1);
+  }
+  Py_RETURN_NONE;
+}
+
+PyObject *project_raw_symmetric_row(PyObject *, PyObject *arguments) {
+  PyObject *activations, *weights, *weight_scales, *out;
+  Py_ssize_t inputs, outputs, groups, width, rows;
+  int bits;
+  if (!PyArg_ParseTuple(arguments, "OOOOnnnnin:project_raw_symmetric_row",
+                        &activations, &weights, &weight_scales, &out, &inputs,
+                        &outputs, &groups, &width, &bits, &rows)) {
+    return nullptr;
+  }
+  if (rows < 1 || rows > MaxRows || inputs < 1 || outputs < 1 || width < 1 ||
+      width > inputs || width > 131072 ||
+      groups != 1 + (inputs - 1) / width || (bits != 4 && bits != 8)) {
+    PyErr_SetString(PyExc_ValueError, "Packed row geometry is invalid");
+    return nullptr;
+  }
+  const auto packed_width = (width + 1) / 2;
+  const auto weight_width = bits == 4 ? packed_width : width;
+  Buffer source, weight_codes, weight_steps, result;
+  if (!source.acquire<float>(activations, "Activations", 'f',
+                             {rows, inputs}) ||
+      !weight_codes.acquire<std::uint8_t>(
+          weights, "Weight codes", 'B', {outputs, groups, weight_width}) ||
+      !weight_steps.acquire<float>(weight_scales, "Weight scales", 'f',
+                                   {outputs, groups}) ||
+      !result.acquire<double>(out, "Result", 'd', {rows, outputs}, true)) {
+    return nullptr;
+  }
+  if (result.overlaps(source) || result.overlaps(weight_codes) ||
+      result.overlaps(weight_steps)) {
+    PyErr_SetString(PyExc_ValueError, "The result buffer overlaps an input");
+    return nullptr;
+  }
+  if (!slatequant::cpu::finite_activations(
+          source.data<const float>(),
+          std::size_t(rows) * std::size_t(inputs))) {
+    PyErr_SetString(PyExc_ValueError, "Activations must be finite in float32");
+    return nullptr;
+  }
+
+  std::vector<std::uint8_t> codes;
+  std::vector<float> steps;
+  try {
+    codes.resize(std::size_t(rows) * std::size_t(groups) * std::size_t(width));
+    steps.resize(std::size_t(rows) * std::size_t(groups));
+  } catch (...) {
+    PyErr_NoMemory();
+    return nullptr;
+  }
+  const slatequant::cpu::ActivationQuantization grouping{
+      source.data<const float>(),
+      codes.data(),
+      steps.data(),
+      nullptr,
+      std::size_t(rows),
+      std::size_t(inputs),
+      std::size_t(groups),
+      int(width),
+  };
+  slatequant::cpu::quantize_rows<false, false, 8>(grouping);
+  const slatequant::cpu::RowProjection row{
+      codes.data(),
+      weight_codes.data<const std::uint8_t>(),
+      steps.data(),
+      weight_steps.data<const float>(),
+      nullptr,
+      nullptr,
+      result.data<double>(),
+      std::size_t(inputs),
+      std::size_t(outputs),
+      std::size_t(groups),
+      int(width),
+  };
+  const bool can_pair = ArmDotProd && width >= 16 && rows >= 2;
+  const bool can_quad =
+      can_pair && rows >= 4 && width >= 256 && width % 32 == 0 && outputs >= 64;
+  for (Py_ssize_t index = 0; index < rows;) {
+    auto selected = row;
+    const auto group_index = index * groups;
+    selected.activations += group_index * width;
+    selected.activation_scales += group_index;
+    selected.result += index * outputs;
+    const bool pair = can_pair && rows - index >= 2;
+    const bool quad = can_quad && rows - index >= 4;
+    if (bits == 4) {
+      if (quad) {
+        slatequant::cpu::project_dense_row<true, 4>(selected, 8);
+      } else if (pair) {
+        slatequant::cpu::project_dense_row<true, 2>(selected, 8);
+      } else {
+        slatequant::cpu::project_dense_row<true>(selected, 8);
+      }
+    } else if (quad) {
+      slatequant::cpu::project_dense_row<false, 4>(selected, 8);
+    } else if (pair) {
+      slatequant::cpu::project_dense_row<false, 2>(selected, 8);
+    } else {
+      slatequant::cpu::project_dense_row<false>(selected, 8);
     }
     index += quad ? 4 : (pair ? 2 : 1);
   }
@@ -473,6 +578,8 @@ PyMethodDef methods[] = {
      "Pack finite CPU activation rows with symmetric or affine scaling."},
     {"quantize_min_offset", quantize_min_offset, METH_VARARGS,
      "Quantize CPU activation rows with narrow steps and real minimums."},
+    {"project_raw_symmetric_row", project_raw_symmetric_row, METH_VARARGS,
+     "Quantize and project symmetric eight-bit CPU activation rows."},
     {"project_w4_row", project_row<true>, METH_VARARGS,
      "Compute CPU activation rows with dense signed four-bit weights."},
     {"project_w8_row", project_row<false>, METH_VARARGS,

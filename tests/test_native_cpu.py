@@ -1343,6 +1343,14 @@ def test_native_batch_limits_respect_compiled_features_and_raw_buffer_size(monke
         return operation(*args)
 
     monkeypatch.setitem(_cpu._NATIVE_ROWS, 4, record)
+    raw_operation = _cpu._NATIVE_RAW_ROWS
+    if raw_operation is not None:
+
+        def record_raw(*args):
+            calls.append(args[-1])
+            return raw_operation(*args)
+
+        monkeypatch.setattr(_cpu, "_NATIVE_RAW_ROWS", record_raw)
     groups = layer.shape.groups
     bound = limit * groups * layer.shape.stored_width
     monkeypatch.setattr(projection, "_CPU_ACTIVATION_TILE_ELEMENTS", bound)

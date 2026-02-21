@@ -11,6 +11,7 @@ import torch
 _NATIVE_QUANTIZE = None
 _NATIVE_MIN_OFFSET = None
 _NATIVE_FINITE_FLOAT32 = None
+_NATIVE_RAW_ROWS = None
 _NATIVE_A4_BYTES = False
 _NATIVE_MAX_ZEROED_COLUMNS = 0
 _NATIVE_MAX_ZEROED_GROUP_WIDTH = 0
@@ -38,6 +39,7 @@ else:
         _NATIVE_QUANTIZE = getattr(_native_cpu, "quantize_activations", None)
         _NATIVE_MIN_OFFSET = getattr(_native_cpu, "quantize_min_offset", None)
         _NATIVE_FINITE_FLOAT32 = getattr(_native_cpu, "finite_float32", None)
+        _NATIVE_RAW_ROWS = getattr(_native_cpu, "project_raw_symmetric_row", None)
         _NATIVE_A4_BYTES = bool(getattr(_native_cpu, "A4_BYTE_ACTIVATIONS", False))
         _NATIVE_MAX_ZEROED_COLUMNS = getattr(_native_cpu, "MAX_ZEROED_COLUMNS", 0)
         _NATIVE_MAX_ZEROED_GROUP_WIDTH = getattr(
@@ -357,3 +359,30 @@ def native_rows(projections, groups, activation_bits):
         )
         outputs.append(result)
     return outputs
+
+
+def native_raw_rows(layer, rows, result):
+    """Quantize and project raw symmetric activation rows in one native call."""
+    kernel = _NATIVE_RAW_ROWS
+    if kernel is None:
+        return False
+    try:
+        source = _read_buffer(rows)
+        weights = _layer_read_buffer(layer, "codes")
+        weight_scales = _layer_read_buffer(layer, "scales")
+    except _DLPACK_EXPORT_ERRORS:
+        return False
+    shape = layer.shape
+    kernel(
+        source,
+        weights,
+        weight_scales,
+        result.numpy(),
+        shape.inputs,
+        shape.outputs,
+        shape.groups,
+        shape.stored_width,
+        shape.bits,
+        rows.shape[0],
+    )
+    return True

@@ -460,9 +460,29 @@ def _native_cpu_products(projections, rows, included, prepared_groups):
     if step < 1:
         return None
     packed = prepared_groups is None and geometry.activation_bits == 4 and dense
+    fused_raw = (
+        _cpu._NATIVE_RAW_ROWS is not None
+        and len(projections) == 1
+        and prepared_groups is None
+        and included is None
+        and dense
+        and geometry.sparsity == "dense"
+        and geometry.activation_mode == "symmetric"
+        and geometry.activation_bits == 8
+    )
     outputs = []
     for start in range(0, row_count, step):
         stop = min(row_count, start + step)
+        if fused_raw:
+            result = torch.empty(
+                (stop - start, geometry.outputs),
+                dtype=torch.float64,
+                device=_CPU,
+            )
+            if _cpu.native_raw_rows(projections[0], rows[start:stop], result):
+                outputs.append([result])
+                continue
+            fused_raw = False
         if prepared_groups is None:
             groups = native_activation_groups(
                 rows[start:stop], geometry, included, packed=packed, arrays=True
