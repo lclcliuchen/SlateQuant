@@ -361,23 +361,24 @@ def native_rows(projections, groups, activation_bits):
     return outputs
 
 
-def native_raw_rows(layer, rows, result):
+def native_raw_rows(layer, rows):
     """Quantize and project raw symmetric activation rows in one native call."""
     kernel = _NATIVE_RAW_ROWS
     if kernel is None:
-        return False
+        return None
     try:
         source = _read_buffer(rows)
         weights = _layer_read_buffer(layer, "codes")
         weight_scales = _layer_read_buffer(layer, "scales")
     except _DLPACK_EXPORT_ERRORS:
-        return False
+        return None
     shape = layer.shape
+    result = np.empty((rows.shape[0], shape.outputs), dtype=np.float64)
     kernel(
         source,
         weights,
         weight_scales,
-        result.numpy(),
+        result,
         shape.inputs,
         shape.outputs,
         shape.groups,
@@ -385,4 +386,4 @@ def native_raw_rows(layer, rows, result):
         shape.bits,
         rows.shape[0],
     )
-    return True
+    return torch.from_numpy(result)

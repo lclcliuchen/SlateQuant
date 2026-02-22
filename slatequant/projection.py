@@ -470,16 +470,17 @@ def _native_cpu_products(projections, rows, included, prepared_groups):
         and geometry.activation_mode == "symmetric"
         and geometry.activation_bits == 8
     )
+    if fused_raw and row_count <= step:
+        result = _cpu.native_raw_rows(projections[0], rows)
+        if result is not None:
+            return [result]
+        fused_raw = False
     outputs = []
     for start in range(0, row_count, step):
         stop = min(row_count, start + step)
         if fused_raw:
-            result = torch.empty(
-                (stop - start, geometry.outputs),
-                dtype=torch.float64,
-                device=_CPU,
-            )
-            if _cpu.native_raw_rows(projections[0], rows[start:stop], result):
+            result = _cpu.native_raw_rows(projections[0], rows[start:stop])
+            if result is not None:
                 outputs.append([result])
                 continue
             fused_raw = False
@@ -1356,11 +1357,17 @@ class PackedProjection(nn.Module):
     def _activation_rows(self, activations, device):
         geometry = self.shape
         activations = _float_tensor(activations, "Activations", device=device)
-        if activations.ndim == 0 or activations.shape[-1] != geometry.inputs:
+        shape = activations.shape
+        if activations.ndim == 0 or shape[-1] != geometry.inputs:
             raise ValueError(
                 f"Activations must have a trailing width of {geometry.inputs}"
             )
-        return activations.reshape(-1, geometry.inputs), activations.shape
+        rows = (
+            activations
+            if activations.ndim == 2
+            else activations.reshape(-1, geometry.inputs)
+        )
+        return rows, shape
 
     def _quantization_inputs(self, rows):
         columns = self._buffers["residual_columns"]
