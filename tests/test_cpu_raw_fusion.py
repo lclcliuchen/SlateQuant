@@ -1,4 +1,4 @@
-"""Check the fused raw-activation symmetric native projection path."""
+"""Check the fused raw-activation eight-bit native projection path."""
 
 import numpy as np
 import pytest
@@ -8,36 +8,58 @@ from slatequant import PackedProjection, _cpu
 
 native = pytest.importorskip("slatequant._native_cpu")
 pytestmark = pytest.mark.skipif(
-    _cpu._NATIVE_RAW_ROWS is None,
-    reason="Fused raw symmetric projection kernel is unavailable",
+    _cpu._NATIVE_RAW_ROWS is None or _cpu._NATIVE_RAW_AFFINE_ROWS is None,
+    reason="Fused raw eight-bit projection kernels are unavailable",
 )
 
 
 @pytest.mark.parametrize(
-    ("rows", "inputs", "outputs", "bits", "group_size", "columns"),
+    ("mode", "rows", "inputs", "outputs", "bits", "group_size", "columns"),
     [
-        (1, 37, 7, 4, 16, ()),
-        (2, 64, 33, 8, 32, ()),
-        (5, 257, 70, 4, 128, ()),
-        (8, 512, 64, 4, 256, ()),
-        (3, 66, 40, 8, 33, ()),
-        (6, 129, 19, 4, 64, (2, 17)),
+        (mode, 1, 37, 7, 4, 16, ())
+        for mode in ("symmetric", "affine")
+    ]
+    + [
+        (mode, 2, 64, 33, 8, 32, ())
+        for mode in ("symmetric", "affine")
+    ]
+    + [
+        (mode, 5, 257, 70, 4, 128, ())
+        for mode in ("symmetric", "affine")
+    ]
+    + [
+        (mode, 8, 512, 64, 4, 256, ())
+        for mode in ("symmetric", "affine")
+    ]
+    + [
+        (mode, 3, 66, 40, 8, 33, ())
+        for mode in ("symmetric", "affine")
+    ]
+    + [
+        (mode, 6, 129, 19, 4, 64, (2, 17))
+        for mode in ("symmetric", "affine")
     ],
 )
-def test_fused_raw_symmetric_rows_match_portable_projection(
-    monkeypatch, rows, inputs, outputs, bits, group_size, columns
+def test_fused_raw_rows_match_portable_projection(
+    monkeypatch, mode, rows, inputs, outputs, bits, group_size, columns
 ):
     rng = torch.Generator().manual_seed(81731)
-    options = {"bits": bits, "group_size": group_size}
+    options = {
+        "bits": bits,
+        "group_size": group_size,
+        "activation_mode": mode,
+    }
     if columns:
         options["residual_columns"] = columns
     layer = PackedProjection.from_weight(
         torch.randn(outputs, inputs, generator=rng), **options
     )
     values = torch.randn(rows, inputs, generator=rng)
-    kernel = _cpu._NATIVE_RAW_ROWS
+    name = "_NATIVE_RAW_ROWS" if mode == "symmetric" else "_NATIVE_RAW_AFFINE_ROWS"
+    kernel = getattr(_cpu, name)
     with monkeypatch.context() as portable:
         portable.setattr(_cpu, "_NATIVE_RAW_ROWS", None)
+        portable.setattr(_cpu, "_NATIVE_RAW_AFFINE_ROWS", None)
         expected = layer(values)
 
     calls = []
@@ -46,17 +68,19 @@ def test_fused_raw_symmetric_rows_match_portable_projection(
         calls.append(arguments[-1])
         return kernel(*arguments)
 
-    monkeypatch.setattr(_cpu, "_NATIVE_RAW_ROWS", track)
+    monkeypatch.setattr(_cpu, name, track)
     actual = layer(values)
     assert torch.equal(actual.view(torch.int32), expected.view(torch.int32))
     assert calls == [rows]
 
 
-def test_fused_raw_symmetric_rows_reject_nonfinite_activations(monkeypatch):
+@pytest.mark.parametrize("mode", ["symmetric", "affine"])
+def test_fused_raw_rows_reject_nonfinite_activations(mode):
     layer = PackedProjection.from_weight(
         torch.randn(11, 65, generator=torch.Generator().manual_seed(4417)),
         bits=4,
         group_size=32,
+        activation_mode=mode,
     )
     values = torch.randn(3, 65, generator=torch.Generator().manual_seed(912))
     values[1, 7] = float("nan")

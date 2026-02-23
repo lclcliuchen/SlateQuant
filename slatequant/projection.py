@@ -460,14 +460,20 @@ def _native_cpu_products(projections, rows, included, prepared_groups):
     if step < 1:
         return None
     packed = prepared_groups is None and geometry.activation_bits == 4 and dense
+    mode = geometry.activation_mode
+    raw_kernel = (
+        _cpu._NATIVE_RAW_ROWS
+        if mode == "symmetric"
+        else _cpu._NATIVE_RAW_AFFINE_ROWS if mode == "affine" else None
+    )
     fused_raw = (
-        _cpu._NATIVE_RAW_ROWS is not None
+        raw_kernel is not None
+        and _cpu._NATIVE_QUANTIZE is not None
         and len(projections) == 1
         and prepared_groups is None
         and included is None
         and dense
         and geometry.sparsity == "dense"
-        and geometry.activation_mode == "symmetric"
         and geometry.activation_bits == 8
     )
     if fused_raw and row_count <= step:

@@ -238,11 +238,12 @@ PyObject *project_row(PyObject *, PyObject *arguments) {
   Py_RETURN_NONE;
 }
 
-PyObject *project_raw_symmetric_row(PyObject *, PyObject *arguments) {
+template <bool Affine>
+PyObject *project_raw_activation_row(PyObject *, PyObject *arguments) {
   PyObject *activations, *weights, *weight_scales, *out;
   Py_ssize_t inputs, outputs, groups, width, rows;
   int bits;
-  if (!PyArg_ParseTuple(arguments, "OOOOnnnnin:project_raw_symmetric_row",
+  if (!PyArg_ParseTuple(arguments, "OOOOnnnnin:project_raw_activation_row",
                         &activations, &weights, &weight_scales, &out, &inputs,
                         &outputs, &groups, &width, &bits, &rows)) {
     return nullptr;
@@ -279,9 +280,13 @@ PyObject *project_raw_symmetric_row(PyObject *, PyObject *arguments) {
 
   std::vector<std::uint8_t> codes;
   std::vector<float> steps;
+  std::vector<std::int32_t> zero_points;
   try {
     codes.resize(std::size_t(rows) * std::size_t(groups) * std::size_t(width));
     steps.resize(std::size_t(rows) * std::size_t(groups));
+    if constexpr (Affine) {
+      zero_points.resize(std::size_t(rows) * std::size_t(groups));
+    }
   } catch (...) {
     PyErr_NoMemory();
     return nullptr;
@@ -290,19 +295,19 @@ PyObject *project_raw_symmetric_row(PyObject *, PyObject *arguments) {
       source.data<const float>(),
       codes.data(),
       steps.data(),
-      nullptr,
+      Affine ? zero_points.data() : nullptr,
       std::size_t(rows),
       std::size_t(inputs),
       std::size_t(groups),
       int(width),
   };
-  slatequant::cpu::quantize_rows<false, false, 8>(grouping);
+  slatequant::cpu::quantize_rows<Affine, false, 8>(grouping);
   const slatequant::cpu::RowProjection row{
       codes.data(),
       weight_codes.data<const std::uint8_t>(),
       steps.data(),
       weight_steps.data<const float>(),
-      nullptr,
+      Affine ? zero_points.data() : nullptr,
       nullptr,
       result.data<double>(),
       std::size_t(inputs),
@@ -318,6 +323,9 @@ PyObject *project_raw_symmetric_row(PyObject *, PyObject *arguments) {
     const auto group_index = index * groups;
     selected.activations += group_index * width;
     selected.activation_scales += group_index;
+    if (selected.zero_points != nullptr) {
+      selected.zero_points += group_index;
+    }
     selected.result += index * outputs;
     const bool pair = can_pair && rows - index >= 2;
     const bool quad = can_quad && rows - index >= 4;
@@ -578,8 +586,11 @@ PyMethodDef methods[] = {
      "Pack finite CPU activation rows with symmetric or affine scaling."},
     {"quantize_min_offset", quantize_min_offset, METH_VARARGS,
      "Quantize CPU activation rows with narrow steps and real minimums."},
-    {"project_raw_symmetric_row", project_raw_symmetric_row, METH_VARARGS,
+    {"project_raw_symmetric_row", project_raw_activation_row<false>,
+     METH_VARARGS,
      "Quantize and project symmetric eight-bit CPU activation rows."},
+    {"project_raw_affine_row", project_raw_activation_row<true>, METH_VARARGS,
+     "Quantize and project affine eight-bit CPU activation rows."},
     {"project_w4_row", project_row<true>, METH_VARARGS,
      "Compute CPU activation rows with dense signed four-bit weights."},
     {"project_w8_row", project_row<false>, METH_VARARGS,
