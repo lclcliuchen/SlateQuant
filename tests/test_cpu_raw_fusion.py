@@ -4,11 +4,14 @@ import numpy as np
 import pytest
 import torch
 
-from slatequant import PackedProjection, _cpu
+from slatequant import PackedProjection, _cpu, run_projections
 
 native = pytest.importorskip("slatequant._native_cpu")
 pytestmark = pytest.mark.skipif(
-    _cpu._NATIVE_RAW_ROWS is None or _cpu._NATIVE_RAW_AFFINE_ROWS is None,
+    _cpu._NATIVE_RAW_ROWS is None
+    or _cpu._NATIVE_RAW_AFFINE_ROWS is None
+    or _cpu._NATIVE_RAW_BANK is None
+    or _cpu._NATIVE_RAW_AFFINE_BANK is None,
     reason="Fused raw eight-bit projection kernels are unavailable",
 )
 
@@ -98,3 +101,64 @@ def test_fused_raw_symmetric_kernel_rejects_overlapping_result():
         native.project_raw_symmetric_row(
             activations, weights, weight_scales, result, 4, 2, 1, 4, 4, 1
         )
+
+
+@pytest.mark.parametrize("mode", ["symmetric", "affine"])
+@pytest.mark.parametrize("bits", [4, 8])
+@pytest.mark.parametrize("rows", [1, 3, 8])
+def test_fused_raw_bank_rows_match_portable_projection(
+    monkeypatch, mode, bits, rows
+):
+    rng = torch.Generator().manual_seed(58201)
+    layers = {
+        name: PackedProjection.from_weight(
+            torch.randn(outputs, 67, generator=rng),
+            bits=bits,
+            group_size=32,
+            activation_mode=mode,
+        )
+        for name, outputs in (("query", 31), ("key", 17), ("value", 5))
+    }
+    values = torch.randn(rows, 67, generator=rng)
+    with monkeypatch.context() as portable:
+        for name in (
+            "_NATIVE_RAW_ROWS",
+            "_NATIVE_RAW_AFFINE_ROWS",
+            "_NATIVE_RAW_BANK",
+            "_NATIVE_RAW_AFFINE_BANK",
+        ):
+            portable.setattr(_cpu, name, None)
+        expected = run_projections(layers, values)
+
+    name = "_NATIVE_RAW_BANK" if mode == "symmetric" else "_NATIVE_RAW_AFFINE_BANK"
+    kernel = getattr(_cpu, name)
+    calls = []
+
+    def track(*arguments):
+        calls.append(arguments[-2])
+        return kernel(*arguments)
+
+    monkeypatch.setattr(_cpu, name, track)
+    actual = run_projections(layers, values)
+    for key in layers:
+        assert torch.equal(
+            actual[key].view(torch.int32), expected[key].view(torch.int32)
+        )
+    assert calls == [rows]
+
+
+@pytest.mark.parametrize("mode", ["symmetric", "affine"])
+def test_fused_raw_bank_rejects_nonfinite_activations(mode):
+    layers = {
+        name: PackedProjection.from_weight(
+            torch.randn(outputs, 19, generator=torch.Generator().manual_seed(1103)),
+            bits=4,
+            group_size=16,
+            activation_mode=mode,
+        )
+        for name, outputs in (("query", 7), ("key", 5))
+    }
+    values = torch.randn(3, 19, generator=torch.Generator().manual_seed(99))
+    values[1, 4] = float("nan")
+    with pytest.raises(ValueError, match="Activations must be finite in float32"):
+        run_projections(layers, values)

@@ -36,6 +36,13 @@ def _exact(actual, expected):
 def test_large_raw_banks_stage_native_code_buffers_in_row_tiles(
     monkeypatch, mode, bits, layout
 ):
+    for name in (
+        "_NATIVE_RAW_ROWS",
+        "_NATIVE_RAW_AFFINE_ROWS",
+        "_NATIVE_RAW_BANK",
+        "_NATIVE_RAW_AFFINE_BANK",
+    ):
+        monkeypatch.setattr(_cpu, name, None)
     rows, inputs = _cpu._NATIVE_ROW_LIMIT + 1, 513
     rng = torch.Generator().manual_seed(48118)
     options = dict(

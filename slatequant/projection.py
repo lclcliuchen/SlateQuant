@@ -461,15 +461,22 @@ def _native_cpu_products(projections, rows, included, prepared_groups):
         return None
     packed = prepared_groups is None and geometry.activation_bits == 4 and dense
     mode = geometry.activation_mode
-    raw_kernel = (
-        _cpu._NATIVE_RAW_ROWS
-        if mode == "symmetric"
-        else _cpu._NATIVE_RAW_AFFINE_ROWS if mode == "affine" else None
-    )
+    single = len(projections) == 1
+    if single:
+        raw_kernel = (
+            _cpu._NATIVE_RAW_ROWS
+            if mode == "symmetric"
+            else _cpu._NATIVE_RAW_AFFINE_ROWS if mode == "affine" else None
+        )
+    else:
+        raw_kernel = (
+            _cpu._NATIVE_RAW_BANK
+            if mode == "symmetric"
+            else _cpu._NATIVE_RAW_AFFINE_BANK if mode == "affine" else None
+        )
     fused_raw = (
         raw_kernel is not None
         and _cpu._NATIVE_QUANTIZE is not None
-        and len(projections) == 1
         and prepared_groups is None
         and included is None
         and dense
@@ -477,18 +484,29 @@ def _native_cpu_products(projections, rows, included, prepared_groups):
         and geometry.activation_bits == 8
     )
     if fused_raw and row_count <= step:
-        result = _cpu.native_raw_rows(projections[0], rows)
-        if result is not None:
-            return [result]
+        if single:
+            result = _cpu.native_raw_rows(projections[0], rows)
+            if result is not None:
+                return [result]
+        else:
+            results = _cpu.native_raw_rows_bank(projections, rows)
+            if results is not None:
+                return results
         fused_raw = False
     outputs = []
     for start in range(0, row_count, step):
         stop = min(row_count, start + step)
         if fused_raw:
-            result = _cpu.native_raw_rows(projections[0], rows[start:stop])
-            if result is not None:
-                outputs.append([result])
-                continue
+            if single:
+                result = _cpu.native_raw_rows(projections[0], rows[start:stop])
+                if result is not None:
+                    outputs.append([result])
+                    continue
+            else:
+                results = _cpu.native_raw_rows_bank(projections, rows[start:stop])
+                if results is not None:
+                    outputs.append(results)
+                    continue
             fused_raw = False
         if prepared_groups is None:
             groups = native_activation_groups(

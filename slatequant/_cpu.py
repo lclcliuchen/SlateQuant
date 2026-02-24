@@ -13,6 +13,8 @@ _NATIVE_MIN_OFFSET = None
 _NATIVE_FINITE_FLOAT32 = None
 _NATIVE_RAW_ROWS = None
 _NATIVE_RAW_AFFINE_ROWS = None
+_NATIVE_RAW_BANK = None
+_NATIVE_RAW_AFFINE_BANK = None
 _NATIVE_A4_BYTES = False
 _NATIVE_MAX_ZEROED_COLUMNS = 0
 _NATIVE_MAX_ZEROED_GROUP_WIDTH = 0
@@ -43,6 +45,12 @@ else:
         _NATIVE_RAW_ROWS = getattr(_native_cpu, "project_raw_symmetric_row", None)
         _NATIVE_RAW_AFFINE_ROWS = getattr(
             _native_cpu, "project_raw_affine_row", None
+        )
+        _NATIVE_RAW_BANK = getattr(
+            _native_cpu, "project_raw_symmetric_bank", None
+        )
+        _NATIVE_RAW_AFFINE_BANK = getattr(
+            _native_cpu, "project_raw_affine_bank", None
         )
         _NATIVE_A4_BYTES = bool(getattr(_native_cpu, "A4_BYTE_ACTIVATIONS", False))
         _NATIVE_MAX_ZEROED_COLUMNS = getattr(_native_cpu, "MAX_ZEROED_COLUMNS", 0)
@@ -395,3 +403,51 @@ def native_raw_rows(layer, rows):
         rows.shape[0],
     )
     return torch.from_numpy(result)
+
+
+def native_raw_rows_bank(layers, rows):
+    """Quantize once and project raw eight-bit rows through several weights."""
+    if len(layers) < 2:
+        return None
+    shape = layers[0].shape
+    for layer in layers[1:]:
+        other = layer.shape
+        if (
+            other.activation_mode != shape.activation_mode
+            or other.activation_bits != shape.activation_bits
+            or other.inputs != shape.inputs
+            or other.groups != shape.groups
+            or other.stored_width != shape.stored_width
+            or other.bits != shape.bits
+        ):
+            return None
+    kernel = (
+        _NATIVE_RAW_AFFINE_BANK
+        if shape.activation_mode == "affine"
+        else _NATIVE_RAW_BANK
+    )
+    if kernel is None:
+        return None
+    try:
+        source = _read_buffer(rows)
+        weights = [_layer_read_buffer(layer, "codes") for layer in layers]
+        scales = [_layer_read_buffer(layer, "scales") for layer in layers]
+    except _DLPACK_EXPORT_ERRORS:
+        return None
+    outputs = [layer.shape.outputs for layer in layers]
+    results = [
+        np.empty((rows.shape[0], output), dtype=np.float64) for output in outputs
+    ]
+    kernel(
+        source,
+        weights,
+        scales,
+        results,
+        outputs,
+        shape.inputs,
+        shape.groups,
+        shape.stored_width,
+        rows.shape[0],
+        shape.bits,
+    )
+    return [torch.from_numpy(result) for result in results]

@@ -1519,6 +1519,13 @@ def test_large_native_banks_keep_narrow_dense_work_on_the_portable_path(
 def test_native_quantizer_is_shared_by_prepare_and_raw_banks(
     monkeypatch, mode, bits, dtype, a4_byte_support, key_layout
 ):
+    for name in (
+        "_NATIVE_RAW_ROWS",
+        "_NATIVE_RAW_AFFINE_ROWS",
+        "_NATIVE_RAW_BANK",
+        "_NATIVE_RAW_AFFINE_BANK",
+    ):
+        monkeypatch.setattr(_cpu, name, None)
     rng = torch.Generator().manual_seed(1861)
     residual = (3, 70)
     if mode == "min-offset":
