@@ -278,7 +278,7 @@ inline void project_raw_row_batches(const slatequant::cpu::RowProjection &row,
   }
 }
 
-template <bool Affine>
+template <bool Affine, int ActivationBits>
 PyObject *project_raw_activation_row(PyObject *, PyObject *arguments) {
   PyObject *activations, *weights, *weight_scales, *out;
   Py_ssize_t inputs, outputs, groups, width, rows;
@@ -318,11 +318,15 @@ PyObject *project_raw_activation_row(PyObject *, PyObject *arguments) {
     return nullptr;
   }
 
+  constexpr bool packed_activation = ActivationBits == 4;
+  const auto activation_width =
+      packed_activation ? (width + 1) / 2 : width;
   std::vector<std::uint8_t> codes;
   std::vector<float> steps;
   std::vector<std::int32_t> zero_points;
   try {
-    codes.resize(std::size_t(rows) * std::size_t(groups) * std::size_t(width));
+    codes.resize(std::size_t(rows) * std::size_t(groups) *
+                 std::size_t(activation_width));
     steps.resize(std::size_t(rows) * std::size_t(groups));
     if constexpr (Affine) {
       zero_points.resize(std::size_t(rows) * std::size_t(groups));
@@ -341,7 +345,8 @@ PyObject *project_raw_activation_row(PyObject *, PyObject *arguments) {
       std::size_t(groups),
       int(width),
   };
-  slatequant::cpu::quantize_rows<Affine, false, 8>(grouping);
+  slatequant::cpu::quantize_rows<Affine, packed_activation, ActivationBits>(
+      grouping);
   const slatequant::cpu::RowProjection row{
       codes.data(),
       weight_codes.data<const std::uint8_t>(),
@@ -355,11 +360,11 @@ PyObject *project_raw_activation_row(PyObject *, PyObject *arguments) {
       std::size_t(groups),
       int(width),
   };
-  project_raw_row_batches(row, rows, groups, width, outputs, bits, 8);
+  project_raw_row_batches(row, rows, groups, width, outputs, bits, ActivationBits);
   Py_RETURN_NONE;
 }
 
-template <bool Affine>
+template <bool Affine, int ActivationBits>
 PyObject *project_raw_activation_bank(PyObject *, PyObject *arguments) {
   PyObject *activations, *weights_source, *scales_source, *results_source,
       *outputs_source;
@@ -476,11 +481,15 @@ PyObject *project_raw_activation_bank(PyObject *, PyObject *arguments) {
     return nullptr;
   }
 
+  constexpr bool packed_activation = ActivationBits == 4;
+  const auto activation_width =
+      packed_activation ? (width + 1) / 2 : width;
   std::vector<std::uint8_t> codes;
   std::vector<float> steps;
   std::vector<std::int32_t> zero_points;
   try {
-    codes.resize(std::size_t(rows) * std::size_t(groups) * std::size_t(width));
+    codes.resize(std::size_t(rows) * std::size_t(groups) *
+                 std::size_t(activation_width));
     steps.resize(std::size_t(rows) * std::size_t(groups));
     if constexpr (Affine) {
       zero_points.resize(std::size_t(rows) * std::size_t(groups));
@@ -499,7 +508,8 @@ PyObject *project_raw_activation_bank(PyObject *, PyObject *arguments) {
       std::size_t(groups),
       int(width),
   };
-  slatequant::cpu::quantize_rows<Affine, false, 8>(grouping);
+  slatequant::cpu::quantize_rows<Affine, packed_activation, ActivationBits>(
+      grouping);
   for (Py_ssize_t index = 0; index < count; ++index) {
     const auto outputs_count = layer_outputs[std::size_t(index)];
     const slatequant::cpu::RowProjection row{
@@ -515,7 +525,8 @@ PyObject *project_raw_activation_bank(PyObject *, PyObject *arguments) {
         std::size_t(groups),
         int(width),
     };
-    project_raw_row_batches(row, rows, groups, width, outputs_count, bits, 8);
+    project_raw_row_batches(
+        row, rows, groups, width, outputs_count, bits, ActivationBits);
   }
   Py_RETURN_NONE;
 }
@@ -757,16 +768,29 @@ PyMethodDef methods[] = {
      "Pack finite CPU activation rows with symmetric or affine scaling."},
     {"quantize_min_offset", quantize_min_offset, METH_VARARGS,
      "Quantize CPU activation rows with narrow steps and real minimums."},
-    {"project_raw_symmetric_row", project_raw_activation_row<false>,
+    {"project_raw_symmetric_row", project_raw_activation_row<false, 8>,
      METH_VARARGS,
      "Quantize and project symmetric eight-bit CPU activation rows."},
-    {"project_raw_affine_row", project_raw_activation_row<true>, METH_VARARGS,
+    {"project_raw_affine_row", project_raw_activation_row<true, 8>, METH_VARARGS,
      "Quantize and project affine eight-bit CPU activation rows."},
-    {"project_raw_symmetric_bank", project_raw_activation_bank<false>,
+    {"project_raw_symmetric_row4", project_raw_activation_row<false, 4>,
      METH_VARARGS,
-     "Quantize once and project symmetric rows through several dense weights."},
-    {"project_raw_affine_bank", project_raw_activation_bank<true>, METH_VARARGS,
-     "Quantize once and project affine rows through several dense weights."},
+     "Quantize and project symmetric four-bit CPU activation rows."},
+    {"project_raw_affine_row4", project_raw_activation_row<true, 4>,
+     METH_VARARGS,
+     "Quantize and project affine four-bit CPU activation rows."},
+    {"project_raw_symmetric_bank", project_raw_activation_bank<false, 8>,
+     METH_VARARGS,
+     "Quantize once and project symmetric eight-bit rows through dense weights."},
+    {"project_raw_affine_bank", project_raw_activation_bank<true, 8>,
+     METH_VARARGS,
+     "Quantize once and project affine eight-bit rows through dense weights."},
+    {"project_raw_symmetric_bank4", project_raw_activation_bank<false, 4>,
+     METH_VARARGS,
+     "Quantize once and project symmetric four-bit rows through dense weights."},
+    {"project_raw_affine_bank4", project_raw_activation_bank<true, 4>,
+     METH_VARARGS,
+     "Quantize once and project affine four-bit rows through dense weights."},
     {"project_w4_row", project_row<true>, METH_VARARGS,
      "Compute CPU activation rows with dense signed four-bit weights."},
     {"project_w8_row", project_row<false>, METH_VARARGS,

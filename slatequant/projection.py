@@ -463,17 +463,22 @@ def _native_cpu_products(projections, rows, included, prepared_groups):
     mode = geometry.activation_mode
     single = len(projections) == 1
     if single:
-        raw_kernel = (
-            _cpu._NATIVE_RAW_ROWS
-            if mode == "symmetric"
-            else _cpu._NATIVE_RAW_AFFINE_ROWS if mode == "affine" else None
+        symmetric_kernel, affine_kernel = (
+            (_cpu._NATIVE_RAW_ROWS4, _cpu._NATIVE_RAW_AFFINE_ROWS4)
+            if geometry.activation_bits == 4
+            else (_cpu._NATIVE_RAW_ROWS, _cpu._NATIVE_RAW_AFFINE_ROWS)
         )
     else:
-        raw_kernel = (
-            _cpu._NATIVE_RAW_BANK
-            if mode == "symmetric"
-            else _cpu._NATIVE_RAW_AFFINE_BANK if mode == "affine" else None
+        symmetric_kernel, affine_kernel = (
+            (_cpu._NATIVE_RAW_BANK4, _cpu._NATIVE_RAW_AFFINE_BANK4)
+            if geometry.activation_bits == 4
+            else (_cpu._NATIVE_RAW_BANK, _cpu._NATIVE_RAW_AFFINE_BANK)
         )
+    raw_kernel = (
+        symmetric_kernel
+        if mode == "symmetric"
+        else affine_kernel if mode == "affine" else None
+    )
     fused_raw = (
         raw_kernel is not None
         and _cpu._NATIVE_QUANTIZE is not None
@@ -481,7 +486,6 @@ def _native_cpu_products(projections, rows, included, prepared_groups):
         and included is None
         and dense
         and geometry.sparsity == "dense"
-        and geometry.activation_bits == 8
     )
     if fused_raw and row_count <= step:
         if single:

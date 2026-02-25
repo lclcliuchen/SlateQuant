@@ -13,8 +13,12 @@ _NATIVE_MIN_OFFSET = None
 _NATIVE_FINITE_FLOAT32 = None
 _NATIVE_RAW_ROWS = None
 _NATIVE_RAW_AFFINE_ROWS = None
+_NATIVE_RAW_ROWS4 = None
+_NATIVE_RAW_AFFINE_ROWS4 = None
 _NATIVE_RAW_BANK = None
 _NATIVE_RAW_AFFINE_BANK = None
+_NATIVE_RAW_BANK4 = None
+_NATIVE_RAW_AFFINE_BANK4 = None
 _NATIVE_A4_BYTES = False
 _NATIVE_MAX_ZEROED_COLUMNS = 0
 _NATIVE_MAX_ZEROED_GROUP_WIDTH = 0
@@ -46,11 +50,21 @@ else:
         _NATIVE_RAW_AFFINE_ROWS = getattr(
             _native_cpu, "project_raw_affine_row", None
         )
+        _NATIVE_RAW_ROWS4 = getattr(_native_cpu, "project_raw_symmetric_row4", None)
+        _NATIVE_RAW_AFFINE_ROWS4 = getattr(
+            _native_cpu, "project_raw_affine_row4", None
+        )
         _NATIVE_RAW_BANK = getattr(
             _native_cpu, "project_raw_symmetric_bank", None
         )
         _NATIVE_RAW_AFFINE_BANK = getattr(
             _native_cpu, "project_raw_affine_bank", None
+        )
+        _NATIVE_RAW_BANK4 = getattr(
+            _native_cpu, "project_raw_symmetric_bank4", None
+        )
+        _NATIVE_RAW_AFFINE_BANK4 = getattr(
+            _native_cpu, "project_raw_affine_bank4", None
         )
         _NATIVE_A4_BYTES = bool(getattr(_native_cpu, "A4_BYTE_ACTIVATIONS", False))
         _NATIVE_MAX_ZEROED_COLUMNS = getattr(_native_cpu, "MAX_ZEROED_COLUMNS", 0)
@@ -374,13 +388,13 @@ def native_rows(projections, groups, activation_bits):
 
 
 def native_raw_rows(layer, rows):
-    """Quantize and project raw eight-bit activation rows in one native call."""
+    """Quantize and project raw activation rows in one native call."""
     shape = layer.shape
-    kernel = (
-        _NATIVE_RAW_AFFINE_ROWS
-        if shape.activation_mode == "affine"
-        else _NATIVE_RAW_ROWS
-    )
+    affine = shape.activation_mode == "affine"
+    if shape.activation_bits == 4:
+        kernel = _NATIVE_RAW_AFFINE_ROWS4 if affine else _NATIVE_RAW_ROWS4
+    else:
+        kernel = _NATIVE_RAW_AFFINE_ROWS if affine else _NATIVE_RAW_ROWS
     if kernel is None:
         return None
     try:
@@ -421,11 +435,11 @@ def native_raw_rows_bank(layers, rows):
             or other.bits != shape.bits
         ):
             return None
-    kernel = (
-        _NATIVE_RAW_AFFINE_BANK
-        if shape.activation_mode == "affine"
-        else _NATIVE_RAW_BANK
-    )
+    affine = shape.activation_mode == "affine"
+    if shape.activation_bits == 4:
+        kernel = _NATIVE_RAW_AFFINE_BANK4 if affine else _NATIVE_RAW_BANK4
+    else:
+        kernel = _NATIVE_RAW_AFFINE_BANK if affine else _NATIVE_RAW_BANK
     if kernel is None:
         return None
     try:

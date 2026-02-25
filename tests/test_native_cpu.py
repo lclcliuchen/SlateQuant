@@ -1370,6 +1370,17 @@ def test_native_batch_limits_respect_compiled_features_and_raw_buffer_size(monke
 
 @pytest.mark.skipif(not native.ARM_DOTPROD, reason="ARM dot-product row dispatch")
 def test_native_row_kernels_tile_larger_batches(monkeypatch):
+    for name in (
+        "_NATIVE_RAW_ROWS",
+        "_NATIVE_RAW_AFFINE_ROWS",
+        "_NATIVE_RAW_ROWS4",
+        "_NATIVE_RAW_AFFINE_ROWS4",
+        "_NATIVE_RAW_BANK",
+        "_NATIVE_RAW_AFFINE_BANK",
+        "_NATIVE_RAW_BANK4",
+        "_NATIVE_RAW_AFFINE_BANK4",
+    ):
+        monkeypatch.setattr(_cpu, name, None)
     limit = _cpu._NATIVE_ROW_LIMIT
     assert limit > 1
     rng = torch.Generator().manual_seed(7314)
@@ -1406,6 +1417,17 @@ def test_native_row_kernels_tile_larger_batches(monkeypatch):
 
 @pytest.mark.skipif(not native.ARM_DOTPROD, reason="ARM dot-product row dispatch")
 def test_native_raw_row_tiles_bound_the_activation_work_buffer(monkeypatch):
+    for name in (
+        "_NATIVE_RAW_ROWS",
+        "_NATIVE_RAW_AFFINE_ROWS",
+        "_NATIVE_RAW_ROWS4",
+        "_NATIVE_RAW_AFFINE_ROWS4",
+        "_NATIVE_RAW_BANK",
+        "_NATIVE_RAW_AFFINE_BANK",
+        "_NATIVE_RAW_BANK4",
+        "_NATIVE_RAW_AFFINE_BANK4",
+    ):
+        monkeypatch.setattr(_cpu, name, None)
     limit = _cpu._NATIVE_ROW_LIMIT
     rng = torch.Generator().manual_seed(9183)
     layer = PackedProjection.from_weight(
@@ -1522,8 +1544,12 @@ def test_native_quantizer_is_shared_by_prepare_and_raw_banks(
     for name in (
         "_NATIVE_RAW_ROWS",
         "_NATIVE_RAW_AFFINE_ROWS",
+        "_NATIVE_RAW_ROWS4",
+        "_NATIVE_RAW_AFFINE_ROWS4",
         "_NATIVE_RAW_BANK",
         "_NATIVE_RAW_AFFINE_BANK",
+        "_NATIVE_RAW_BANK4",
+        "_NATIVE_RAW_AFFINE_BANK4",
     ):
         monkeypatch.setattr(_cpu, name, None)
     rng = torch.Generator().manual_seed(1861)
@@ -1675,6 +1701,17 @@ def test_native_read_buffers_leave_caller_storage_resizable(
 
 
 def test_native_bank_uses_torch_when_a_read_only_buffer_export_fails(monkeypatch):
+    for name in (
+        "_NATIVE_RAW_ROWS",
+        "_NATIVE_RAW_AFFINE_ROWS",
+        "_NATIVE_RAW_ROWS4",
+        "_NATIVE_RAW_AFFINE_ROWS4",
+        "_NATIVE_RAW_BANK",
+        "_NATIVE_RAW_AFFINE_BANK",
+        "_NATIVE_RAW_BANK4",
+        "_NATIVE_RAW_AFFINE_BANK4",
+    ):
+        monkeypatch.setattr(_cpu, name, None)
     rng = torch.Generator().manual_seed(83923)
     bank = {
         name: PackedProjection.from_weight(

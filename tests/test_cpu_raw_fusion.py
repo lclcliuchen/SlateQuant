@@ -1,4 +1,4 @@
-"""Check the fused raw-activation eight-bit native projection path."""
+"""Check the fused raw-activation native projection path."""
 
 import numpy as np
 import pytest
@@ -8,11 +8,20 @@ from slatequant import PackedProjection, _cpu, run_projections
 
 native = pytest.importorskip("slatequant._native_cpu")
 pytestmark = pytest.mark.skipif(
-    _cpu._NATIVE_RAW_ROWS is None
-    or _cpu._NATIVE_RAW_AFFINE_ROWS is None
-    or _cpu._NATIVE_RAW_BANK is None
-    or _cpu._NATIVE_RAW_AFFINE_BANK is None,
-    reason="Fused raw eight-bit projection kernels are unavailable",
+    any(
+        getattr(_cpu, name) is None
+        for name in (
+            "_NATIVE_RAW_ROWS",
+            "_NATIVE_RAW_AFFINE_ROWS",
+            "_NATIVE_RAW_ROWS4",
+            "_NATIVE_RAW_AFFINE_ROWS4",
+            "_NATIVE_RAW_BANK",
+            "_NATIVE_RAW_AFFINE_BANK",
+            "_NATIVE_RAW_BANK4",
+            "_NATIVE_RAW_AFFINE_BANK4",
+        )
+    ),
+    reason="Fused raw projection kernels are unavailable",
 )
 
 
@@ -162,3 +171,87 @@ def test_fused_raw_bank_rejects_nonfinite_activations(mode):
     values[1, 4] = float("nan")
     with pytest.raises(ValueError, match="Activations must be finite in float32"):
         run_projections(layers, values)
+
+
+@pytest.mark.parametrize("mode", ["symmetric", "affine"])
+def test_fused_raw_four_bit_rows_match_portable_projection(monkeypatch, mode):
+    rng = torch.Generator().manual_seed(31007)
+    layer = PackedProjection.from_weight(
+        torch.randn(29, 67, generator=rng),
+        bits=4,
+        group_size=32,
+        activation_bits=4,
+        activation_mode=mode,
+    )
+    values = torch.randn(5, 67, generator=rng)
+    with monkeypatch.context() as portable:
+        for name in (
+            "_NATIVE_RAW_ROWS",
+            "_NATIVE_RAW_AFFINE_ROWS",
+            "_NATIVE_RAW_ROWS4",
+            "_NATIVE_RAW_AFFINE_ROWS4",
+            "_NATIVE_RAW_BANK",
+            "_NATIVE_RAW_AFFINE_BANK",
+            "_NATIVE_RAW_BANK4",
+            "_NATIVE_RAW_AFFINE_BANK4",
+        ):
+            portable.setattr(_cpu, name, None)
+        expected = layer(values)
+
+    name = "_NATIVE_RAW_ROWS4" if mode == "symmetric" else "_NATIVE_RAW_AFFINE_ROWS4"
+    kernel = getattr(_cpu, name)
+    calls = []
+
+    def track(*arguments):
+        calls.append(arguments[-1])
+        return kernel(*arguments)
+
+    monkeypatch.setattr(_cpu, name, track)
+    actual = layer(values)
+    assert torch.equal(actual.view(torch.int32), expected.view(torch.int32))
+    assert calls == [5]
+
+
+@pytest.mark.parametrize("mode", ["symmetric", "affine"])
+def test_fused_raw_four_bit_bank_matches_portable_projection(monkeypatch, mode):
+    rng = torch.Generator().manual_seed(7733)
+    layers = {
+        name: PackedProjection.from_weight(
+            torch.randn(outputs, 67, generator=rng),
+            bits=4,
+            group_size=32,
+            activation_bits=4,
+            activation_mode=mode,
+        )
+        for name, outputs in (("query", 29), ("key", 13), ("value", 5))
+    }
+    values = torch.randn(5, 67, generator=rng)
+    with monkeypatch.context() as portable:
+        for name in (
+            "_NATIVE_RAW_ROWS",
+            "_NATIVE_RAW_AFFINE_ROWS",
+            "_NATIVE_RAW_ROWS4",
+            "_NATIVE_RAW_AFFINE_ROWS4",
+            "_NATIVE_RAW_BANK",
+            "_NATIVE_RAW_AFFINE_BANK",
+            "_NATIVE_RAW_BANK4",
+            "_NATIVE_RAW_AFFINE_BANK4",
+        ):
+            portable.setattr(_cpu, name, None)
+        expected = run_projections(layers, values)
+
+    name = "_NATIVE_RAW_BANK4" if mode == "symmetric" else "_NATIVE_RAW_AFFINE_BANK4"
+    kernel = getattr(_cpu, name)
+    calls = []
+
+    def track(*arguments):
+        calls.append(arguments[-2])
+        return kernel(*arguments)
+
+    monkeypatch.setattr(_cpu, name, track)
+    actual = run_projections(layers, values)
+    for key in layers:
+        assert torch.equal(
+            actual[key].view(torch.int32), expected[key].view(torch.int32)
+        )
+    assert calls == [5]
