@@ -1573,7 +1573,38 @@ class PackedProjection(nn.Module):
                 mma=cuda_mma,
             )
         else:
-            (output,) = _cpu_group_products((self,), rows, included, prepared_groups)
+            output = None
+            if (
+                not prepared
+                and type(self) is PackedProjection
+                and included is None
+                and buffers["masks"] is None
+                and geometry.sparsity == "dense"
+                and geometry.activation_mode in ("symmetric", "affine")
+                and _cpu._NATIVE_QUANTIZE is not None
+            ):
+                row_count = rows.shape[0]
+                if row_count:
+                    limit = _cpu.native_row_limit((self,))
+                    elements = geometry.groups * geometry.stored_width
+                    if (
+                        limit > 0
+                        and row_count <= limit
+                        and elements <= _CPU_ACTIVATION_TILE_ELEMENTS
+                        and row_count
+                        <= _CPU_ACTIVATION_TILE_ELEMENTS // elements
+                        and not (
+                            row_count > 16
+                            and geometry.groups == 1
+                            and geometry.stored_width < 16
+                            and geometry.outputs > 32
+                        )
+                    ):
+                        output = _cpu.native_raw_rows(self, rows)
+            if output is None:
+                (output,) = _cpu_group_products(
+                    (self,), rows, included, prepared_groups
+                )
         residual_fp64 = (
             residual_input.double()
             if residual_input is not None and not fused
