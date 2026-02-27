@@ -156,6 +156,15 @@ class ProjectionShape:
 
 
 def _dense_tensor(tensor, name, device):
+    if type(tensor) is torch.Tensor:
+        if (
+            tensor.device != device
+            or tensor.layout != torch.strided
+            or tensor.is_nested
+        ):
+            label = "CPU" if device.type == "cpu" else str(device)
+            raise ValueError(f"{name} must be a materialized dense {label} tensor")
+        return tensor
     if (
         not torch.is_tensor(tensor)
         or torch.nn.parameter.is_lazy(tensor)
@@ -779,6 +788,7 @@ class PackedProjection(nn.Module):
         # Run after user pre-hooks, but before PyTorch copies any packed buffer.
         self.__dict__.pop("_integer_weight_cache", None)
         self.__dict__.pop("_native_buffer_cache", None)
+        self.__dict__.pop("_prepared_layout_cache", None)
         with self._register_load_state_dict_pre_hook(self._check_packed_state):
             super()._load_from_state_dict(
                 state_dict,
@@ -1175,6 +1185,7 @@ class PackedProjection(nn.Module):
     def _apply(self, fn, *args, **kwargs):
         self.__dict__.pop("_integer_weight_cache", None)
         self.__dict__.pop("_native_buffer_cache", None)
+        self.__dict__.pop("_prepared_layout_cache", None)
         return super()._apply(fn, *args, **kwargs)
 
     @torch.no_grad()
@@ -1427,11 +1438,23 @@ class PackedProjection(nn.Module):
 
     def _prepared_layout(self, device):
         geometry = self.shape
-        columns = (
-            tuple(self.residual_columns.tolist())
-            if self.residual_columns.numel()
-            else ()
-        )
+        columns_buffer = self._buffers["residual_columns"]
+        if not columns_buffer.numel():
+            cached = self.__dict__.get("_prepared_layout_cache")
+            if cached is not None and cached[0] == device:
+                return cached[1]
+            layout = _ActivationLayout(
+                device,
+                geometry.inputs,
+                geometry.group_size,
+                geometry.activation_bits,
+                geometry.activation_mode,
+                geometry.activation_dtype,
+                (),
+            )
+            self.__dict__["_prepared_layout_cache"] = (device, layout)
+            return layout
+        columns = tuple(columns_buffer.tolist())
         if columns and (
             columns[0] < 0
             or columns[-1] >= geometry.inputs
