@@ -2,6 +2,7 @@
 
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, replace
+from functools import cached_property
 from numbers import Integral, Real
 
 import torch
@@ -120,33 +121,33 @@ class ProjectionShape:
     def _default_activation_bits(self):
         return self.bits if self.activation_mode == "min-offset" else 8
 
-    @property
+    @cached_property
     def groups(self):
         return (self.inputs + self.group_size - 1) // self.group_size
 
-    @property
+    @cached_property
     def packed_width(self):
         return (
             (self.codes_per_group + 1) // 2 if self.bits == 4 else self.codes_per_group
         )
 
-    @property
+    @cached_property
     def blocks(self):
         return (self.stored_width + 3) // 4
 
-    @property
+    @cached_property
     def codes_per_group(self):
         return self.blocks * 2 if self.sparsity == "2:4" else self.stored_width
 
-    @property
+    @cached_property
     def stored_width(self):
         return min(self.inputs, self.group_size)
 
-    @property
+    @cached_property
     def code_shape(self):
         return self.outputs, self.groups, self.packed_width
 
-    @property
+    @cached_property
     def mask_shape(self):
         return self.outputs, self.groups, (self.blocks + 1) // 2
 
@@ -1561,7 +1562,10 @@ class PackedProjection(nn.Module):
             source_rows, input_shape = self._activation_rows(activations, device)
             if device.type == "cuda":
                 _require_finite_float(source_rows, "Activations")
-            rows, included = self._raw_quantization_inputs(source_rows)
+            if residual_count or geometry.activation_mode == "min-offset":
+                rows, included = self._raw_quantization_inputs(source_rows)
+            else:
+                rows, included = source_rows, None
             prepared_groups = None
             residual_input = None
             if residual_count and not fused_residual:
