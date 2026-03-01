@@ -440,7 +440,9 @@ def _cpu_joint_dense_products(projections, groups, row_count, widths):
     return output.split(widths, dim=1)
 
 
-def _native_cpu_products(projections, rows, included, prepared_groups):
+def _native_cpu_products(
+    projections, rows, included, prepared_groups, native_groups=None
+):
     """Run native row kernels in bounded row tiles, or return None to fall back."""
     if not all(type(layer) is PackedProjection for layer in projections):
         return None
@@ -531,9 +533,12 @@ def _native_cpu_products(projections, rows, included, prepared_groups):
                 packed = False
             activation_bits = geometry.activation_bits if packed else 8
         else:
+            prepared_source = (
+                native_groups if native_groups is not None else prepared_groups
+            )
             groups = tuple(
                 None if group is None else group[start:stop]
-                for group in prepared_groups
+                for group in prepared_source
             )
             activation_bits = geometry.activation_bits
         outputs.append(native_rows(projections, groups, activation_bits))
@@ -544,12 +549,16 @@ def _native_cpu_products(projections, rows, included, prepared_groups):
     return [torch.cat(chunks, dim=0) for chunks in zip(*outputs, strict=True)]
 
 
-def _cpu_group_products(projections, rows, included, prepared_groups):
+def _cpu_group_products(
+    projections, rows, included, prepared_groups, native_groups=None
+):
     geometry = projections[0].shape
     row_count = (
         rows.shape[0] if prepared_groups is None else prepared_groups[0].shape[0]
     )
-    native_outputs = _native_cpu_products(projections, rows, included, prepared_groups)
+    native_outputs = _native_cpu_products(
+        projections, rows, included, prepared_groups, native_groups
+    )
     if native_outputs is not None:
         return native_outputs
 
@@ -1501,7 +1510,18 @@ class PackedProjection(nn.Module):
         residual = None
         if layout.residual_columns:
             residual = source_rows.index_select(1, self.residual_columns)
-        return PreparedActivations._create(layout, input_shape, groups, residual)
+        native_groups = None
+        if device.type == "cpu":
+            try:
+                native_groups = tuple(
+                    None if group is None else _cpu._read_buffer(group)
+                    for group in groups
+                )
+            except _cpu._DLPACK_EXPORT_ERRORS:
+                native_groups = None
+        return PreparedActivations._create(
+            layout, input_shape, groups, residual, native_groups
+        )
 
     @torch.no_grad()
     def forward(
@@ -1552,6 +1572,7 @@ class PackedProjection(nn.Module):
             activations._wait_for_producer()
             input_shape = activations.shape
             prepared_groups = activations._groups
+            native_groups = activations._native_groups
             residual_input = activations._residual
             residual_source = residual_input if fused_residual else None
             residual_columns = None
@@ -1567,6 +1588,7 @@ class PackedProjection(nn.Module):
             else:
                 rows, included = source_rows, None
             prepared_groups = None
+            native_groups = None
             residual_input = None
             if residual_count and not fused_residual:
                 residual_input = source_rows.index_select(1, residual_columns_buffer)
@@ -1630,7 +1652,7 @@ class PackedProjection(nn.Module):
                         output = _cpu.native_raw_rows(self, rows)
             if output is None:
                 (output,) = _cpu_group_products(
-                    (self,), rows, included, prepared_groups
+                    (self,), rows, included, prepared_groups, native_groups
                 )
         residual_fp64 = (
             residual_input.double()
@@ -1711,11 +1733,13 @@ def run_projections(
     if prepared:
         input_shape = activations.shape
         groups, residual = activations._groups, activations._residual
+        native_groups = activations._native_groups
         rows, included = None, None
     else:
         source, input_shape = first._activation_rows(activations, layout.device)
         rows, included = first._raw_quantization_inputs(source)
         groups = None
+        native_groups = None
         residual = (
             source.index_select(1, first.residual_columns)
             if layout.residual_columns
@@ -1723,7 +1747,7 @@ def run_projections(
         )
     residual_fp64 = residual.double() if residual is not None else None
     layers = tuple(layer for _, layer in entries)
-    outputs = _cpu_group_products(layers, rows, included, groups)
+    outputs = _cpu_group_products(layers, rows, included, groups, native_groups)
     return {
         name: layer._finish_output(output, input_shape, residual_fp64)
         for (name, layer), output in zip(entries, outputs, strict=True)

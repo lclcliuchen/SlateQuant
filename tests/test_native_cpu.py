@@ -1793,3 +1793,29 @@ def test_native_weight_buffer_cache_refreshes_after_state_load(assign):
     source.load_state_dict(target.state_dict(), assign=assign)
     actual = source(values)
     assert torch.equal(actual.view(torch.int32), expected.view(torch.int32))
+
+
+@pytest.mark.skipif(
+    _cpu._NATIVE_ROW_LIMIT < 3, reason="Native CPU row tiles are unavailable"
+)
+def test_prepared_cpu_groups_avoid_repeated_dlpack_exports(monkeypatch):
+    rng = torch.Generator().manual_seed(4951)
+    layer = PackedProjection.from_weight(
+        torch.randn(11, 33, generator=rng), bits=4, group_size=16
+    )
+    values = torch.randn(3, 33, generator=rng)
+    prepared = layer.prepare_activations(values)
+    assert prepared._native_groups is not None
+    expected = layer(prepared)
+
+    calls = []
+    export = _cpu.np.from_dlpack
+
+    def track(tensor):
+        calls.append(tensor.shape)
+        return export(tensor)
+
+    monkeypatch.setattr(_cpu.np, "from_dlpack", track)
+    actual = layer(prepared)
+    assert torch.equal(actual.view(torch.int32), expected.view(torch.int32))
+    assert calls == []

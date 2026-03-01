@@ -23,6 +23,7 @@ class PreparedActivations:
     _layout: _ActivationLayout
     _shape: torch.Size
     _groups: tuple[torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor | None]
+    _native_groups: tuple | None
     _residual: torch.Tensor | None
     _producer: torch.cuda.Stream | None
     _ready: torch.cuda.Event | None
@@ -31,7 +32,7 @@ class PreparedActivations:
         raise TypeError("Use PackedProjection.prepare_activations to prepare inputs")
 
     @classmethod
-    def _create(cls, layout, shape, groups, residual):
+    def _create(cls, layout, shape, groups, residual, native_groups=None):
         producer, ready = None, None
         if layout.device.type == "cuda":
             producer = torch.cuda.current_stream(layout.device)
@@ -41,6 +42,7 @@ class PreparedActivations:
         object.__setattr__(prepared, "_layout", layout)
         object.__setattr__(prepared, "_shape", shape)
         object.__setattr__(prepared, "_groups", groups)
+        object.__setattr__(prepared, "_native_groups", native_groups)
         object.__setattr__(prepared, "_residual", residual)
         object.__setattr__(prepared, "_producer", producer)
         object.__setattr__(prepared, "_ready", ready)
