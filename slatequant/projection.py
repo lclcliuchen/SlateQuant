@@ -499,13 +499,22 @@ def _native_cpu_products(
         and dense
         and geometry.sparsity == "dense"
     )
+    fused_float = fused_raw and all(
+        layer._buffers["bias"] is None
+        and layer._buffers["residual_columns"].numel() == 0
+        for layer in projections
+    )
     if fused_raw and row_count <= step:
         if single:
-            result = _cpu.native_raw_rows(projections[0], rows)
+            result = _cpu.native_raw_rows(
+                projections[0], rows, float_output=fused_float
+            )
             if result is not None:
                 return [result]
         else:
-            results = _cpu.native_raw_rows_bank(projections, rows)
+            results = _cpu.native_raw_rows_bank(
+                projections, rows, float_output=fused_float
+            )
             if results is not None:
                 return results
         fused_raw = False
@@ -514,12 +523,16 @@ def _native_cpu_products(
         stop = min(row_count, start + step)
         if fused_raw:
             if single:
-                result = _cpu.native_raw_rows(projections[0], rows[start:stop])
+                result = _cpu.native_raw_rows(
+                    projections[0], rows[start:stop], float_output=fused_float
+                )
                 if result is not None:
                     outputs.append([result])
                     continue
             else:
-                results = _cpu.native_raw_rows_bank(projections, rows[start:stop])
+                results = _cpu.native_raw_rows_bank(
+                    projections, rows[start:stop], float_output=fused_float
+                )
                 if results is not None:
                     outputs.append(results)
                     continue
@@ -1649,7 +1662,13 @@ class PackedProjection(nn.Module):
                             and geometry.outputs > 32
                         )
                     ):
-                        output = _cpu.native_raw_rows(self, rows)
+                        output = _cpu.native_raw_rows(
+                            self,
+                            rows,
+                            float_output=(
+                                buffers["bias"] is None and residual_count == 0
+                            ),
+                        )
             if output is None:
                 (output,) = _cpu_group_products(
                     (self,), rows, included, prepared_groups, native_groups

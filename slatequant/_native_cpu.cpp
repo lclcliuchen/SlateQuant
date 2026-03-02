@@ -182,6 +182,7 @@ PyObject *project_row(PyObject *, PyObject *arguments) {
       std::size_t(outputs),
       std::size_t(groups),
       int(width),
+      nullptr,
   };
   const auto *mask_data = mask_codes.data<const std::uint8_t>();
   if constexpr (Sparse) {
@@ -256,7 +257,12 @@ inline void project_raw_row_batches(const slatequant::cpu::RowProjection &row,
     if (selected.zero_points != nullptr) {
       selected.zero_points += group_index;
     }
-    selected.result += index * outputs;
+    if (selected.result != nullptr) {
+      selected.result += index * outputs;
+    }
+    if (selected.result32 != nullptr) {
+      selected.result32 += index * outputs;
+    }
     const bool pair = can_pair && rows - index >= 2;
     const bool quad = can_quad && rows - index >= 4;
     if (bits == 4) {
@@ -283,14 +289,16 @@ PyObject *project_raw_activation_row(PyObject *, PyObject *arguments) {
   PyObject *activations, *weights, *weight_scales, *out;
   Py_ssize_t inputs, outputs, groups, width, rows;
   int bits;
-  if (!PyArg_ParseTuple(arguments, "OOOOnnnnin:project_raw_activation_row",
+  int out_float = 0;
+  if (!PyArg_ParseTuple(arguments, "OOOOnnnnin|i:project_raw_activation_row",
                         &activations, &weights, &weight_scales, &out, &inputs,
-                        &outputs, &groups, &width, &bits, &rows)) {
+                        &outputs, &groups, &width, &bits, &rows, &out_float)) {
     return nullptr;
   }
   if (rows < 1 || rows > MaxRows || inputs < 1 || outputs < 1 || width < 1 ||
       width > inputs || width > 131072 ||
-      groups != 1 + (inputs - 1) / width || (bits != 4 && bits != 8)) {
+      groups != 1 + (inputs - 1) / width || (bits != 4 && bits != 8) ||
+      (out_float != 0 && out_float != 1)) {
     PyErr_SetString(PyExc_ValueError, "Packed row geometry is invalid");
     return nullptr;
   }
@@ -302,8 +310,15 @@ PyObject *project_raw_activation_row(PyObject *, PyObject *arguments) {
       !weight_codes.acquire<std::uint8_t>(
           weights, "Weight codes", 'B', {outputs, groups, weight_width}) ||
       !weight_steps.acquire<float>(weight_scales, "Weight scales", 'f',
-                                   {outputs, groups}) ||
-      !result.acquire<double>(out, "Result", 'd', {rows, outputs}, true)) {
+                                   {outputs, groups})) {
+    return nullptr;
+  }
+  const bool result_ready =
+      out_float ? result.acquire<float>(out, "Result", 'f', {rows, outputs},
+                                        true)
+                : result.acquire<double>(out, "Result", 'd', {rows, outputs},
+                                         true);
+  if (!result_ready) {
     return nullptr;
   }
   if (result.overlaps(source) || result.overlaps(weight_codes) ||
@@ -354,11 +369,12 @@ PyObject *project_raw_activation_row(PyObject *, PyObject *arguments) {
       weight_steps.data<const float>(),
       Affine ? zero_points.data() : nullptr,
       nullptr,
-      result.data<double>(),
+      out_float ? nullptr : result.data<double>(),
       std::size_t(inputs),
       std::size_t(outputs),
       std::size_t(groups),
       int(width),
+      out_float ? result.data<float>() : nullptr,
   };
   project_raw_row_batches(row, rows, groups, width, outputs, bits, ActivationBits);
   Py_RETURN_NONE;
@@ -370,15 +386,18 @@ PyObject *project_raw_activation_bank(PyObject *, PyObject *arguments) {
       *outputs_source;
   Py_ssize_t inputs, groups, width, rows;
   int bits;
-  if (!PyArg_ParseTuple(arguments, "OOOOOnnnni:project_raw_activation_bank",
-                        &activations, &weights_source, &scales_source,
-                        &results_source, &outputs_source, &inputs, &groups,
-                        &width, &rows, &bits)) {
+  int out_float = 0;
+  if (!PyArg_ParseTuple(
+          arguments, "OOOOOnnnni|i:project_raw_activation_bank",
+          &activations, &weights_source, &scales_source, &results_source,
+          &outputs_source, &inputs, &groups, &width, &rows, &bits,
+          &out_float)) {
     return nullptr;
   }
   if (rows < 1 || rows > MaxRows || inputs < 1 || groups < 1 || width < 1 ||
       width > inputs || width > 131072 ||
-      groups != 1 + (inputs - 1) / width || (bits != 4 && bits != 8)) {
+      groups != 1 + (inputs - 1) / width || (bits != 4 && bits != 8) ||
+      (out_float != 0 && out_float != 1)) {
     PyErr_SetString(PyExc_ValueError, "Packed row geometry is invalid");
     return nullptr;
   }
@@ -445,9 +464,16 @@ PyObject *project_raw_activation_bank(PyObject *, PyObject *arguments) {
               weights.item(index), "Weight codes", 'B',
               {outputs_count, groups, weight_width}) ||
           !layer_scales->acquire<float>(scales.item(index), "Weight scales",
-                                        'f', {outputs_count, groups}) ||
-          !result->acquire<double>(results.item(index), "Result", 'd',
-                                   {rows, outputs_count}, true)) {
+                                        'f', {outputs_count, groups})) {
+        return nullptr;
+      }
+      const bool result_ready =
+          out_float
+              ? result->acquire<float>(results.item(index), "Result", 'f',
+                                       {rows, outputs_count}, true)
+              : result->acquire<double>(results.item(index), "Result", 'd',
+                                        {rows, outputs_count}, true);
+      if (!result_ready) {
         return nullptr;
       }
       layer_outputs.push_back(outputs_count);
@@ -519,11 +545,14 @@ PyObject *project_raw_activation_bank(PyObject *, PyObject *arguments) {
         scale_buffers[std::size_t(index)]->data<const float>(),
         Affine ? zero_points.data() : nullptr,
         nullptr,
-        result_buffers[std::size_t(index)]->data<double>(),
+        out_float ? nullptr
+                  : result_buffers[std::size_t(index)]->data<double>(),
         std::size_t(inputs),
         std::size_t(outputs_count),
         std::size_t(groups),
         int(width),
+        out_float ? result_buffers[std::size_t(index)]->data<float>()
+                  : nullptr,
     };
     project_raw_row_batches(
         row, rows, groups, width, outputs_count, bits, ActivationBits);

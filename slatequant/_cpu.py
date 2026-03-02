@@ -387,7 +387,7 @@ def native_rows(projections, groups, activation_bits):
     return outputs
 
 
-def native_raw_rows(layer, rows):
+def native_raw_rows(layer, rows, *, float_output=False):
     """Quantize and project raw activation rows in one native call."""
     shape = layer.shape
     affine = shape.activation_mode == "affine"
@@ -403,7 +403,10 @@ def native_raw_rows(layer, rows):
         weight_scales = _layer_read_buffer(layer, "scales")
     except _DLPACK_EXPORT_ERRORS:
         return None
-    result = np.empty((rows.shape[0], shape.outputs), dtype=np.float64)
+    result = np.empty(
+        (rows.shape[0], shape.outputs),
+        dtype=np.float32 if float_output else np.float64,
+    )
     kernel(
         source,
         weights,
@@ -415,11 +418,12 @@ def native_raw_rows(layer, rows):
         shape.stored_width,
         shape.bits,
         rows.shape[0],
+        1 if float_output else 0,
     )
     return torch.from_numpy(result)
 
 
-def native_raw_rows_bank(layers, rows):
+def native_raw_rows_bank(layers, rows, *, float_output=False):
     """Quantize once and project raw eight-bit rows through several weights."""
     if len(layers) < 2:
         return None
@@ -450,7 +454,11 @@ def native_raw_rows_bank(layers, rows):
         return None
     outputs = [layer.shape.outputs for layer in layers]
     results = [
-        np.empty((rows.shape[0], output), dtype=np.float64) for output in outputs
+        np.empty(
+            (rows.shape[0], output),
+            dtype=np.float32 if float_output else np.float64,
+        )
+        for output in outputs
     ]
     kernel(
         source,
@@ -463,5 +471,6 @@ def native_raw_rows_bank(layers, rows):
         shape.stored_width,
         rows.shape[0],
         shape.bits,
+        1 if float_output else 0,
     )
     return [torch.from_numpy(result) for result in results]

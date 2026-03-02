@@ -1347,7 +1347,7 @@ def test_native_batch_limits_respect_compiled_features_and_raw_buffer_size(monke
     if raw_operation is not None:
 
         def record_raw(*args):
-            calls.append(args[-1])
+            calls.append(args[-2])
             return raw_operation(*args)
 
         monkeypatch.setattr(_cpu, "_NATIVE_RAW_ROWS", record_raw)

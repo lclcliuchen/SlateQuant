@@ -76,8 +76,8 @@ def observe_projections():
             result = operator(*arguments)
             calls.append(
                 {
-                    "rows": arguments[-1],
-                    "weight_bits": arguments[-2],
+                    "rows": arguments[-2],
+                    "weight_bits": arguments[-3],
                     "sparsity": "dense",
                 }
             )
@@ -88,7 +88,7 @@ def observe_projections():
     def record_bank(operator):
         def project(*arguments):
             result = operator(*arguments)
-            rows, bits = arguments[-2], arguments[-1]
+            rows, bits = arguments[-3], arguments[-2]
             for _ in arguments[1]:
                 calls.append(
                     {"rows": rows, "weight_bits": bits, "sparsity": "dense"}

@@ -235,7 +235,7 @@ inline void project_sparse(const RowProjection &row,
       }
     }
     for (std::size_t r = 0; r < Rows; ++r) {
-      row.result[r * row.outputs + output] = accumulated[r];
+      store_result(row, r * row.outputs + output, accumulated[r]);
     }
   }
 }

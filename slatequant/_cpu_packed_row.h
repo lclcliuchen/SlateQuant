@@ -23,7 +23,17 @@ struct RowProjection {
   std::size_t outputs;
   std::size_t groups;
   int width;
+  float *result32;
 };
+
+inline void store_result(const RowProjection &row, std::size_t index,
+                         double value) {
+  if (row.result32 != nullptr) {
+    row.result32[index] = static_cast<float>(value);
+  } else {
+    row.result[index] = value;
+  }
+}
 
 template <bool Packed>
 inline int signed_lane(const std::uint8_t *data, int lane) {
@@ -188,7 +198,7 @@ inline void project_rows(const RowProjection &row,
       }
     }
     for (std::size_t r = 0; r < Rows; ++r) {
-      row.result[r * row.outputs + output] = accumulated[r];
+      store_result(row, r * row.outputs + output, accumulated[r]);
     }
   }
 }
@@ -277,7 +287,7 @@ inline void project_dense_columns(const RowProjection &row) {
     }
     for (std::size_t r = 0; r < Rows; ++r) {
       for (std::size_t c = 0; c < columns; ++c) {
-        row.result[r * row.outputs + output + c] = accumulated[r][c];
+        store_result(row, r * row.outputs + output + c, accumulated[r][c]);
       }
     }
   }

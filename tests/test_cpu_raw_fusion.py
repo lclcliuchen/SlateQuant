@@ -77,7 +77,7 @@ def test_fused_raw_rows_match_portable_projection(
     calls = []
 
     def track(*arguments):
-        calls.append(arguments[-1])
+        calls.append(arguments[-2])
         return kernel(*arguments)
 
     monkeypatch.setattr(_cpu, name, track)
@@ -144,7 +144,7 @@ def test_fused_raw_bank_rows_match_portable_projection(
     calls = []
 
     def track(*arguments):
-        calls.append(arguments[-2])
+        calls.append(arguments[-3])
         return kernel(*arguments)
 
     monkeypatch.setattr(_cpu, name, track)
@@ -203,7 +203,7 @@ def test_fused_raw_four_bit_rows_match_portable_projection(monkeypatch, mode):
     calls = []
 
     def track(*arguments):
-        calls.append(arguments[-1])
+        calls.append(arguments[-2])
         return kernel(*arguments)
 
     monkeypatch.setattr(_cpu, name, track)
@@ -245,7 +245,7 @@ def test_fused_raw_four_bit_bank_matches_portable_projection(monkeypatch, mode):
     calls = []
 
     def track(*arguments):
-        calls.append(arguments[-2])
+        calls.append(arguments[-3])
         return kernel(*arguments)
 
     monkeypatch.setattr(_cpu, name, track)
