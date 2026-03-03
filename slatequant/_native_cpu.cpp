@@ -98,21 +98,23 @@ PyObject *project_row(PyObject *, PyObject *arguments) {
   Py_ssize_t inputs, outputs, groups, width;
   Py_ssize_t rows = 1;
   int activation_bits;
+  int out_float = 0;
   int parsed;
   if constexpr (Sparse) {
-    const char *format = PackedWeight ? "OOOOOOOOnnnni|n:project_sparse_w4_row"
-                                      : "OOOOOOOOnnnni|n:project_sparse_w8_row";
+    const char *format =
+        PackedWeight ? "OOOOOOOOnnnni|ni:project_sparse_w4_row"
+                     : "OOOOOOOOnnnni|ni:project_sparse_w8_row";
     parsed = PyArg_ParseTuple(arguments, format, &activations, &weights, &masks,
                               &activation_scales, &weight_scales, &zero_points,
                               &minimums, &out, &inputs, &outputs, &groups,
-                              &width, &activation_bits, &rows);
+                              &width, &activation_bits, &rows, &out_float);
   } else {
-    const char *format = PackedWeight ? "OOOOOOOnnnni|n:project_w4_row"
-                                      : "OOOOOOOnnnni|n:project_w8_row";
+    const char *format = PackedWeight ? "OOOOOOOnnnni|ni:project_w4_row"
+                                      : "OOOOOOOnnnni|ni:project_w8_row";
     parsed = PyArg_ParseTuple(arguments, format, &activations, &weights,
                               &activation_scales, &weight_scales, &zero_points,
                               &minimums, &out, &inputs, &outputs, &groups,
-                              &width, &activation_bits, &rows);
+                              &width, &activation_bits, &rows, &out_float);
   }
   if (!parsed) {
     return nullptr;
@@ -120,7 +122,8 @@ PyObject *project_row(PyObject *, PyObject *arguments) {
   if (rows < 1 || rows > MaxRows || inputs < 1 || outputs < 1 || width < 1 ||
       width > inputs || width > 131072 || groups != 1 + (inputs - 1) / width ||
       (Sparse && groups > 1 && width % 4) ||
-      (activation_bits != 4 && activation_bits != 8)) {
+      (activation_bits != 4 && activation_bits != 8) ||
+      (out_float != 0 && out_float != 1)) {
     PyErr_SetString(PyExc_ValueError, "Packed row geometry is invalid");
     return nullptr;
   }
@@ -157,8 +160,15 @@ PyObject *project_row(PyObject *, PyObject *arguments) {
                                      {rows, groups})) ||
       (minimums != Py_None &&
        !offsets.acquire<float>(minimums, "Activation minimums", 'f',
-                               {rows, groups})) ||
-      !result.acquire<double>(out, "Result", 'd', {rows, outputs}, true)) {
+                               {rows, groups}))) {
+    return nullptr;
+  }
+  const bool result_ready =
+      out_float ? result.acquire<float>(out, "Result", 'f', {rows, outputs},
+                                        true)
+                : result.acquire<double>(out, "Result", 'd', {rows, outputs},
+                                         true);
+  if (!result_ready) {
     return nullptr;
   }
   for (const Buffer *source :
@@ -177,12 +187,12 @@ PyObject *project_row(PyObject *, PyObject *arguments) {
       weight_steps.data<const float>(),
       shifts.data<const std::int32_t>(),
       offsets.data<const float>(),
-      result.data<double>(),
+      out_float ? nullptr : result.data<double>(),
       std::size_t(inputs),
       std::size_t(outputs),
       std::size_t(groups),
       int(width),
-      nullptr,
+      out_float ? result.data<float>() : nullptr,
   };
   const auto *mask_data = mask_codes.data<const std::uint8_t>();
   if constexpr (Sparse) {
@@ -211,7 +221,12 @@ PyObject *project_row(PyObject *, PyObject *arguments) {
     if (selected.minimums != nullptr) {
       selected.minimums += group_index;
     }
-    selected.result += index * outputs;
+    if (selected.result != nullptr) {
+      selected.result += index * outputs;
+    }
+    if (selected.result32 != nullptr) {
+      selected.result32 += index * outputs;
+    }
     const bool pair = can_pair && rows - index >= 2;
     const bool quad = can_quad && rows - index >= 4;
     if constexpr (Sparse) {

@@ -499,11 +499,12 @@ def _native_cpu_products(
         and dense
         and geometry.sparsity == "dense"
     )
-    fused_float = fused_raw and all(
+    native_float = all(
         layer._buffers["bias"] is None
         and layer._buffers["residual_columns"].numel() == 0
         for layer in projections
     )
+    fused_float = fused_raw and native_float
     if fused_raw and row_count <= step:
         if single:
             result = _cpu.native_raw_rows(
@@ -554,7 +555,9 @@ def _native_cpu_products(
                 for group in prepared_source
             )
             activation_bits = geometry.activation_bits
-        outputs.append(native_rows(projections, groups, activation_bits))
+        outputs.append(
+            native_rows(projections, groups, activation_bits, float_output=native_float)
+        )
         if outputs[-1] is None:
             return None
     if len(outputs) == 1:

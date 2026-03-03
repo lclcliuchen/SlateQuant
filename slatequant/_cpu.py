@@ -346,8 +346,8 @@ def native_activation_groups(
     return codes, scales, zero_points, minimums
 
 
-def native_rows(projections, groups, activation_bits):
-    """Return native FP64 group sums when every input buffer can be exported."""
+def native_rows(projections, groups, activation_bits, *, float_output=False):
+    """Return native group sums when every input buffer can be exported."""
     try:
         activations, activation_scales, zero_points, minimums = map(
             _read_array, groups
@@ -355,7 +355,12 @@ def native_rows(projections, groups, activation_bits):
     except _DLPACK_EXPORT_ERRORS:
         return None
     row_count = activations.shape[0]
-    batch_size = () if row_count == 1 else (row_count,)
+    if float_output:
+        trailing = (row_count, 1)
+    elif row_count == 1:
+        trailing = ()
+    else:
+        trailing = (row_count,)
     outputs = []
     for layer in projections:
         shape = layer.shape
@@ -366,8 +371,9 @@ def native_rows(projections, groups, activation_bits):
             weight_scales = _layer_read_buffer(layer, "scales")
         except _DLPACK_EXPORT_ERRORS:
             return None
-        result = torch.empty(
-            (row_count, shape.outputs), dtype=torch.float64, device="cpu"
+        result = np.empty(
+            (row_count, shape.outputs),
+            dtype=np.float32 if float_output else np.float64,
         )
         _row_operator(layer)(
             *payload,
@@ -375,15 +381,15 @@ def native_rows(projections, groups, activation_bits):
             weight_scales,
             zero_points,
             minimums,
-            result.numpy(),
+            result,
             shape.inputs,
             shape.outputs,
             shape.groups,
             shape.stored_width,
             activation_bits,
-            *batch_size,
+            *trailing,
         )
-        outputs.append(result)
+        outputs.append(torch.from_numpy(result))
     return outputs
 
 
