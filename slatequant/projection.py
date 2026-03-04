@@ -1400,7 +1400,11 @@ class PackedProjection(nn.Module):
                 )
             if buffers["bias"] is not None:
                 output.add_(buffers["bias"])
-        return output.float().reshape(*input_shape[:-1], self.shape.outputs)
+        if output.dtype != torch.float32:
+            output = output.float()
+        if len(input_shape) == 2:
+            return output
+        return output.reshape(*input_shape[:-1], self.shape.outputs)
 
     def _execution_device(self, *, validate_cpu=False):
         buffers = self._buffers
