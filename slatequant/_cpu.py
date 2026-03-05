@@ -19,6 +19,14 @@ _NATIVE_RAW_BANK = None
 _NATIVE_RAW_AFFINE_BANK = None
 _NATIVE_RAW_BANK4 = None
 _NATIVE_RAW_AFFINE_BANK4 = None
+_NATIVE_RAW_SPARSE_ROWS = None
+_NATIVE_RAW_SPARSE_AFFINE_ROWS = None
+_NATIVE_RAW_SPARSE_ROWS4 = None
+_NATIVE_RAW_SPARSE_AFFINE_ROWS4 = None
+_NATIVE_RAW_SPARSE_BANK = None
+_NATIVE_RAW_SPARSE_AFFINE_BANK = None
+_NATIVE_RAW_SPARSE_BANK4 = None
+_NATIVE_RAW_SPARSE_AFFINE_BANK4 = None
 _NATIVE_A4_BYTES = False
 _NATIVE_MAX_ZEROED_COLUMNS = 0
 _NATIVE_MAX_ZEROED_GROUP_WIDTH = 0
@@ -65,6 +73,30 @@ else:
         )
         _NATIVE_RAW_AFFINE_BANK4 = getattr(
             _native_cpu, "project_raw_affine_bank4", None
+        )
+        _NATIVE_RAW_SPARSE_ROWS = getattr(
+            _native_cpu, "project_raw_sparse_symmetric_row", None
+        )
+        _NATIVE_RAW_SPARSE_AFFINE_ROWS = getattr(
+            _native_cpu, "project_raw_sparse_affine_row", None
+        )
+        _NATIVE_RAW_SPARSE_ROWS4 = getattr(
+            _native_cpu, "project_raw_sparse_symmetric_row4", None
+        )
+        _NATIVE_RAW_SPARSE_AFFINE_ROWS4 = getattr(
+            _native_cpu, "project_raw_sparse_affine_row4", None
+        )
+        _NATIVE_RAW_SPARSE_BANK = getattr(
+            _native_cpu, "project_raw_sparse_symmetric_bank", None
+        )
+        _NATIVE_RAW_SPARSE_AFFINE_BANK = getattr(
+            _native_cpu, "project_raw_sparse_affine_bank", None
+        )
+        _NATIVE_RAW_SPARSE_BANK4 = getattr(
+            _native_cpu, "project_raw_sparse_symmetric_bank4", None
+        )
+        _NATIVE_RAW_SPARSE_AFFINE_BANK4 = getattr(
+            _native_cpu, "project_raw_sparse_affine_bank4", None
         )
         _NATIVE_A4_BYTES = bool(getattr(_native_cpu, "A4_BYTE_ACTIVATIONS", False))
         _NATIVE_MAX_ZEROED_COLUMNS = getattr(_native_cpu, "MAX_ZEROED_COLUMNS", 0)
@@ -397,7 +429,21 @@ def native_raw_rows(layer, rows, *, float_output=False):
     """Quantize and project raw activation rows in one native call."""
     shape = layer.shape
     affine = shape.activation_mode == "affine"
-    if shape.activation_bits == 4:
+    sparse = layer._buffers["masks"] is not None
+    if sparse:
+        if shape.activation_bits == 4:
+            kernel = (
+                _NATIVE_RAW_SPARSE_AFFINE_ROWS4
+                if affine
+                else _NATIVE_RAW_SPARSE_ROWS4
+            )
+        else:
+            kernel = (
+                _NATIVE_RAW_SPARSE_AFFINE_ROWS
+                if affine
+                else _NATIVE_RAW_SPARSE_ROWS
+            )
+    elif shape.activation_bits == 4:
         kernel = _NATIVE_RAW_AFFINE_ROWS4 if affine else _NATIVE_RAW_ROWS4
     else:
         kernel = _NATIVE_RAW_AFFINE_ROWS if affine else _NATIVE_RAW_ROWS
@@ -407,37 +453,56 @@ def native_raw_rows(layer, rows, *, float_output=False):
         source = _read_buffer(rows)
         weights = _layer_read_buffer(layer, "codes")
         weight_scales = _layer_read_buffer(layer, "scales")
+        masks = _layer_read_buffer(layer, "masks") if sparse else None
     except _DLPACK_EXPORT_ERRORS:
         return None
     result = np.empty(
         (rows.shape[0], shape.outputs),
         dtype=np.float32 if float_output else np.float64,
     )
-    kernel(
-        source,
-        weights,
-        weight_scales,
-        result,
-        shape.inputs,
-        shape.outputs,
-        shape.groups,
-        shape.stored_width,
-        shape.bits,
-        rows.shape[0],
-        1 if float_output else 0,
-    )
+    if sparse:
+        kernel(
+            source,
+            weights,
+            masks,
+            weight_scales,
+            result,
+            shape.inputs,
+            shape.outputs,
+            shape.groups,
+            shape.stored_width,
+            shape.bits,
+            rows.shape[0],
+            1 if float_output else 0,
+        )
+    else:
+        kernel(
+            source,
+            weights,
+            weight_scales,
+            result,
+            shape.inputs,
+            shape.outputs,
+            shape.groups,
+            shape.stored_width,
+            shape.bits,
+            rows.shape[0],
+            1 if float_output else 0,
+        )
     return torch.from_numpy(result)
 
 
 def native_raw_rows_bank(layers, rows, *, float_output=False):
-    """Quantize once and project raw eight-bit rows through several weights."""
+    """Quantize once and project raw rows through dense or 2:4 weights."""
     if len(layers) < 2:
         return None
     shape = layers[0].shape
+    sparse = layers[0]._buffers["masks"] is not None
     for layer in layers[1:]:
         other = layer.shape
         if (
-            other.activation_mode != shape.activation_mode
+            (layer._buffers["masks"] is not None) != sparse
+            or other.activation_mode != shape.activation_mode
             or other.activation_bits != shape.activation_bits
             or other.inputs != shape.inputs
             or other.groups != shape.groups
@@ -446,7 +511,20 @@ def native_raw_rows_bank(layers, rows, *, float_output=False):
         ):
             return None
     affine = shape.activation_mode == "affine"
-    if shape.activation_bits == 4:
+    if sparse:
+        if shape.activation_bits == 4:
+            kernel = (
+                _NATIVE_RAW_SPARSE_AFFINE_BANK4
+                if affine
+                else _NATIVE_RAW_SPARSE_BANK4
+            )
+        else:
+            kernel = (
+                _NATIVE_RAW_SPARSE_AFFINE_BANK
+                if affine
+                else _NATIVE_RAW_SPARSE_BANK
+            )
+    elif shape.activation_bits == 4:
         kernel = _NATIVE_RAW_AFFINE_BANK4 if affine else _NATIVE_RAW_BANK4
     else:
         kernel = _NATIVE_RAW_AFFINE_BANK if affine else _NATIVE_RAW_BANK
@@ -456,6 +534,11 @@ def native_raw_rows_bank(layers, rows, *, float_output=False):
         source = _read_buffer(rows)
         weights = [_layer_read_buffer(layer, "codes") for layer in layers]
         scales = [_layer_read_buffer(layer, "scales") for layer in layers]
+        masks = (
+            [_layer_read_buffer(layer, "masks") for layer in layers]
+            if sparse
+            else None
+        )
     except _DLPACK_EXPORT_ERRORS:
         return None
     outputs = [layer.shape.outputs for layer in layers]
@@ -466,11 +549,7 @@ def native_raw_rows_bank(layers, rows, *, float_output=False):
         )
         for output in outputs
     ]
-    kernel(
-        source,
-        weights,
-        scales,
-        results,
+    tail = (
         outputs,
         shape.inputs,
         shape.groups,
@@ -479,4 +558,8 @@ def native_raw_rows_bank(layers, rows, *, float_output=False):
         shape.bits,
         1 if float_output else 0,
     )
+    if sparse:
+        kernel(source, weights, masks, scales, results, *tail)
+    else:
+        kernel(source, weights, scales, results, *tail)
     return [torch.from_numpy(result) for result in results]

@@ -454,6 +454,7 @@ def _native_cpu_products(
     if limit < 1 or (limit == 1 and row_count > 1):
         return None
     dense = all(layer._buffers["masks"] is None for layer in projections)
+    all_sparse = all(layer._buffers["masks"] is not None for layer in projections)
     if (
         row_count > 16
         and dense
@@ -474,18 +475,43 @@ def _native_cpu_products(
     packed = prepared_groups is None and geometry.activation_bits == 4 and dense
     mode = geometry.activation_mode
     single = len(projections) == 1
-    if single:
-        symmetric_kernel, affine_kernel = (
+    if dense:
+        row_kernels = (
             (_cpu._NATIVE_RAW_ROWS4, _cpu._NATIVE_RAW_AFFINE_ROWS4)
             if geometry.activation_bits == 4
             else (_cpu._NATIVE_RAW_ROWS, _cpu._NATIVE_RAW_AFFINE_ROWS)
         )
-    else:
-        symmetric_kernel, affine_kernel = (
+        bank_kernels = (
             (_cpu._NATIVE_RAW_BANK4, _cpu._NATIVE_RAW_AFFINE_BANK4)
             if geometry.activation_bits == 4
             else (_cpu._NATIVE_RAW_BANK, _cpu._NATIVE_RAW_AFFINE_BANK)
         )
+    elif all_sparse:
+        row_kernels = (
+            (
+                _cpu._NATIVE_RAW_SPARSE_ROWS4,
+                _cpu._NATIVE_RAW_SPARSE_AFFINE_ROWS4,
+            )
+            if geometry.activation_bits == 4
+            else (
+                _cpu._NATIVE_RAW_SPARSE_ROWS,
+                _cpu._NATIVE_RAW_SPARSE_AFFINE_ROWS,
+            )
+        )
+        bank_kernels = (
+            (
+                _cpu._NATIVE_RAW_SPARSE_BANK4,
+                _cpu._NATIVE_RAW_SPARSE_AFFINE_BANK4,
+            )
+            if geometry.activation_bits == 4
+            else (
+                _cpu._NATIVE_RAW_SPARSE_BANK,
+                _cpu._NATIVE_RAW_SPARSE_AFFINE_BANK,
+            )
+        )
+    else:
+        row_kernels = bank_kernels = (None, None)
+    symmetric_kernel, affine_kernel = row_kernels if single else bank_kernels
     raw_kernel = (
         symmetric_kernel
         if mode == "symmetric"
@@ -496,8 +522,10 @@ def _native_cpu_products(
         and _cpu._NATIVE_QUANTIZE is not None
         and prepared_groups is None
         and included is None
-        and dense
-        and geometry.sparsity == "dense"
+        and (
+            (dense and geometry.sparsity == "dense")
+            or (all_sparse and geometry.sparsity == "2:4")
+        )
     )
     native_float = all(
         layer._buffers["bias"] is None
@@ -1647,8 +1675,6 @@ class PackedProjection(nn.Module):
                 not prepared
                 and type(self) is PackedProjection
                 and included is None
-                and buffers["masks"] is None
-                and geometry.sparsity == "dense"
                 and geometry.activation_mode in ("symmetric", "affine")
                 and _cpu._NATIVE_QUANTIZE is not None
             ):

@@ -29,6 +29,14 @@ def torch_backend():
         "_NATIVE_RAW_AFFINE_BANK": None,
         "_NATIVE_RAW_BANK4": None,
         "_NATIVE_RAW_AFFINE_BANK4": None,
+        "_NATIVE_RAW_SPARSE_ROWS": None,
+        "_NATIVE_RAW_SPARSE_AFFINE_ROWS": None,
+        "_NATIVE_RAW_SPARSE_ROWS4": None,
+        "_NATIVE_RAW_SPARSE_AFFINE_ROWS4": None,
+        "_NATIVE_RAW_SPARSE_BANK": None,
+        "_NATIVE_RAW_SPARSE_AFFINE_BANK": None,
+        "_NATIVE_RAW_SPARSE_BANK4": None,
+        "_NATIVE_RAW_SPARSE_AFFINE_BANK4": None,
     }
     originals = {name: getattr(_cpu, name) for name in overrides}
     try:
@@ -46,16 +54,24 @@ def observe_projections():
     calls = []
     dense, sparse = _cpu._NATIVE_ROWS, _cpu._NATIVE_SPARSE_ROWS
     raw_names = (
-        "_NATIVE_RAW_ROWS",
-        "_NATIVE_RAW_AFFINE_ROWS",
-        "_NATIVE_RAW_ROWS4",
-        "_NATIVE_RAW_AFFINE_ROWS4",
-        "_NATIVE_RAW_BANK",
-        "_NATIVE_RAW_AFFINE_BANK",
-        "_NATIVE_RAW_BANK4",
-        "_NATIVE_RAW_AFFINE_BANK4",
+        ("_NATIVE_RAW_ROWS", "dense"),
+        ("_NATIVE_RAW_AFFINE_ROWS", "dense"),
+        ("_NATIVE_RAW_ROWS4", "dense"),
+        ("_NATIVE_RAW_AFFINE_ROWS4", "dense"),
+        ("_NATIVE_RAW_BANK", "dense"),
+        ("_NATIVE_RAW_AFFINE_BANK", "dense"),
+        ("_NATIVE_RAW_BANK4", "dense"),
+        ("_NATIVE_RAW_AFFINE_BANK4", "dense"),
+        ("_NATIVE_RAW_SPARSE_ROWS", "2:4"),
+        ("_NATIVE_RAW_SPARSE_AFFINE_ROWS", "2:4"),
+        ("_NATIVE_RAW_SPARSE_ROWS4", "2:4"),
+        ("_NATIVE_RAW_SPARSE_AFFINE_ROWS4", "2:4"),
+        ("_NATIVE_RAW_SPARSE_BANK", "2:4"),
+        ("_NATIVE_RAW_SPARSE_AFFINE_BANK", "2:4"),
+        ("_NATIVE_RAW_SPARSE_BANK4", "2:4"),
+        ("_NATIVE_RAW_SPARSE_AFFINE_BANK4", "2:4"),
     )
-    raw_originals = {name: getattr(_cpu, name) for name in raw_names}
+    raw_originals = {name: getattr(_cpu, name) for name, _ in raw_names}
 
     def record(operator, bits, sparsity):
         def project(*arguments):
@@ -71,27 +87,27 @@ def observe_projections():
 
         return project
 
-    def record_raw(operator):
+    def record_raw(operator, sparsity):
         def project(*arguments):
             result = operator(*arguments)
             calls.append(
                 {
                     "rows": arguments[-2],
                     "weight_bits": arguments[-3],
-                    "sparsity": "dense",
+                    "sparsity": sparsity,
                 }
             )
             return result
 
         return project
 
-    def record_bank(operator):
+    def record_bank(operator, sparsity):
         def project(*arguments):
             result = operator(*arguments)
             rows, bits = arguments[-3], arguments[-2]
             for _ in arguments[1]:
                 calls.append(
-                    {"rows": rows, "weight_bits": bits, "sparsity": "dense"}
+                    {"rows": rows, "weight_bits": bits, "sparsity": sparsity}
                 )
             return result
 
@@ -104,18 +120,21 @@ def observe_projections():
         _cpu._NATIVE_SPARSE_ROWS = {
             bits: record(operator, bits, "2:4") for bits, operator in sparse.items()
         }
-        for name, original in raw_originals.items():
+        for name, sparsity in raw_names:
+            original = raw_originals[name]
             if original is not None:
                 setattr(
                     _cpu,
                     name,
-                    record_bank(original) if "BANK" in name else record_raw(original),
+                    record_bank(original, sparsity)
+                    if "BANK" in name
+                    else record_raw(original, sparsity),
                 )
         yield calls
     finally:
         _cpu._NATIVE_ROWS, _cpu._NATIVE_SPARSE_ROWS = dense, sparse
-        for name, original in raw_originals.items():
-            setattr(_cpu, name, original)
+        for name, _ in raw_names:
+            setattr(_cpu, name, raw_originals[name])
 
 
 def environment():

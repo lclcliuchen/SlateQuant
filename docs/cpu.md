@@ -83,6 +83,15 @@ quantize consecutive group windows within the same budget when a whole
 group fits. Torch handles individual groups when a window falls outside
 native quantization support.
 
+Symmetric and affine raw projections also have fused quantization and
+projection kernels for dense and 2:4 weights. The 2:4 variants validate every
+mask quartet and the padding before writing results, check that activations
+are finite, and store four-bit codes as signed byte lanes for the sparse lane
+gather. A compatible bank of 2:4 projections quantizes its input once and
+projects it through each weight. Fused raw kernels reuse per-thread activation
+scratch buffers without clearing bytes that quantization overwrites. Mixed
+dense and 2:4 banks continue to share the regular grouped activation path.
+
 On ARM dot-product builds, `prepare_activations` can zero selected residual
 features inside the quantizer for contiguous CPU inputs in symmetric and
 affine modes. This path requires at least eight rows and 32,768 input
