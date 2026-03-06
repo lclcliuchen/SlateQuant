@@ -793,7 +793,8 @@ PyObject *project_raw_sparse_activation_bank(PyObject *, PyObject *arguments) {
   }
   const auto mask_quartets = (width + 3) / 4;
   const auto mask_width = (mask_quartets + 1) / 2;
-  const auto weight_width = mask_quartets * (bits == 4 ? 1 : 2);
+  const auto sparse_weight_width = mask_quartets * (bits == 4 ? 1 : 2);
+  const auto dense_weight_width = bits == 4 ? (width + 1) / 2 : width;
   Buffer source;
   if (!source.acquire<float>(activations, "Activations", 'f',
                              {rows, inputs})) {
@@ -824,23 +825,27 @@ PyObject *project_raw_sparse_activation_bank(PyObject *, PyObject *arguments) {
         return nullptr;
       }
       auto weight = std::make_unique<Buffer>();
-      auto mask = std::make_unique<Buffer>();
+      const bool sparse_layer = masks.item(index) != Py_None;
+      auto mask = sparse_layer ? std::make_unique<Buffer>() : nullptr;
       auto layer_scales = std::make_unique<Buffer>();
       auto result = std::make_unique<Buffer>();
+      const auto layer_weight_width =
+          sparse_layer ? sparse_weight_width : dense_weight_width;
       if (!weight->acquire<std::uint8_t>(
               weights.item(index), "Weight codes", 'B',
-              {outputs_count, groups, weight_width}) ||
-          !mask->acquire<std::uint8_t>(
-              masks.item(index), "Sparse masks", 'B',
-              {outputs_count, groups, mask_width}) ||
+              {outputs_count, groups, layer_weight_width}) ||
+          (sparse_layer &&
+           !mask->acquire<std::uint8_t>(
+               masks.item(index), "Sparse masks", 'B',
+               {outputs_count, groups, mask_width})) ||
           !layer_scales->acquire<float>(scales.item(index), "Weight scales",
                                         'f', {outputs_count, groups})) {
         return nullptr;
       }
-      if (!slatequant::cpu::valid_sparse_masks(
-              mask->data<const std::uint8_t>(),
-              std::size_t(outputs_count) * std::size_t(groups),
-              int(mask_quartets))) {
+      if (sparse_layer && !slatequant::cpu::valid_sparse_masks(
+                              mask->data<const std::uint8_t>(),
+                              std::size_t(outputs_count) * std::size_t(groups),
+                              int(mask_quartets))) {
         PyErr_SetString(PyExc_ValueError,
                         "Sparse masks require two retained lanes per quartet "
                         "and zero padding");
@@ -873,7 +878,8 @@ PyObject *project_raw_sparse_activation_bank(PyObject *, PyObject *arguments) {
     }
     for (Py_ssize_t other = 0; other < count; ++other) {
       if (result->overlaps(*weight_buffers[other]) ||
-          result->overlaps(*mask_buffers[other]) ||
+          (mask_buffers[other] != nullptr &&
+           result->overlaps(*mask_buffers[other])) ||
           result->overlaps(*scale_buffers[other]) ||
           (other != index && result->overlaps(*result_buffers[other]))) {
         PyErr_SetString(PyExc_ValueError, "The result buffer overlaps an input");
@@ -932,9 +938,15 @@ PyObject *project_raw_sparse_activation_bank(PyObject *, PyObject *arguments) {
         out_float ? result_buffers[std::size_t(index)]->data<float>()
                   : nullptr,
     };
-    project_raw_sparse_row_batches(
-        row, mask_buffers[std::size_t(index)]->data<const std::uint8_t>(),
-        rows, groups, width, outputs_count, bits);
+    const Buffer *mask = mask_buffers[std::size_t(index)].get();
+    if (mask != nullptr) {
+      project_raw_sparse_row_batches(
+          row, mask->data<const std::uint8_t>(), rows, groups, width,
+          outputs_count, bits);
+    } else {
+      project_raw_row_batches(
+          row, rows, groups, width, outputs_count, bits, 8);
+    }
   }
   Py_RETURN_NONE;
 }

@@ -493,15 +493,18 @@ def native_raw_rows(layer, rows, *, float_output=False):
 
 
 def native_raw_rows_bank(layers, rows, *, float_output=False):
-    """Quantize once and project raw rows through dense or 2:4 weights."""
+    """Quantize once and project raw rows through dense, mixed or 2:4 weights."""
     if len(layers) < 2:
         return None
     shape = layers[0].shape
-    sparse = layers[0]._buffers["masks"] is not None
-    for layer in layers[1:]:
+    layer_masks = [layer._buffers["masks"] is not None for layer in layers]
+    if layer_masks[0] != (shape.sparsity == "2:4"):
+        return None
+    any_sparse = any(layer_masks)
+    for layer, sparse_layer in zip(layers[1:], layer_masks[1:], strict=True):
         other = layer.shape
         if (
-            (layer._buffers["masks"] is not None) != sparse
+            sparse_layer != (other.sparsity == "2:4")
             or other.activation_mode != shape.activation_mode
             or other.activation_bits != shape.activation_bits
             or other.inputs != shape.inputs
@@ -511,7 +514,7 @@ def native_raw_rows_bank(layers, rows, *, float_output=False):
         ):
             return None
     affine = shape.activation_mode == "affine"
-    if sparse:
+    if any_sparse:
         if shape.activation_bits == 4:
             kernel = (
                 _NATIVE_RAW_SPARSE_AFFINE_BANK4
@@ -535,8 +538,11 @@ def native_raw_rows_bank(layers, rows, *, float_output=False):
         weights = [_layer_read_buffer(layer, "codes") for layer in layers]
         scales = [_layer_read_buffer(layer, "scales") for layer in layers]
         masks = (
-            [_layer_read_buffer(layer, "masks") for layer in layers]
-            if sparse
+            [
+                _layer_read_buffer(layer, "masks") if sparse_layer else None
+                for layer, sparse_layer in zip(layers, layer_masks, strict=True)
+            ]
+            if any_sparse
             else None
         )
     except _DLPACK_EXPORT_ERRORS:
@@ -558,7 +564,7 @@ def native_raw_rows_bank(layers, rows, *, float_output=False):
         shape.bits,
         1 if float_output else 0,
     )
-    if sparse:
+    if any_sparse:
         kernel(source, weights, masks, scales, results, *tail)
     else:
         kernel(source, weights, scales, results, *tail)

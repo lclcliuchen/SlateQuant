@@ -556,3 +556,99 @@ def test_fused_raw_sparse_bank_rejects_bad_masks_before_writes():
         )
     for result, original in zip(results, originals, strict=True):
         np.testing.assert_array_equal(result, original)
+
+
+@sparse_native
+@pytest.mark.parametrize("mode", ["symmetric", "affine"])
+@pytest.mark.parametrize("bits", [4, 8])
+@pytest.mark.parametrize("activation_bits", [4, 8])
+@pytest.mark.parametrize("rows", [1, 5])
+def test_fused_raw_mixed_bank_rows_match_portable_projection(
+    monkeypatch, mode, bits, activation_bits, rows
+):
+    rng = torch.Generator().manual_seed(91307)
+    layers = {
+        name: PackedProjection.from_weight(
+            torch.randn(outputs, 67, generator=rng),
+            bits=bits,
+            activation_bits=activation_bits,
+            group_size=32,
+            activation_mode=mode,
+            sparsity=layout,
+        )
+        for name, outputs, layout in (
+            ("query", 29, "dense"),
+            ("key", 13, "2:4"),
+            ("value", 5, "dense"),
+        )
+    }
+    values = torch.randn(rows, 67, generator=rng)
+    with monkeypatch.context() as portable:
+        for name in SPARSE_RAW_NAMES:
+            portable.setattr(_cpu, name, None)
+        expected = run_projections(layers, values)
+
+    prefix = "_NATIVE_RAW_SPARSE_AFFINE" if mode == "affine" else "_NATIVE_RAW_SPARSE"
+    name = f"{prefix}_BANK4" if activation_bits == 4 else f"{prefix}_BANK"
+    kernel = getattr(_cpu, name)
+    calls = []
+
+    def track(*arguments):
+        calls.append(
+            (
+                arguments[-3],
+                arguments[-2],
+                tuple(mask is None for mask in arguments[2]),
+            )
+        )
+        return kernel(*arguments)
+
+    monkeypatch.setattr(_cpu, name, track)
+    actual = run_projections(layers, values)
+    for key in layers:
+        assert torch.equal(
+            actual[key].contiguous().view(torch.int32),
+            expected[key].contiguous().view(torch.int32),
+        )
+    assert calls == [(rows, bits, (True, False, True))]
+
+
+@sparse_native
+def test_fused_raw_mixed_bank_rejects_bad_masks_before_writes():
+    rng = np.random.default_rng(947)
+    layers = [
+        PackedProjection.from_weight(
+            torch.eye(19),
+            bits=4,
+            activation_bits=4,
+            group_size=16,
+            activation_mode="symmetric",
+            sparsity=layout,
+        )
+        for layout in ("dense", "2:4")
+    ]
+    inputs, groups, width = 19, 2, 16
+    activations = rng.standard_normal((2, inputs)).astype(np.float32)
+    weights = [layer.codes.detach().contiguous().numpy() for layer in layers]
+    masks = layers[1].masks.detach().contiguous().numpy().copy()
+    masks[-1, -1, -1] = 0
+    scales = [layer.scales.detach().contiguous().numpy() for layer in layers]
+    results = [np.full((2, 19), 5.0, dtype=np.float64) for _ in layers]
+    originals = [result.copy() for result in results]
+    with pytest.raises(ValueError, match="Sparse masks"):
+        native.project_raw_sparse_symmetric_bank4(
+            activations,
+            weights,
+            [None, masks],
+            scales,
+            results,
+            [19, 19],
+            inputs,
+            groups,
+            width,
+            2,
+            4,
+            0,
+        )
+    for result, original in zip(results, originals, strict=True):
+        np.testing.assert_array_equal(result, original)

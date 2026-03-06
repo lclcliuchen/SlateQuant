@@ -454,7 +454,6 @@ def _native_cpu_products(
     if limit < 1 or (limit == 1 and row_count > 1):
         return None
     dense = all(layer._buffers["masks"] is None for layer in projections)
-    all_sparse = all(layer._buffers["masks"] is not None for layer in projections)
     if (
         row_count > 16
         and dense
@@ -486,7 +485,7 @@ def _native_cpu_products(
             if geometry.activation_bits == 4
             else (_cpu._NATIVE_RAW_BANK, _cpu._NATIVE_RAW_AFFINE_BANK)
         )
-    elif all_sparse:
+    else:
         row_kernels = (
             (
                 _cpu._NATIVE_RAW_SPARSE_ROWS4,
@@ -509,8 +508,6 @@ def _native_cpu_products(
                 _cpu._NATIVE_RAW_SPARSE_AFFINE_BANK,
             )
         )
-    else:
-        row_kernels = bank_kernels = (None, None)
     symmetric_kernel, affine_kernel = row_kernels if single else bank_kernels
     raw_kernel = (
         symmetric_kernel
@@ -524,7 +521,10 @@ def _native_cpu_products(
         and included is None
         and (
             (dense and geometry.sparsity == "dense")
-            or (all_sparse and geometry.sparsity == "2:4")
+            or (
+                not dense
+                and any(layer.shape.sparsity == "2:4" for layer in projections)
+            )
         )
     )
     native_float = all(

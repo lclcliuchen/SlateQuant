@@ -1550,6 +1550,14 @@ def test_native_quantizer_is_shared_by_prepare_and_raw_banks(
         "_NATIVE_RAW_AFFINE_BANK",
         "_NATIVE_RAW_BANK4",
         "_NATIVE_RAW_AFFINE_BANK4",
+        "_NATIVE_RAW_SPARSE_ROWS",
+        "_NATIVE_RAW_SPARSE_AFFINE_ROWS",
+        "_NATIVE_RAW_SPARSE_ROWS4",
+        "_NATIVE_RAW_SPARSE_AFFINE_ROWS4",
+        "_NATIVE_RAW_SPARSE_BANK",
+        "_NATIVE_RAW_SPARSE_AFFINE_BANK",
+        "_NATIVE_RAW_SPARSE_BANK4",
+        "_NATIVE_RAW_SPARSE_AFFINE_BANK4",
     ):
         monkeypatch.setattr(_cpu, name, None)
     rng = torch.Generator().manual_seed(1861)
