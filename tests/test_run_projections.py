@@ -374,6 +374,25 @@ def test_run_projections_preflights_all_layouts_before_execution(
             run_projections({"query": query, "value": mismatch}, argument)
 
 
+def test_run_projections_validates_cpu_packed_layouts_for_prepared_inputs(monkeypatch):
+    layers = _projections(13, 8, "affine", 4)
+    generator = torch.Generator().manual_seed(7143)
+    values = torch.randn(2, 13, generator=generator)
+    prepared = layers["query"].prepare_activations(values)
+    calls = []
+    original = PackedProjection._validate_layout
+
+    def track(self, *args, **kwargs):
+        calls.append(self)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(PackedProjection, "_validate_layout", track)
+    run_projections(layers, values)
+    assert calls == []
+    run_projections(layers, prepared)
+    assert calls == list(layers.values())
+
+
 def test_run_projections_validates_mapping_residual_indices_and_option():
     layer = PackedProjection.from_weight(torch.ones(2, 5), residual_columns=(1,))
     values = torch.ones(2, 5)

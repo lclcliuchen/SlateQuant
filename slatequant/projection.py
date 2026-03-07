@@ -475,18 +475,20 @@ def _native_cpu_products(
     mode = geometry.activation_mode
     single = len(projections) == 1
     if dense:
-        row_kernels = (
-            (_cpu._NATIVE_RAW_ROWS4, _cpu._NATIVE_RAW_AFFINE_ROWS4)
-            if geometry.activation_bits == 4
-            else (_cpu._NATIVE_RAW_ROWS, _cpu._NATIVE_RAW_AFFINE_ROWS)
-        )
-        bank_kernels = (
-            (_cpu._NATIVE_RAW_BANK4, _cpu._NATIVE_RAW_AFFINE_BANK4)
-            if geometry.activation_bits == 4
-            else (_cpu._NATIVE_RAW_BANK, _cpu._NATIVE_RAW_AFFINE_BANK)
-        )
-    else:
-        row_kernels = (
+        if single:
+            kernels = (
+                (_cpu._NATIVE_RAW_ROWS4, _cpu._NATIVE_RAW_AFFINE_ROWS4)
+                if geometry.activation_bits == 4
+                else (_cpu._NATIVE_RAW_ROWS, _cpu._NATIVE_RAW_AFFINE_ROWS)
+            )
+        else:
+            kernels = (
+                (_cpu._NATIVE_RAW_BANK4, _cpu._NATIVE_RAW_AFFINE_BANK4)
+                if geometry.activation_bits == 4
+                else (_cpu._NATIVE_RAW_BANK, _cpu._NATIVE_RAW_AFFINE_BANK)
+            )
+    elif single:
+        kernels = (
             (
                 _cpu._NATIVE_RAW_SPARSE_ROWS4,
                 _cpu._NATIVE_RAW_SPARSE_AFFINE_ROWS4,
@@ -497,7 +499,8 @@ def _native_cpu_products(
                 _cpu._NATIVE_RAW_SPARSE_AFFINE_ROWS,
             )
         )
-        bank_kernels = (
+    else:
+        kernels = (
             (
                 _cpu._NATIVE_RAW_SPARSE_BANK4,
                 _cpu._NATIVE_RAW_SPARSE_AFFINE_BANK4,
@@ -508,7 +511,7 @@ def _native_cpu_products(
                 _cpu._NATIVE_RAW_SPARSE_AFFINE_BANK,
             )
         )
-    symmetric_kernel, affine_kernel = row_kernels if single else bank_kernels
+    symmetric_kernel, affine_kernel = kernels
     raw_kernel = (
         symmetric_kernel
         if mode == "symmetric"
@@ -1728,6 +1731,8 @@ def run_projections(
 
     Results follow the input mapping's order. CPU execution shares activation
     groups and joins eligible dense products within bounded weight and dot tiles.
+    Raw CPU calls validate activation-layout compatibility; prepared calls also
+    validate every packed projection layout before execution.
     CUDA shares one prepared input between individual launches.
     """
     if not isinstance(projections, Mapping) or not projections:
@@ -1752,7 +1757,7 @@ def run_projections(
         if not isinstance(layer, PackedProjection):
             raise TypeError(f"Projection {name!r} must be a PackedProjection")
         try:
-            device = layer._execution_device(validate_cpu=True)
+            device = layer._execution_device(validate_cpu=prepared)
             if layout is not None and device != layout.device:
                 raise ValueError(
                     "Prepared activations must be on the projection device"
