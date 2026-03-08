@@ -130,6 +130,41 @@ ScratchBuffers &scratch_buffers() {
   return buffers;
 }
 
+bool raw_residual_columns(const Buffer &mask, Py_ssize_t inputs,
+                          Py_ssize_t width,
+                          slatequant::cpu::ZeroedColumns &residuals) {
+  if (width > slatequant::cpu::MaxZeroedGroupWidth) {
+    PyErr_SetString(PyExc_ValueError,
+                    "Activation residual geometry is invalid");
+    return false;
+  }
+  const auto *keep = mask.data<const std::uint8_t>();
+  for (std::size_t column = 0; column < std::size_t(inputs); ++column) {
+    if (keep[column]) {
+      continue;
+    }
+    if (residuals.count == residuals.positions.size()) {
+      PyErr_SetString(PyExc_ValueError,
+                      "Activation residual geometry is invalid");
+      return false;
+    }
+    residuals.positions[residuals.count++] = column;
+  }
+  return true;
+}
+
+template <bool Affine, bool Packed, int Bits>
+inline void quantize_raw_groups(
+    const slatequant::cpu::ActivationQuantization &grouping,
+    const slatequant::cpu::ZeroedColumns *residuals) {
+  if (residuals != nullptr) {
+    slatequant::cpu::quantize_rows<Affine, Packed, Bits, true>(grouping,
+                                                               residuals);
+  } else {
+    slatequant::cpu::quantize_rows<Affine, Packed, Bits>(grouping);
+  }
+}
+
 template <bool PackedWeight, bool Sparse = false>
 PyObject *project_row(PyObject *, PyObject *arguments) {
   PyObject *activations, *weights, *activation_scales, *weight_scales;
@@ -384,13 +419,14 @@ inline void project_raw_sparse_row_batches(
 template <bool Affine, int ActivationBits>
 PyObject *project_raw_sparse_activation_row(PyObject *, PyObject *arguments) {
   PyObject *activations, *weights, *masks, *weight_scales, *out;
+  PyObject *included = Py_None;
   Py_ssize_t inputs, outputs, groups, width, rows;
   int bits;
   int out_float = 0;
   if (!PyArg_ParseTuple(
-          arguments, "OOOOOnnnnin|i:project_raw_sparse_activation_row",
+          arguments, "OOOOOnnnnin|iO:project_raw_sparse_activation_row",
           &activations, &weights, &masks, &weight_scales, &out, &inputs,
-          &outputs, &groups, &width, &bits, &rows, &out_float)) {
+          &outputs, &groups, &width, &bits, &rows, &out_float, &included)) {
     return nullptr;
   }
   if (rows < 1 || rows > MaxRows || inputs < 1 || outputs < 1 || width < 1 ||
@@ -404,7 +440,7 @@ PyObject *project_raw_sparse_activation_row(PyObject *, PyObject *arguments) {
   const auto mask_quartets = (width + 3) / 4;
   const auto mask_width = (mask_quartets + 1) / 2;
   const auto weight_width = mask_quartets * (bits == 4 ? 1 : 2);
-  Buffer source, weight_codes, mask_codes, weight_steps, result;
+  Buffer source, weight_codes, mask_codes, weight_steps, inclusion, result;
   if (!source.acquire<float>(activations, "Activations", 'f',
                              {rows, inputs}) ||
       !weight_codes.acquire<std::uint8_t>(
@@ -412,7 +448,10 @@ PyObject *project_raw_sparse_activation_row(PyObject *, PyObject *arguments) {
       !mask_codes.acquire<std::uint8_t>(
           masks, "Sparse masks", 'B', {outputs, groups, mask_width}) ||
       !weight_steps.acquire<float>(weight_scales, "Weight scales", 'f',
-                                   {outputs, groups})) {
+                                   {outputs, groups}) ||
+      (included != Py_None &&
+       !inclusion.acquire<std::uint8_t>(included, "Activation mask", '?',
+                                        {inputs}))) {
     return nullptr;
   }
   const bool result_ready =
@@ -424,7 +463,8 @@ PyObject *project_raw_sparse_activation_row(PyObject *, PyObject *arguments) {
     return nullptr;
   }
   if (result.overlaps(source) || result.overlaps(weight_codes) ||
-      result.overlaps(mask_codes) || result.overlaps(weight_steps)) {
+      result.overlaps(mask_codes) || result.overlaps(weight_steps) ||
+      result.overlaps(inclusion)) {
     PyErr_SetString(PyExc_ValueError, "The result buffer overlaps an input");
     return nullptr;
   }
@@ -440,6 +480,11 @@ PyObject *project_raw_sparse_activation_row(PyObject *, PyObject *arguments) {
           source.data<const float>(),
           std::size_t(rows) * std::size_t(inputs))) {
     PyErr_SetString(PyExc_ValueError, "Activations must be finite in float32");
+    return nullptr;
+  }
+  slatequant::cpu::ZeroedColumns residuals;
+  if (included != Py_None &&
+      !raw_residual_columns(inclusion, inputs, width, residuals)) {
     return nullptr;
   }
 
@@ -468,7 +513,8 @@ PyObject *project_raw_sparse_activation_row(PyObject *, PyObject *arguments) {
       std::size_t(groups),
       int(width),
   };
-  slatequant::cpu::quantize_rows<Affine, false, ActivationBits>(grouping);
+  quantize_raw_groups<Affine, false, ActivationBits>(
+      grouping, residuals.count ? &residuals : nullptr);
   const slatequant::cpu::RowProjection row{
       codes,
       weight_codes.data<const std::uint8_t>(),
@@ -491,12 +537,14 @@ PyObject *project_raw_sparse_activation_row(PyObject *, PyObject *arguments) {
 template <bool Affine, int ActivationBits>
 PyObject *project_raw_activation_row(PyObject *, PyObject *arguments) {
   PyObject *activations, *weights, *weight_scales, *out;
+  PyObject *included = Py_None;
   Py_ssize_t inputs, outputs, groups, width, rows;
   int bits;
   int out_float = 0;
-  if (!PyArg_ParseTuple(arguments, "OOOOnnnnin|i:project_raw_activation_row",
-                        &activations, &weights, &weight_scales, &out, &inputs,
-                        &outputs, &groups, &width, &bits, &rows, &out_float)) {
+  if (!PyArg_ParseTuple(
+          arguments, "OOOOnnnnin|iO:project_raw_activation_row",
+          &activations, &weights, &weight_scales, &out, &inputs, &outputs,
+          &groups, &width, &bits, &rows, &out_float, &included)) {
     return nullptr;
   }
   if (rows < 1 || rows > MaxRows || inputs < 1 || outputs < 1 || width < 1 ||
@@ -508,13 +556,16 @@ PyObject *project_raw_activation_row(PyObject *, PyObject *arguments) {
   }
   const auto packed_width = (width + 1) / 2;
   const auto weight_width = bits == 4 ? packed_width : width;
-  Buffer source, weight_codes, weight_steps, result;
+  Buffer source, weight_codes, weight_steps, inclusion, result;
   if (!source.acquire<float>(activations, "Activations", 'f',
                              {rows, inputs}) ||
       !weight_codes.acquire<std::uint8_t>(
           weights, "Weight codes", 'B', {outputs, groups, weight_width}) ||
       !weight_steps.acquire<float>(weight_scales, "Weight scales", 'f',
-                                   {outputs, groups})) {
+                                   {outputs, groups}) ||
+      (included != Py_None &&
+       !inclusion.acquire<std::uint8_t>(included, "Activation mask", '?',
+                                        {inputs}))) {
     return nullptr;
   }
   const bool result_ready =
@@ -526,7 +577,7 @@ PyObject *project_raw_activation_row(PyObject *, PyObject *arguments) {
     return nullptr;
   }
   if (result.overlaps(source) || result.overlaps(weight_codes) ||
-      result.overlaps(weight_steps)) {
+      result.overlaps(weight_steps) || result.overlaps(inclusion)) {
     PyErr_SetString(PyExc_ValueError, "The result buffer overlaps an input");
     return nullptr;
   }
@@ -534,6 +585,11 @@ PyObject *project_raw_activation_row(PyObject *, PyObject *arguments) {
           source.data<const float>(),
           std::size_t(rows) * std::size_t(inputs))) {
     PyErr_SetString(PyExc_ValueError, "Activations must be finite in float32");
+    return nullptr;
+  }
+  slatequant::cpu::ZeroedColumns residuals;
+  if (included != Py_None &&
+      !raw_residual_columns(inclusion, inputs, width, residuals)) {
     return nullptr;
   }
 
@@ -565,8 +621,8 @@ PyObject *project_raw_activation_row(PyObject *, PyObject *arguments) {
       std::size_t(groups),
       int(width),
   };
-  slatequant::cpu::quantize_rows<Affine, packed_activation, ActivationBits>(
-      grouping);
+  quantize_raw_groups<Affine, packed_activation, ActivationBits>(
+      grouping, residuals.count ? &residuals : nullptr);
   const slatequant::cpu::RowProjection row{
       codes,
       weight_codes.data<const std::uint8_t>(),
@@ -589,14 +645,15 @@ template <bool Affine, int ActivationBits>
 PyObject *project_raw_activation_bank(PyObject *, PyObject *arguments) {
   PyObject *activations, *weights_source, *scales_source, *results_source,
       *outputs_source;
+  PyObject *included = Py_None;
   Py_ssize_t inputs, groups, width, rows;
   int bits;
   int out_float = 0;
   if (!PyArg_ParseTuple(
-          arguments, "OOOOOnnnni|i:project_raw_activation_bank",
+          arguments, "OOOOOnnnni|iO:project_raw_activation_bank",
           &activations, &weights_source, &scales_source, &results_source,
           &outputs_source, &inputs, &groups, &width, &rows, &bits,
-          &out_float)) {
+          &out_float, &included)) {
     return nullptr;
   }
   if (rows < 1 || rows > MaxRows || inputs < 1 || groups < 1 || width < 1 ||
@@ -622,9 +679,12 @@ PyObject *project_raw_activation_bank(PyObject *, PyObject *arguments) {
   }
   const auto packed_width = (width + 1) / 2;
   const auto weight_width = bits == 4 ? packed_width : width;
-  Buffer source;
+  Buffer source, inclusion;
   if (!source.acquire<float>(activations, "Activations", 'f',
-                             {rows, inputs})) {
+                             {rows, inputs}) ||
+      (included != Py_None &&
+       !inclusion.acquire<std::uint8_t>(included, "Activation mask", '?',
+                                        {inputs}))) {
     return nullptr;
   }
   std::vector<std::unique_ptr<Buffer>> weight_buffers, scale_buffers,
@@ -680,7 +740,7 @@ PyObject *project_raw_activation_bank(PyObject *, PyObject *arguments) {
   }
   for (Py_ssize_t index = 0; index < count; ++index) {
     const Buffer *result = result_buffers[index].get();
-    if (result->overlaps(source)) {
+    if (result->overlaps(source) || result->overlaps(inclusion)) {
       PyErr_SetString(PyExc_ValueError, "The result buffer overlaps an input");
       return nullptr;
     }
@@ -697,6 +757,11 @@ PyObject *project_raw_activation_bank(PyObject *, PyObject *arguments) {
           source.data<const float>(),
           std::size_t(rows) * std::size_t(inputs))) {
     PyErr_SetString(PyExc_ValueError, "Activations must be finite in float32");
+    return nullptr;
+  }
+  slatequant::cpu::ZeroedColumns residuals;
+  if (included != Py_None &&
+      !raw_residual_columns(inclusion, inputs, width, residuals)) {
     return nullptr;
   }
 
@@ -728,8 +793,8 @@ PyObject *project_raw_activation_bank(PyObject *, PyObject *arguments) {
       std::size_t(groups),
       int(width),
   };
-  slatequant::cpu::quantize_rows<Affine, packed_activation, ActivationBits>(
-      grouping);
+  quantize_raw_groups<Affine, packed_activation, ActivationBits>(
+      grouping, residuals.count ? &residuals : nullptr);
   for (Py_ssize_t index = 0; index < count; ++index) {
     const auto outputs_count = layer_outputs[std::size_t(index)];
     const slatequant::cpu::RowProjection row{
@@ -758,14 +823,15 @@ template <bool Affine, int ActivationBits>
 PyObject *project_raw_sparse_activation_bank(PyObject *, PyObject *arguments) {
   PyObject *activations, *weights_source, *masks_source, *scales_source,
       *results_source, *outputs_source;
+  PyObject *included = Py_None;
   Py_ssize_t inputs, groups, width, rows;
   int bits;
   int out_float = 0;
   if (!PyArg_ParseTuple(
-          arguments, "OOOOOOnnnni|i:project_raw_sparse_activation_bank",
+          arguments, "OOOOOOnnnni|iO:project_raw_sparse_activation_bank",
           &activations, &weights_source, &masks_source, &scales_source,
           &results_source, &outputs_source, &inputs, &groups, &width, &rows,
-          &bits, &out_float)) {
+          &bits, &out_float, &included)) {
     return nullptr;
   }
   if (rows < 1 || rows > MaxRows || inputs < 1 || groups < 1 || width < 1 ||
@@ -795,9 +861,12 @@ PyObject *project_raw_sparse_activation_bank(PyObject *, PyObject *arguments) {
   const auto mask_width = (mask_quartets + 1) / 2;
   const auto sparse_weight_width = mask_quartets * (bits == 4 ? 1 : 2);
   const auto dense_weight_width = bits == 4 ? (width + 1) / 2 : width;
-  Buffer source;
+  Buffer source, inclusion;
   if (!source.acquire<float>(activations, "Activations", 'f',
-                             {rows, inputs})) {
+                             {rows, inputs}) ||
+      (included != Py_None &&
+       !inclusion.acquire<std::uint8_t>(included, "Activation mask", '?',
+                                        {inputs}))) {
     return nullptr;
   }
   std::vector<std::unique_ptr<Buffer>> weight_buffers, mask_buffers,
@@ -872,7 +941,7 @@ PyObject *project_raw_sparse_activation_bank(PyObject *, PyObject *arguments) {
   }
   for (Py_ssize_t index = 0; index < count; ++index) {
     const Buffer *result = result_buffers[index].get();
-    if (result->overlaps(source)) {
+    if (result->overlaps(source) || result->overlaps(inclusion)) {
       PyErr_SetString(PyExc_ValueError, "The result buffer overlaps an input");
       return nullptr;
     }
@@ -891,6 +960,11 @@ PyObject *project_raw_sparse_activation_bank(PyObject *, PyObject *arguments) {
           source.data<const float>(),
           std::size_t(rows) * std::size_t(inputs))) {
     PyErr_SetString(PyExc_ValueError, "Activations must be finite in float32");
+    return nullptr;
+  }
+  slatequant::cpu::ZeroedColumns residuals;
+  if (included != Py_None &&
+      !raw_residual_columns(inclusion, inputs, width, residuals)) {
     return nullptr;
   }
 
@@ -919,7 +993,8 @@ PyObject *project_raw_sparse_activation_bank(PyObject *, PyObject *arguments) {
       std::size_t(groups),
       int(width),
   };
-  slatequant::cpu::quantize_rows<Affine, false, ActivationBits>(grouping);
+  quantize_raw_groups<Affine, false, ActivationBits>(
+      grouping, residuals.count ? &residuals : nullptr);
   for (Py_ssize_t index = 0; index < count; ++index) {
     const auto outputs_count = layer_outputs[std::size_t(index)];
     const slatequant::cpu::RowProjection row{
@@ -1266,6 +1341,7 @@ PyMODINIT_FUNC PyInit__native_cpu() {
       (PyModule_AddIntConstant(native, "MAX_ROWS", MaxRows) < 0 ||
        PyModule_AddIntConstant(native, "ARM_DOTPROD", ArmDotProd) < 0 ||
        PyModule_AddIntConstant(native, "A4_BYTE_ACTIVATIONS", 1) < 0 ||
+       PyModule_AddIntConstant(native, "RAW_RESIDUAL", 1) < 0 ||
        PyModule_AddIntConstant(native, "MAX_ZEROED_COLUMNS",
                                slatequant::cpu::MaxZeroedColumns) < 0 ||
        PyModule_AddIntConstant(native, "MAX_ZEROED_GROUP_WIDTH",

@@ -106,8 +106,10 @@ Raw symmetric and affine projections can use the same residual zeroing
 when the input has at least eight rows, its contiguous float32 tensor is
 at least 512 KiB, and one row's padded groups fit the activation work
 buffer. Larger batches quantize consecutive row tiles without copying the
-whole input. The projection still takes residual values from the original
-input for the epilogue.
+whole input. Fused raw kernels apply this zeroing while quantizing for the
+projection; the shared quantizer applies it before native row kernels when
+fusion is unavailable. The projection still takes residual values from the
+original input for the epilogue.
 
 On ARM dot-product builds, dense and 2:4 kernels share a W4 or W8 weight
 block across pairs of input rows. Dense pairing starts at a stored group

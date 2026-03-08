@@ -27,6 +27,7 @@ _NATIVE_RAW_SPARSE_BANK = None
 _NATIVE_RAW_SPARSE_AFFINE_BANK = None
 _NATIVE_RAW_SPARSE_BANK4 = None
 _NATIVE_RAW_SPARSE_AFFINE_BANK4 = None
+_NATIVE_RAW_RESIDUAL = False
 _NATIVE_A4_BYTES = False
 _NATIVE_MAX_ZEROED_COLUMNS = 0
 _NATIVE_MAX_ZEROED_GROUP_WIDTH = 0
@@ -98,6 +99,7 @@ else:
         _NATIVE_RAW_SPARSE_AFFINE_BANK4 = getattr(
             _native_cpu, "project_raw_sparse_affine_bank4", None
         )
+        _NATIVE_RAW_RESIDUAL = bool(getattr(_native_cpu, "RAW_RESIDUAL", False))
         _NATIVE_A4_BYTES = bool(getattr(_native_cpu, "A4_BYTE_ACTIVATIONS", False))
         _NATIVE_MAX_ZEROED_COLUMNS = getattr(_native_cpu, "MAX_ZEROED_COLUMNS", 0)
         _NATIVE_MAX_ZEROED_GROUP_WIDTH = getattr(
@@ -425,7 +427,7 @@ def native_rows(projections, groups, activation_bits, *, float_output=False):
     return outputs
 
 
-def native_raw_rows(layer, rows, *, float_output=False):
+def native_raw_rows(layer, rows, *, float_output=False, included=None):
     """Quantize and project raw activation rows in one native call."""
     shape = layer.shape
     affine = shape.activation_mode == "affine"
@@ -454,45 +456,32 @@ def native_raw_rows(layer, rows, *, float_output=False):
         weights = _layer_read_buffer(layer, "codes")
         weight_scales = _layer_read_buffer(layer, "scales")
         masks = _layer_read_buffer(layer, "masks") if sparse else None
+        inclusion = _read_buffer(included) if included is not None else None
     except _DLPACK_EXPORT_ERRORS:
         return None
     result = np.empty(
         (rows.shape[0], shape.outputs),
         dtype=np.float32 if float_output else np.float64,
     )
+    tail = (
+        shape.inputs,
+        shape.outputs,
+        shape.groups,
+        shape.stored_width,
+        shape.bits,
+        rows.shape[0],
+        1 if float_output else 0,
+    )
+    if inclusion is not None:
+        tail += (inclusion,)
     if sparse:
-        kernel(
-            source,
-            weights,
-            masks,
-            weight_scales,
-            result,
-            shape.inputs,
-            shape.outputs,
-            shape.groups,
-            shape.stored_width,
-            shape.bits,
-            rows.shape[0],
-            1 if float_output else 0,
-        )
+        kernel(source, weights, masks, weight_scales, result, *tail)
     else:
-        kernel(
-            source,
-            weights,
-            weight_scales,
-            result,
-            shape.inputs,
-            shape.outputs,
-            shape.groups,
-            shape.stored_width,
-            shape.bits,
-            rows.shape[0],
-            1 if float_output else 0,
-        )
+        kernel(source, weights, weight_scales, result, *tail)
     return torch.from_numpy(result)
 
 
-def native_raw_rows_bank(layers, rows, *, float_output=False):
+def native_raw_rows_bank(layers, rows, *, float_output=False, included=None):
     """Quantize once and project raw rows through dense, mixed or 2:4 weights."""
     if len(layers) < 2:
         return None
@@ -545,6 +534,7 @@ def native_raw_rows_bank(layers, rows, *, float_output=False):
             if any_sparse
             else None
         )
+        inclusion = _read_buffer(included) if included is not None else None
     except _DLPACK_EXPORT_ERRORS:
         return None
     outputs = [layer.shape.outputs for layer in layers]
@@ -564,6 +554,8 @@ def native_raw_rows_bank(layers, rows, *, float_output=False):
         shape.bits,
         1 if float_output else 0,
     )
+    if inclusion is not None:
+        tail += (inclusion,)
     if any_sparse:
         kernel(source, weights, masks, scales, results, *tail)
     else:

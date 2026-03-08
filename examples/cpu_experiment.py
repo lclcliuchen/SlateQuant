@@ -90,10 +90,15 @@ def observe_projections():
     def record_raw(operator, sparsity):
         def project(*arguments):
             result = operator(*arguments)
+            base = 11 + (sparsity == "2:4")
+            if len(arguments) == base + 1:
+                rows, bits = arguments[-3], arguments[-4]
+            else:
+                rows, bits = arguments[-2], arguments[-3]
             calls.append(
                 {
-                    "rows": arguments[-2],
-                    "weight_bits": arguments[-3],
+                    "rows": rows,
+                    "weight_bits": bits,
                     "sparsity": sparsity,
                 }
             )
@@ -104,7 +109,11 @@ def observe_projections():
     def record_bank(operator, sparsity):
         def project(*arguments):
             result = operator(*arguments)
-            rows, bits = arguments[-3], arguments[-2]
+            base = 11 + (sparsity == "2:4")
+            if len(arguments) == base + 1:
+                rows, bits = arguments[-4], arguments[-3]
+            else:
+                rows, bits = arguments[-3], arguments[-2]
             for _ in arguments[1]:
                 calls.append(
                     {"rows": rows, "weight_bits": bits, "sparsity": sparsity}

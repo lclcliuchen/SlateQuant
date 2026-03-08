@@ -521,7 +521,7 @@ def _native_cpu_products(
         raw_kernel is not None
         and _cpu._NATIVE_QUANTIZE is not None
         and prepared_groups is None
-        and included is None
+        and (included is None or _cpu._NATIVE_RAW_RESIDUAL)
         and (
             (dense and geometry.sparsity == "dense")
             or (
@@ -539,13 +539,19 @@ def _native_cpu_products(
     if fused_raw and row_count <= step:
         if single:
             result = _cpu.native_raw_rows(
-                projections[0], rows, float_output=fused_float
+                projections[0],
+                rows,
+                float_output=fused_float,
+                included=included,
             )
             if result is not None:
                 return [result]
         else:
             results = _cpu.native_raw_rows_bank(
-                projections, rows, float_output=fused_float
+                projections,
+                rows,
+                float_output=fused_float,
+                included=included,
             )
             if results is not None:
                 return results
@@ -556,14 +562,20 @@ def _native_cpu_products(
         if fused_raw:
             if single:
                 result = _cpu.native_raw_rows(
-                    projections[0], rows[start:stop], float_output=fused_float
+                    projections[0],
+                    rows[start:stop],
+                    float_output=fused_float,
+                    included=included,
                 )
                 if result is not None:
                     outputs.append([result])
                     continue
             else:
                 results = _cpu.native_raw_rows_bank(
-                    projections, rows[start:stop], float_output=fused_float
+                    projections,
+                    rows[start:stop],
+                    float_output=fused_float,
+                    included=included,
                 )
                 if results is not None:
                     outputs.append(results)
@@ -1677,7 +1689,7 @@ class PackedProjection(nn.Module):
             if (
                 not prepared
                 and type(self) is PackedProjection
-                and included is None
+                and (included is None or _cpu._NATIVE_RAW_RESIDUAL)
                 and geometry.activation_mode in ("symmetric", "affine")
                 and _cpu._NATIVE_QUANTIZE is not None
             ):
@@ -1704,6 +1716,7 @@ class PackedProjection(nn.Module):
                             float_output=(
                                 buffers["bias"] is None and residual_count == 0
                             ),
+                            included=included,
                         )
             if output is None:
                 (output,) = _cpu_group_products(
