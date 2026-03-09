@@ -93,6 +93,11 @@ lanes for four-bit activations so dense and sparse kernels read the same
 shared codes. Fused raw kernels reuse per-thread activation scratch buffers
 without clearing bytes that quantization overwrites.
 
+Minimum-offset raw projections also have fused row and bank kernels for dense,
+mixed and 2:4 weights. They require the activation inclusion mask, support
+float16 and bfloat16 narrowing, and return to the shared quantizers when
+signed-zero ties require the Torch rounding path.
+
 On ARM dot-product builds, `prepare_activations` can zero selected residual
 features inside the quantizer for contiguous CPU inputs in symmetric and
 affine modes. This path requires at least eight rows and 32,768 input

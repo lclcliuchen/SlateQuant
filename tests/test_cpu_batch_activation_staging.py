@@ -53,6 +53,8 @@ def test_large_raw_banks_stage_native_code_buffers_in_row_tiles(
         "_NATIVE_RAW_SPARSE_AFFINE_BANK",
         "_NATIVE_RAW_SPARSE_BANK4",
         "_NATIVE_RAW_SPARSE_AFFINE_BANK4",
+        "_NATIVE_RAW_MIN_OFFSET",
+        "_NATIVE_RAW_MIN_OFFSET_BANK",
     ):
         monkeypatch.setattr(_cpu, name, None)
     rows, inputs = _cpu._NATIVE_ROW_LIMIT + 1, 513

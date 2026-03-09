@@ -122,6 +122,7 @@ class ScratchBuffer {
 struct ScratchBuffers {
   ScratchBuffer<std::uint8_t> codes;
   ScratchBuffer<float> steps;
+  ScratchBuffer<float> minimums;
   ScratchBuffer<std::int32_t> zero_points;
 };
 
@@ -347,6 +348,9 @@ inline void project_raw_row_batches(const slatequant::cpu::RowProjection &row,
     if (selected.zero_points != nullptr) {
       selected.zero_points += group_index;
     }
+    if (selected.minimums != nullptr) {
+      selected.minimums += group_index;
+    }
     if (selected.result != nullptr) {
       selected.result += index * outputs;
     }
@@ -388,6 +392,9 @@ inline void project_raw_sparse_row_batches(
     selected.activation_scales += group_index;
     if (selected.zero_points != nullptr) {
       selected.zero_points += group_index;
+    }
+    if (selected.minimums != nullptr) {
+      selected.minimums += group_index;
     }
     if (selected.result != nullptr) {
       selected.result += index * outputs;
@@ -1026,6 +1033,436 @@ PyObject *project_raw_sparse_activation_bank(PyObject *, PyObject *arguments) {
   Py_RETURN_NONE;
 }
 
+template <bool BFloat, int Bits>
+PyObject *project_raw_min_offset_row_typed(
+    const Buffer &source, const Buffer &weight_codes,
+    const Buffer *mask_codes, const Buffer &weight_steps,
+    const Buffer &inclusion, const Buffer &result, Py_ssize_t inputs,
+    Py_ssize_t outputs, Py_ssize_t groups, Py_ssize_t width,
+    Py_ssize_t rows, int out_float) {
+  const bool sparse = mask_codes != nullptr;
+  const bool packed_activation = !sparse && Bits == 4;
+  const auto activation_width =
+      packed_activation ? (width + 1) / 2 : width;
+  auto &scratch = scratch_buffers();
+  try {
+    const auto group_count = std::size_t(rows) * std::size_t(groups);
+    scratch.codes.ensure(group_count * std::size_t(activation_width));
+    scratch.steps.ensure(group_count);
+    scratch.minimums.ensure(group_count);
+    scratch.zero_points.ensure(group_count);
+  } catch (...) {
+    PyErr_NoMemory();
+    return nullptr;
+  }
+  auto *codes = scratch.codes.data();
+  auto *steps = scratch.steps.data();
+  auto *minimums = scratch.minimums.data();
+  auto *zero_points = scratch.zero_points.data();
+  const slatequant::cpu::ActivationQuantization grouping{
+      source.data<const float>(),
+      codes,
+      steps,
+      zero_points,
+      std::size_t(rows),
+      std::size_t(inputs),
+      std::size_t(groups),
+      int(width),
+  };
+  const auto status = slatequant::cpu::quantize_min_offset_rows<BFloat, Bits>(
+      grouping, inclusion.data<const std::uint8_t>(), minimums,
+      packed_activation);
+  if (status == slatequant::cpu::MinOffsetStatus::Invalid) {
+    PyErr_Format(PyExc_ValueError,
+                 "Min-offset activations must stay finite in %s",
+                 BFloat ? "bfloat16" : "float16");
+    return nullptr;
+  }
+  if (status == slatequant::cpu::MinOffsetStatus::SignedZeroTie) {
+    Py_RETURN_FALSE;
+  }
+  const slatequant::cpu::RowProjection row{
+      codes,
+      weight_codes.data<const std::uint8_t>(),
+      steps,
+      weight_steps.data<const float>(),
+      zero_points,
+      minimums,
+      out_float ? nullptr : result.data<double>(),
+      std::size_t(inputs),
+      std::size_t(outputs),
+      std::size_t(groups),
+      int(width),
+      out_float ? result.data<float>() : nullptr,
+  };
+  if (sparse) {
+    project_raw_sparse_row_batches(row, mask_codes->data<const std::uint8_t>(),
+                                   rows, groups, width, outputs, Bits);
+  } else {
+    project_raw_row_batches(row, rows, groups, width, outputs, Bits,
+                            packed_activation ? 4 : 8);
+  }
+  Py_RETURN_TRUE;
+}
+
+PyObject *project_raw_min_offset_row(PyObject *, PyObject *arguments) {
+  PyObject *activations, *weights, *masks, *weight_scales, *included, *out;
+  Py_ssize_t inputs, outputs, groups, width, rows;
+  int bits, bfloat;
+  int out_float = 0;
+  if (!PyArg_ParseTuple(
+          arguments, "OOOOOOnnnniin|i:project_raw_min_offset_row",
+          &activations, &weights, &masks, &weight_scales, &included, &out,
+          &inputs, &outputs, &groups, &width, &bits, &bfloat, &rows,
+          &out_float)) {
+    return nullptr;
+  }
+  if (rows < 1 || rows > MaxRows || inputs < 1 || outputs < 1 || width < 1 ||
+      width > inputs || width > 131072 ||
+      groups != 1 + (inputs - 1) / width ||
+      (masks != Py_None && groups > 1 && width % 4) ||
+      (bits != 4 && bits != 8) || (bfloat != 0 && bfloat != 1) ||
+      (out_float != 0 && out_float != 1)) {
+    PyErr_SetString(PyExc_ValueError, "Packed row geometry is invalid");
+    return nullptr;
+  }
+  if (included == Py_None) {
+    PyErr_SetString(PyExc_ValueError,
+                    "Minimum-offset projections require an activation mask");
+    return nullptr;
+  }
+  const bool sparse = masks != Py_None;
+  const auto mask_quartets = (width + 3) / 4;
+  const auto mask_width = (mask_quartets + 1) / 2;
+  const auto packed_width = (width + 1) / 2;
+  const auto weight_width =
+      sparse ? mask_quartets * (bits == 4 ? 1 : 2)
+             : (bits == 4 ? packed_width : width);
+  Buffer source, weight_codes, mask_codes, weight_steps, inclusion, result;
+  if (!source.acquire<float>(activations, "Activations", 'f',
+                             {rows, inputs}) ||
+      !weight_codes.acquire<std::uint8_t>(
+          weights, "Weight codes", 'B', {outputs, groups, weight_width}) ||
+      (sparse &&
+       !mask_codes.acquire<std::uint8_t>(
+           masks, "Sparse masks", 'B', {outputs, groups, mask_width})) ||
+      !weight_steps.acquire<float>(weight_scales, "Weight scales", 'f',
+                                   {outputs, groups}) ||
+      !inclusion.acquire<std::uint8_t>(included, "Activation mask", '?',
+                                       {inputs})) {
+    return nullptr;
+  }
+  const bool result_ready =
+      out_float ? result.acquire<float>(out, "Result", 'f', {rows, outputs},
+                                        true)
+                : result.acquire<double>(out, "Result", 'd', {rows, outputs},
+                                         true);
+  if (!result_ready) {
+    return nullptr;
+  }
+  if (result.overlaps(source) || result.overlaps(weight_codes) ||
+      result.overlaps(mask_codes) || result.overlaps(weight_steps) ||
+      result.overlaps(inclusion)) {
+    PyErr_SetString(PyExc_ValueError, "The result buffer overlaps an input");
+    return nullptr;
+  }
+  if (sparse && !slatequant::cpu::valid_sparse_masks(
+                    mask_codes.data<const std::uint8_t>(),
+                    std::size_t(outputs) * std::size_t(groups),
+                    int(mask_quartets))) {
+    PyErr_SetString(PyExc_ValueError,
+                    "Sparse masks require two retained lanes per quartet and "
+                    "zero padding");
+    return nullptr;
+  }
+  if (!slatequant::cpu::finite_activations(
+          source.data<const float>(),
+          std::size_t(rows) * std::size_t(inputs))) {
+    PyErr_SetString(PyExc_ValueError, "Activations must be finite in float32");
+    return nullptr;
+  }
+  const Buffer *mask_buffer = sparse ? &mask_codes : nullptr;
+  if (bfloat) {
+    if (bits == 4) {
+      return project_raw_min_offset_row_typed<true, 4>(
+          source, weight_codes, mask_buffer, weight_steps, inclusion, result,
+          inputs, outputs, groups, width, rows, out_float);
+    }
+    return project_raw_min_offset_row_typed<true, 8>(
+        source, weight_codes, mask_buffer, weight_steps, inclusion, result,
+        inputs, outputs, groups, width, rows, out_float);
+  }
+  if (bits == 4) {
+    return project_raw_min_offset_row_typed<false, 4>(
+        source, weight_codes, mask_buffer, weight_steps, inclusion, result,
+        inputs, outputs, groups, width, rows, out_float);
+  }
+  return project_raw_min_offset_row_typed<false, 8>(
+      source, weight_codes, mask_buffer, weight_steps, inclusion, result,
+      inputs, outputs, groups, width, rows, out_float);
+}
+
+template <bool BFloat, int Bits>
+PyObject *project_raw_min_offset_bank_typed(
+    const Buffer &source,
+    const std::vector<std::unique_ptr<Buffer>> &weight_buffers,
+    const std::vector<std::unique_ptr<Buffer>> &mask_buffers,
+    const std::vector<std::unique_ptr<Buffer>> &scale_buffers,
+    const std::vector<std::unique_ptr<Buffer>> &result_buffers,
+    const std::vector<Py_ssize_t> &layer_outputs, const Buffer &inclusion,
+    Py_ssize_t inputs, Py_ssize_t groups, Py_ssize_t width, Py_ssize_t rows,
+    int out_float, bool packed_activation) {
+  const auto activation_width =
+      packed_activation ? (width + 1) / 2 : width;
+  auto &scratch = scratch_buffers();
+  try {
+    const auto group_count = std::size_t(rows) * std::size_t(groups);
+    scratch.codes.ensure(group_count * std::size_t(activation_width));
+    scratch.steps.ensure(group_count);
+    scratch.minimums.ensure(group_count);
+    scratch.zero_points.ensure(group_count);
+  } catch (...) {
+    PyErr_NoMemory();
+    return nullptr;
+  }
+  auto *codes = scratch.codes.data();
+  auto *steps = scratch.steps.data();
+  auto *minimums = scratch.minimums.data();
+  auto *zero_points = scratch.zero_points.data();
+  const slatequant::cpu::ActivationQuantization grouping{
+      source.data<const float>(),
+      codes,
+      steps,
+      zero_points,
+      std::size_t(rows),
+      std::size_t(inputs),
+      std::size_t(groups),
+      int(width),
+  };
+  const auto status = slatequant::cpu::quantize_min_offset_rows<BFloat, Bits>(
+      grouping, inclusion.data<const std::uint8_t>(), minimums,
+      packed_activation);
+  if (status == slatequant::cpu::MinOffsetStatus::Invalid) {
+    PyErr_Format(PyExc_ValueError,
+                 "Min-offset activations must stay finite in %s",
+                 BFloat ? "bfloat16" : "float16");
+    return nullptr;
+  }
+  if (status == slatequant::cpu::MinOffsetStatus::SignedZeroTie) {
+    Py_RETURN_FALSE;
+  }
+  for (std::size_t index = 0; index < weight_buffers.size(); ++index) {
+    const auto outputs_count = layer_outputs[index];
+    const slatequant::cpu::RowProjection row{
+        codes,
+        weight_buffers[index]->data<const std::uint8_t>(),
+        steps,
+        scale_buffers[index]->data<const float>(),
+        zero_points,
+        minimums,
+        out_float ? nullptr : result_buffers[index]->data<double>(),
+        std::size_t(inputs),
+        std::size_t(outputs_count),
+        std::size_t(groups),
+        int(width),
+        out_float ? result_buffers[index]->data<float>() : nullptr,
+    };
+    const Buffer *mask = mask_buffers[index].get();
+    if (mask != nullptr) {
+      project_raw_sparse_row_batches(
+          row, mask->data<const std::uint8_t>(), rows, groups, width,
+          outputs_count, Bits);
+    } else {
+      project_raw_row_batches(row, rows, groups, width, outputs_count, Bits,
+                              packed_activation ? 4 : 8);
+    }
+  }
+  Py_RETURN_TRUE;
+}
+
+PyObject *project_raw_min_offset_bank(PyObject *, PyObject *arguments) {
+  PyObject *activations, *weights_source, *masks_source, *scales_source,
+      *results_source, *outputs_source, *included;
+  Py_ssize_t inputs, groups, width, rows;
+  int bits, bfloat;
+  int out_float = 0;
+  if (!PyArg_ParseTuple(
+          arguments, "OOOOOOOnnnnii|i:project_raw_min_offset_bank",
+          &activations, &weights_source, &masks_source, &scales_source,
+          &results_source, &outputs_source, &included, &inputs, &groups,
+          &width, &rows, &bits, &bfloat, &out_float)) {
+    return nullptr;
+  }
+  if (rows < 1 || rows > MaxRows || inputs < 1 || groups < 1 || width < 1 ||
+      width > inputs || width > 131072 ||
+      groups != 1 + (inputs - 1) / width ||
+      (bits != 4 && bits != 8) || (bfloat != 0 && bfloat != 1) ||
+      (out_float != 0 && out_float != 1)) {
+    PyErr_SetString(PyExc_ValueError, "Packed row geometry is invalid");
+    return nullptr;
+  }
+  if (included == Py_None) {
+    PyErr_SetString(PyExc_ValueError,
+                    "Minimum-offset projections require an activation mask");
+    return nullptr;
+  }
+  SequenceRef weights, masks, scales, results, outputs;
+  if (!weights.acquire(weights_source, "Weights must be a sequence") ||
+      !masks.acquire(masks_source, "Sparse masks must be a sequence") ||
+      !scales.acquire(scales_source, "Weight scales must be a sequence") ||
+      !results.acquire(results_source, "Results must be a sequence") ||
+      !outputs.acquire(outputs_source, "Outputs must be a sequence")) {
+    return nullptr;
+  }
+  const Py_ssize_t count = weights.size();
+  if (count < 1 || masks.size() != count || scales.size() != count ||
+      results.size() != count || outputs.size() != count) {
+    PyErr_SetString(PyExc_ValueError,
+                    "Projection bank sequences must have equal positive lengths");
+    return nullptr;
+  }
+  bool any_sparse = false;
+  for (Py_ssize_t index = 0; index < count; ++index) {
+    if (masks.item(index) != Py_None) {
+      any_sparse = true;
+      break;
+    }
+  }
+  if (any_sparse && groups > 1 && width % 4) {
+    PyErr_SetString(PyExc_ValueError, "Packed row geometry is invalid");
+    return nullptr;
+  }
+  const auto mask_quartets = (width + 3) / 4;
+  const auto mask_width = (mask_quartets + 1) / 2;
+  const auto sparse_weight_width = mask_quartets * (bits == 4 ? 1 : 2);
+  const auto dense_weight_width = bits == 4 ? (width + 1) / 2 : width;
+  Buffer source, inclusion;
+  if (!source.acquire<float>(activations, "Activations", 'f',
+                             {rows, inputs}) ||
+      !inclusion.acquire<std::uint8_t>(included, "Activation mask", '?',
+                                       {inputs})) {
+    return nullptr;
+  }
+  std::vector<std::unique_ptr<Buffer>> weight_buffers, mask_buffers,
+      scale_buffers, result_buffers;
+  std::vector<Py_ssize_t> layer_outputs;
+  bool dense_all = true;
+  try {
+    weight_buffers.reserve(std::size_t(count));
+    mask_buffers.reserve(std::size_t(count));
+    scale_buffers.reserve(std::size_t(count));
+    result_buffers.reserve(std::size_t(count));
+    layer_outputs.reserve(std::size_t(count));
+    for (Py_ssize_t index = 0; index < count; ++index) {
+      PyObject *output_object = outputs.item(index);
+      if (!PyLong_Check(output_object)) {
+        PyErr_SetString(PyExc_TypeError, "Projection outputs must be integers");
+        return nullptr;
+      }
+      const Py_ssize_t outputs_count = PyLong_AsSsize_t(output_object);
+      if (outputs_count == -1 && PyErr_Occurred()) {
+        return nullptr;
+      }
+      if (outputs_count < 1) {
+        PyErr_SetString(PyExc_ValueError,
+                        "Projection outputs must be positive");
+        return nullptr;
+      }
+      auto weight = std::make_unique<Buffer>();
+      const bool sparse_layer = masks.item(index) != Py_None;
+      dense_all = dense_all && !sparse_layer;
+      auto mask = sparse_layer ? std::make_unique<Buffer>() : nullptr;
+      auto layer_scales = std::make_unique<Buffer>();
+      auto result = std::make_unique<Buffer>();
+      const auto layer_weight_width =
+          sparse_layer ? sparse_weight_width : dense_weight_width;
+      if (!weight->acquire<std::uint8_t>(
+              weights.item(index), "Weight codes", 'B',
+              {outputs_count, groups, layer_weight_width}) ||
+          (sparse_layer &&
+           !mask->acquire<std::uint8_t>(
+               masks.item(index), "Sparse masks", 'B',
+               {outputs_count, groups, mask_width})) ||
+          !layer_scales->acquire<float>(scales.item(index), "Weight scales",
+                                        'f', {outputs_count, groups})) {
+        return nullptr;
+      }
+      if (sparse_layer && !slatequant::cpu::valid_sparse_masks(
+                              mask->data<const std::uint8_t>(),
+                              std::size_t(outputs_count) * std::size_t(groups),
+                              int(mask_quartets))) {
+        PyErr_SetString(PyExc_ValueError,
+                        "Sparse masks require two retained lanes per quartet "
+                        "and zero padding");
+        return nullptr;
+      }
+      const bool result_ready =
+          out_float
+              ? result->acquire<float>(results.item(index), "Result", 'f',
+                                       {rows, outputs_count}, true)
+              : result->acquire<double>(results.item(index), "Result", 'd',
+                                        {rows, outputs_count}, true);
+      if (!result_ready) {
+        return nullptr;
+      }
+      layer_outputs.push_back(outputs_count);
+      weight_buffers.push_back(std::move(weight));
+      mask_buffers.push_back(std::move(mask));
+      scale_buffers.push_back(std::move(layer_scales));
+      result_buffers.push_back(std::move(result));
+    }
+  } catch (...) {
+    PyErr_NoMemory();
+    return nullptr;
+  }
+  for (Py_ssize_t index = 0; index < count; ++index) {
+    const Buffer *result = result_buffers[index].get();
+    if (result->overlaps(source) || result->overlaps(inclusion)) {
+      PyErr_SetString(PyExc_ValueError, "The result buffer overlaps an input");
+      return nullptr;
+    }
+    for (Py_ssize_t other = 0; other < count; ++other) {
+      if (result->overlaps(*weight_buffers[other]) ||
+          (mask_buffers[other] != nullptr &&
+           result->overlaps(*mask_buffers[other])) ||
+          result->overlaps(*scale_buffers[other]) ||
+          (other != index && result->overlaps(*result_buffers[other]))) {
+        PyErr_SetString(PyExc_ValueError, "The result buffer overlaps an input");
+        return nullptr;
+      }
+    }
+  }
+  if (!slatequant::cpu::finite_activations(
+          source.data<const float>(),
+          std::size_t(rows) * std::size_t(inputs))) {
+    PyErr_SetString(PyExc_ValueError, "Activations must be finite in float32");
+    return nullptr;
+  }
+  const bool packed_activation = dense_all && bits == 4;
+  if (bfloat) {
+    if (bits == 4) {
+      return project_raw_min_offset_bank_typed<true, 4>(
+          source, weight_buffers, mask_buffers, scale_buffers, result_buffers,
+          layer_outputs, inclusion, inputs, groups, width, rows, out_float,
+          packed_activation);
+    }
+    return project_raw_min_offset_bank_typed<true, 8>(
+        source, weight_buffers, mask_buffers, scale_buffers, result_buffers,
+        layer_outputs, inclusion, inputs, groups, width, rows, out_float,
+        packed_activation);
+  }
+  if (bits == 4) {
+    return project_raw_min_offset_bank_typed<false, 4>(
+        source, weight_buffers, mask_buffers, scale_buffers, result_buffers,
+        layer_outputs, inclusion, inputs, groups, width, rows, out_float,
+        packed_activation);
+  }
+  return project_raw_min_offset_bank_typed<false, 8>(
+      source, weight_buffers, mask_buffers, scale_buffers, result_buffers,
+      layer_outputs, inclusion, inputs, groups, width, rows, out_float,
+      packed_activation);
+}
+
 template <bool Affine, bool ZeroResiduals = false>
 void quantize_rows(const slatequant::cpu::ActivationQuantization &grouping,
                    int bits, bool packed,
@@ -1310,6 +1747,11 @@ PyMethodDef methods[] = {
     {"project_raw_sparse_affine_bank4",
      project_raw_sparse_activation_bank<true, 4>, METH_VARARGS,
      "Quantize once and project affine four-bit rows through 2:4 weights."},
+    {"project_raw_min_offset_row", project_raw_min_offset_row, METH_VARARGS,
+     "Quantize and project minimum-offset CPU activation rows."},
+    {"project_raw_min_offset_bank", project_raw_min_offset_bank, METH_VARARGS,
+     "Quantize once and project minimum-offset rows through dense, mixed or "
+     "2:4 weights."},
     {"project_w4_row", project_row<true>, METH_VARARGS,
      "Compute CPU activation rows with dense signed four-bit weights."},
     {"project_w8_row", project_row<false>, METH_VARARGS,
@@ -1342,6 +1784,7 @@ PyMODINIT_FUNC PyInit__native_cpu() {
        PyModule_AddIntConstant(native, "ARM_DOTPROD", ArmDotProd) < 0 ||
        PyModule_AddIntConstant(native, "A4_BYTE_ACTIVATIONS", 1) < 0 ||
        PyModule_AddIntConstant(native, "RAW_RESIDUAL", 1) < 0 ||
+       PyModule_AddIntConstant(native, "RAW_MIN_OFFSET", 1) < 0 ||
        PyModule_AddIntConstant(native, "MAX_ZEROED_COLUMNS",
                                slatequant::cpu::MaxZeroedColumns) < 0 ||
        PyModule_AddIntConstant(native, "MAX_ZEROED_GROUP_WIDTH",

@@ -28,6 +28,8 @@ _NATIVE_RAW_SPARSE_AFFINE_BANK = None
 _NATIVE_RAW_SPARSE_BANK4 = None
 _NATIVE_RAW_SPARSE_AFFINE_BANK4 = None
 _NATIVE_RAW_RESIDUAL = False
+_NATIVE_RAW_MIN_OFFSET = None
+_NATIVE_RAW_MIN_OFFSET_BANK = None
 _NATIVE_A4_BYTES = False
 _NATIVE_MAX_ZEROED_COLUMNS = 0
 _NATIVE_MAX_ZEROED_GROUP_WIDTH = 0
@@ -100,6 +102,12 @@ else:
             _native_cpu, "project_raw_sparse_affine_bank4", None
         )
         _NATIVE_RAW_RESIDUAL = bool(getattr(_native_cpu, "RAW_RESIDUAL", False))
+        _NATIVE_RAW_MIN_OFFSET = getattr(
+            _native_cpu, "project_raw_min_offset_row", None
+        )
+        _NATIVE_RAW_MIN_OFFSET_BANK = getattr(
+            _native_cpu, "project_raw_min_offset_bank", None
+        )
         _NATIVE_A4_BYTES = bool(getattr(_native_cpu, "A4_BYTE_ACTIVATIONS", False))
         _NATIVE_MAX_ZEROED_COLUMNS = getattr(_native_cpu, "MAX_ZEROED_COLUMNS", 0)
         _NATIVE_MAX_ZEROED_GROUP_WIDTH = getattr(
@@ -430,8 +438,41 @@ def native_rows(projections, groups, activation_bits, *, float_output=False):
 def native_raw_rows(layer, rows, *, float_output=False, included=None):
     """Quantize and project raw activation rows in one native call."""
     shape = layer.shape
-    affine = shape.activation_mode == "affine"
     sparse = layer._buffers["masks"] is not None
+    if shape.activation_mode == "min-offset":
+        kernel = _NATIVE_RAW_MIN_OFFSET
+        if kernel is None or included is None:
+            return None
+        try:
+            source = _read_buffer(rows)
+            weights = _layer_read_buffer(layer, "codes")
+            weight_scales = _layer_read_buffer(layer, "scales")
+            masks = _layer_read_buffer(layer, "masks") if sparse else None
+            inclusion = _read_buffer(included)
+        except _DLPACK_EXPORT_ERRORS:
+            return None
+        result = np.empty(
+            (rows.shape[0], shape.outputs),
+            dtype=np.float32 if float_output else np.float64,
+        )
+        success = kernel(
+            source,
+            weights,
+            masks,
+            weight_scales,
+            inclusion,
+            result,
+            shape.inputs,
+            shape.outputs,
+            shape.groups,
+            shape.stored_width,
+            shape.bits,
+            1 if shape.activation_dtype == "bfloat16" else 0,
+            rows.shape[0],
+            1 if float_output else 0,
+        )
+        return torch.from_numpy(result) if success else None
+    affine = shape.activation_mode == "affine"
     if sparse:
         if shape.activation_bits == 4:
             kernel = (
@@ -486,6 +527,7 @@ def native_raw_rows_bank(layers, rows, *, float_output=False, included=None):
     if len(layers) < 2:
         return None
     shape = layers[0].shape
+    mode = shape.activation_mode
     layer_masks = [layer._buffers["masks"] is not None for layer in layers]
     if layer_masks[0] != (shape.sparsity == "2:4"):
         return None
@@ -496,14 +538,17 @@ def native_raw_rows_bank(layers, rows, *, float_output=False, included=None):
             sparse_layer != (other.sparsity == "2:4")
             or other.activation_mode != shape.activation_mode
             or other.activation_bits != shape.activation_bits
+            or other.activation_dtype != shape.activation_dtype
             or other.inputs != shape.inputs
             or other.groups != shape.groups
             or other.stored_width != shape.stored_width
             or other.bits != shape.bits
         ):
             return None
-    affine = shape.activation_mode == "affine"
-    if any_sparse:
+    affine = mode == "affine"
+    if mode == "min-offset":
+        kernel = _NATIVE_RAW_MIN_OFFSET_BANK
+    elif any_sparse:
         if shape.activation_bits == 4:
             kernel = (
                 _NATIVE_RAW_SPARSE_AFFINE_BANK4
@@ -520,7 +565,7 @@ def native_raw_rows_bank(layers, rows, *, float_output=False, included=None):
         kernel = _NATIVE_RAW_AFFINE_BANK4 if affine else _NATIVE_RAW_BANK4
     else:
         kernel = _NATIVE_RAW_AFFINE_BANK if affine else _NATIVE_RAW_BANK
-    if kernel is None:
+    if kernel is None or (mode == "min-offset" and included is None):
         return None
     try:
         source = _read_buffer(rows)
@@ -531,7 +576,7 @@ def native_raw_rows_bank(layers, rows, *, float_output=False, included=None):
                 _layer_read_buffer(layer, "masks") if sparse_layer else None
                 for layer, sparse_layer in zip(layers, layer_masks, strict=True)
             ]
-            if any_sparse
+            if any_sparse or mode == "min-offset"
             else None
         )
         inclusion = _read_buffer(included) if included is not None else None
@@ -545,6 +590,24 @@ def native_raw_rows_bank(layers, rows, *, float_output=False, included=None):
         )
         for output in outputs
     ]
+    if mode == "min-offset":
+        success = kernel(
+            source,
+            weights,
+            masks,
+            scales,
+            results,
+            outputs,
+            inclusion,
+            shape.inputs,
+            shape.groups,
+            shape.stored_width,
+            rows.shape[0],
+            shape.bits,
+            1 if shape.activation_dtype == "bfloat16" else 0,
+            1 if float_output else 0,
+        )
+        return [torch.from_numpy(result) for result in results] if success else None
     tail = (
         outputs,
         shape.inputs,

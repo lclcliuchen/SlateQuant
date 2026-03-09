@@ -474,54 +474,65 @@ def _native_cpu_products(
     packed = prepared_groups is None and geometry.activation_bits == 4 and dense
     mode = geometry.activation_mode
     single = len(projections) == 1
-    if dense:
-        if single:
+    if mode == "min-offset":
+        raw_kernel = (
+            _cpu._NATIVE_RAW_MIN_OFFSET
+            if single
+            else _cpu._NATIVE_RAW_MIN_OFFSET_BANK
+        )
+        native_quantizer = _cpu._NATIVE_MIN_OFFSET
+        raw_included = included is not None
+    else:
+        if dense:
+            if single:
+                kernels = (
+                    (_cpu._NATIVE_RAW_ROWS4, _cpu._NATIVE_RAW_AFFINE_ROWS4)
+                    if geometry.activation_bits == 4
+                    else (_cpu._NATIVE_RAW_ROWS, _cpu._NATIVE_RAW_AFFINE_ROWS)
+                )
+            else:
+                kernels = (
+                    (_cpu._NATIVE_RAW_BANK4, _cpu._NATIVE_RAW_AFFINE_BANK4)
+                    if geometry.activation_bits == 4
+                    else (_cpu._NATIVE_RAW_BANK, _cpu._NATIVE_RAW_AFFINE_BANK)
+                )
+        elif single:
             kernels = (
-                (_cpu._NATIVE_RAW_ROWS4, _cpu._NATIVE_RAW_AFFINE_ROWS4)
+                (
+                    _cpu._NATIVE_RAW_SPARSE_ROWS4,
+                    _cpu._NATIVE_RAW_SPARSE_AFFINE_ROWS4,
+                )
                 if geometry.activation_bits == 4
-                else (_cpu._NATIVE_RAW_ROWS, _cpu._NATIVE_RAW_AFFINE_ROWS)
+                else (
+                    _cpu._NATIVE_RAW_SPARSE_ROWS,
+                    _cpu._NATIVE_RAW_SPARSE_AFFINE_ROWS,
+                )
             )
         else:
             kernels = (
-                (_cpu._NATIVE_RAW_BANK4, _cpu._NATIVE_RAW_AFFINE_BANK4)
+                (
+                    _cpu._NATIVE_RAW_SPARSE_BANK4,
+                    _cpu._NATIVE_RAW_SPARSE_AFFINE_BANK4,
+                )
                 if geometry.activation_bits == 4
-                else (_cpu._NATIVE_RAW_BANK, _cpu._NATIVE_RAW_AFFINE_BANK)
+                else (
+                    _cpu._NATIVE_RAW_SPARSE_BANK,
+                    _cpu._NATIVE_RAW_SPARSE_AFFINE_BANK,
+                )
             )
-    elif single:
-        kernels = (
-            (
-                _cpu._NATIVE_RAW_SPARSE_ROWS4,
-                _cpu._NATIVE_RAW_SPARSE_AFFINE_ROWS4,
-            )
-            if geometry.activation_bits == 4
-            else (
-                _cpu._NATIVE_RAW_SPARSE_ROWS,
-                _cpu._NATIVE_RAW_SPARSE_AFFINE_ROWS,
-            )
+        symmetric_kernel, affine_kernel = kernels
+        raw_kernel = (
+            symmetric_kernel
+            if mode == "symmetric"
+            else affine_kernel if mode == "affine" else None
         )
-    else:
-        kernels = (
-            (
-                _cpu._NATIVE_RAW_SPARSE_BANK4,
-                _cpu._NATIVE_RAW_SPARSE_AFFINE_BANK4,
-            )
-            if geometry.activation_bits == 4
-            else (
-                _cpu._NATIVE_RAW_SPARSE_BANK,
-                _cpu._NATIVE_RAW_SPARSE_AFFINE_BANK,
-            )
-        )
-    symmetric_kernel, affine_kernel = kernels
-    raw_kernel = (
-        symmetric_kernel
-        if mode == "symmetric"
-        else affine_kernel if mode == "affine" else None
-    )
+        native_quantizer = _cpu._NATIVE_QUANTIZE
+        raw_included = included is None or _cpu._NATIVE_RAW_RESIDUAL
     fused_raw = (
         raw_kernel is not None
-        and _cpu._NATIVE_QUANTIZE is not None
+        and native_quantizer is not None
         and prepared_groups is None
-        and (included is None or _cpu._NATIVE_RAW_RESIDUAL)
+        and raw_included
         and (
             (dense and geometry.sparsity == "dense")
             or (
@@ -1686,13 +1697,20 @@ class PackedProjection(nn.Module):
             )
         else:
             output = None
-            if (
-                not prepared
-                and type(self) is PackedProjection
-                and (included is None or _cpu._NATIVE_RAW_RESIDUAL)
-                and geometry.activation_mode in ("symmetric", "affine")
-                and _cpu._NATIVE_QUANTIZE is not None
-            ):
+            raw_mode = geometry.activation_mode
+            if raw_mode == "min-offset":
+                raw_available = (
+                    _cpu._NATIVE_RAW_MIN_OFFSET is not None
+                    and _cpu._NATIVE_MIN_OFFSET is not None
+                    and included is not None
+                )
+            else:
+                raw_available = (
+                    raw_mode in ("symmetric", "affine")
+                    and _cpu._NATIVE_QUANTIZE is not None
+                    and (included is None or _cpu._NATIVE_RAW_RESIDUAL)
+                )
+            if not prepared and type(self) is PackedProjection and raw_available:
                 row_count = rows.shape[0]
                 if row_count:
                     limit = _cpu.native_row_limit((self,))

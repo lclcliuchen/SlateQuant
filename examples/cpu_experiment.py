@@ -37,6 +37,8 @@ def torch_backend():
         "_NATIVE_RAW_SPARSE_AFFINE_BANK": None,
         "_NATIVE_RAW_SPARSE_BANK4": None,
         "_NATIVE_RAW_SPARSE_AFFINE_BANK4": None,
+        "_NATIVE_RAW_MIN_OFFSET": None,
+        "_NATIVE_RAW_MIN_OFFSET_BANK": None,
     }
     originals = {name: getattr(_cpu, name) for name in overrides}
     try:
@@ -70,6 +72,8 @@ def observe_projections():
         ("_NATIVE_RAW_SPARSE_AFFINE_BANK", "2:4"),
         ("_NATIVE_RAW_SPARSE_BANK4", "2:4"),
         ("_NATIVE_RAW_SPARSE_AFFINE_BANK4", "2:4"),
+        ("_NATIVE_RAW_MIN_OFFSET", "min-offset"),
+        ("_NATIVE_RAW_MIN_OFFSET_BANK", "min-offset-bank"),
     )
     raw_originals = {name: getattr(_cpu, name) for name, _ in raw_names}
 
@@ -122,6 +126,38 @@ def observe_projections():
 
         return project
 
+    def record_min_offset_row(operator):
+        def project(*arguments):
+            result = operator(*arguments)
+            if result is not False:
+                calls.append(
+                    {
+                        "rows": arguments[-2],
+                        "weight_bits": arguments[-4],
+                        "sparsity": "2:4" if arguments[2] is not None else "dense",
+                    }
+                )
+            return result
+
+        return project
+
+    def record_min_offset_bank(operator):
+        def project(*arguments):
+            result = operator(*arguments)
+            if result is not False:
+                rows, bits = arguments[-4], arguments[-3]
+                for mask in arguments[2]:
+                    calls.append(
+                        {
+                            "rows": rows,
+                            "weight_bits": bits,
+                            "sparsity": ("2:4" if mask is not None else "dense"),
+                        }
+                    )
+            return result
+
+        return project
+
     try:
         _cpu._NATIVE_ROWS = {
             bits: record(operator, bits, "dense") for bits, operator in dense.items()
@@ -132,13 +168,15 @@ def observe_projections():
         for name, sparsity in raw_names:
             original = raw_originals[name]
             if original is not None:
-                setattr(
-                    _cpu,
-                    name,
-                    record_bank(original, sparsity)
-                    if "BANK" in name
-                    else record_raw(original, sparsity),
-                )
+                if name == "_NATIVE_RAW_MIN_OFFSET":
+                    wrapper = record_min_offset_row(original)
+                elif name == "_NATIVE_RAW_MIN_OFFSET_BANK":
+                    wrapper = record_min_offset_bank(original)
+                elif "BANK" in name:
+                    wrapper = record_bank(original, sparsity)
+                else:
+                    wrapper = record_raw(original, sparsity)
+                setattr(_cpu, name, wrapper)
         yield calls
     finally:
         _cpu._NATIVE_ROWS, _cpu._NATIVE_SPARSE_ROWS = dense, sparse

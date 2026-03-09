@@ -1259,6 +1259,8 @@ def test_native_sparse_and_dense_projections_share_activation_groups(
 def test_native_sparse_min_offset_batches_use_contiguous_slices_with_offsets(
     monkeypatch, bits, precision, rows, width, inputs
 ):
+    monkeypatch.setattr(_cpu, "_NATIVE_RAW_MIN_OFFSET", None)
+    monkeypatch.setattr(_cpu, "_NATIVE_RAW_MIN_OFFSET_BANK", None)
     rng = torch.Generator().manual_seed(628183)
     layer = PackedProjection.from_weight(
         torch.randn(19, inputs, generator=rng),
@@ -1476,6 +1478,8 @@ def test_native_raw_row_tiles_bound_the_activation_work_buffer(monkeypatch):
 def test_large_native_banks_keep_narrow_dense_work_on_the_portable_path(
     monkeypatch, inputs, layouts, output_widths, use_native
 ):
+    monkeypatch.setattr(_cpu, "_NATIVE_RAW_MIN_OFFSET", None)
+    monkeypatch.setattr(_cpu, "_NATIVE_RAW_MIN_OFFSET_BANK", None)
     rows = 35
     rng = torch.Generator().manual_seed(6810)
     values = torch.randn(rows, inputs, generator=rng)
@@ -1558,6 +1562,8 @@ def test_native_quantizer_is_shared_by_prepare_and_raw_banks(
         "_NATIVE_RAW_SPARSE_AFFINE_BANK",
         "_NATIVE_RAW_SPARSE_BANK4",
         "_NATIVE_RAW_SPARSE_AFFINE_BANK4",
+        "_NATIVE_RAW_MIN_OFFSET",
+        "_NATIVE_RAW_MIN_OFFSET_BANK",
     ):
         monkeypatch.setattr(_cpu, name, None)
     rng = torch.Generator().manual_seed(1861)
