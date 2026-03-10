@@ -1624,7 +1624,7 @@ class PackedProjection(nn.Module):
         buffers = self._buffers
         geometry = self.shape
         prepared = isinstance(activations, PreparedActivations)
-        device = self._execution_device(validate_cpu=prepared)
+        device = self._execution_device()
         residual_columns_buffer = buffers["residual_columns"]
         residual_count = residual_columns_buffer.numel()
         fused = (
@@ -1762,9 +1762,10 @@ def run_projections(
 
     Results follow the input mapping's order. CPU execution shares activation
     groups and joins eligible dense products within bounded weight and dot tiles.
-    Raw CPU calls validate activation-layout compatibility; prepared calls also
-    validate every packed projection layout before execution.
-    CUDA shares one prepared input between individual launches.
+    CPU calls validate activation-layout compatibility and defer packed-buffer
+    validation to kernel execution; prepare_activations validates packed CPU
+    layouts when a snapshot is created. CUDA validates every packed layout
+    before execution and shares one prepared input between individual launches.
     """
     if not isinstance(projections, Mapping) or not projections:
         raise ValueError(
@@ -1788,7 +1789,7 @@ def run_projections(
         if not isinstance(layer, PackedProjection):
             raise TypeError(f"Projection {name!r} must be a PackedProjection")
         try:
-            device = layer._execution_device(validate_cpu=prepared)
+            device = layer._execution_device()
             if layout is not None and device != layout.device:
                 raise ValueError(
                     "Prepared activations must be on the projection device"
