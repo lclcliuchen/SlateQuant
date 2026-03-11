@@ -453,9 +453,27 @@ def test_native_min_offset_preserves_signed_zero_fallback_and_checks_aliases(
         np.testing.assert_array_equal(observed, expected)
 
 
-@pytest.mark.parametrize("rows", [63, 64, 65])
+def test_native_min_offset_rejects_nonfinite_source_before_narrowing():
+    # Source finiteness takes precedence even when an earlier group overflows.
+    values = np.ones((1, 32), dtype=np.float32)
+    values[0, 0] = 70000.0
+    values[0, 20] = np.nan
+    included = np.ones(32, dtype=np.bool_)
+    codes, scales, zeros = _quantization_outputs(values, 16, 4, True)
+    minimums = np.full_like(scales, 23.0)
+    outputs = codes, scales, zeros, minimums
+    original = tuple(array.copy() for array in outputs)
+    with pytest.raises(ValueError, match="^Activations must be finite in float32$"):
+        native.quantize_min_offset(
+            values, included, *outputs, 1, 32, 2, 16, 4, False
+        )
+    for observed, expected in zip(outputs, original, strict=True):
+        np.testing.assert_array_equal(observed, expected)
+
+
+@pytest.mark.parametrize("rows", [511, 512, 513])
 def test_native_min_offset_metadata_preserves_group_order_and_atomic_validation(rows):
-    # Sixteen groups per row exercise both sides of the 1024-entry cache.
+    # Sixteen groups per row exercise both sides of the 8192-entry cache.
     inputs, groups, width = 63, 16, 4
     grid = np.arange(rows)[:, None] + np.arange(groups)
     expected_scales = (1 + grid % 3).astype(np.float32)

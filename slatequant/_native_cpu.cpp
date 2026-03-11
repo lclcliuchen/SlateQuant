@@ -1072,6 +1072,10 @@ PyObject *project_raw_min_offset_row_typed(
   const auto status = slatequant::cpu::quantize_min_offset_rows<BFloat, Bits>(
       grouping, inclusion.data<const std::uint8_t>(), minimums,
       packed_activation);
+  if (status == slatequant::cpu::MinOffsetStatus::InvalidSource) {
+    PyErr_SetString(PyExc_ValueError, "Activations must be finite in float32");
+    return nullptr;
+  }
   if (status == slatequant::cpu::MinOffsetStatus::Invalid) {
     PyErr_Format(PyExc_ValueError,
                  "Min-offset activations must stay finite in %s",
@@ -1175,12 +1179,6 @@ PyObject *project_raw_min_offset_row(PyObject *, PyObject *arguments) {
                     "zero padding");
     return nullptr;
   }
-  if (!slatequant::cpu::finite_activations(
-          source.data<const float>(),
-          std::size_t(rows) * std::size_t(inputs))) {
-    PyErr_SetString(PyExc_ValueError, "Activations must be finite in float32");
-    return nullptr;
-  }
   const Buffer *mask_buffer = sparse ? &mask_codes : nullptr;
   if (bfloat) {
     if (bits == 4) {
@@ -1242,6 +1240,10 @@ PyObject *project_raw_min_offset_bank_typed(
   const auto status = slatequant::cpu::quantize_min_offset_rows<BFloat, Bits>(
       grouping, inclusion.data<const std::uint8_t>(), minimums,
       packed_activation);
+  if (status == slatequant::cpu::MinOffsetStatus::InvalidSource) {
+    PyErr_SetString(PyExc_ValueError, "Activations must be finite in float32");
+    return nullptr;
+  }
   if (status == slatequant::cpu::MinOffsetStatus::Invalid) {
     PyErr_Format(PyExc_ValueError,
                  "Min-offset activations must stay finite in %s",
@@ -1431,12 +1433,6 @@ PyObject *project_raw_min_offset_bank(PyObject *, PyObject *arguments) {
         return nullptr;
       }
     }
-  }
-  if (!slatequant::cpu::finite_activations(
-          source.data<const float>(),
-          std::size_t(rows) * std::size_t(inputs))) {
-    PyErr_SetString(PyExc_ValueError, "Activations must be finite in float32");
-    return nullptr;
   }
   const bool packed_activation = dense_all && bits == 4;
   if (bfloat) {
@@ -1651,13 +1647,6 @@ PyObject *quantize_min_offset(PyObject *, PyObject *arguments) {
                                     &result_minimums})) {
     return nullptr;
   }
-  if (!slatequant::cpu::finite_activations(
-          source.data<const float>(),
-          std::size_t(rows) * std::size_t(inputs))) {
-    PyErr_SetString(PyExc_ValueError, "Activations must be finite in float32");
-    return nullptr;
-  }
-
   const slatequant::cpu::ActivationQuantization grouping{
       source.data<const float>(),  result_codes.data<std::uint8_t>(),
       result_scales.data<float>(), result_shifts.data<std::int32_t>(),
@@ -1670,6 +1659,10 @@ PyObject *quantize_min_offset(PyObject *, PyObject *arguments) {
                                    grouping, inclusion, offsets, bits, packed)
                              : quantize_min_offset_rows<false>(
                                    grouping, inclusion, offsets, bits, packed);
+  if (status == slatequant::cpu::MinOffsetStatus::InvalidSource) {
+    PyErr_SetString(PyExc_ValueError, "Activations must be finite in float32");
+    return nullptr;
+  }
   if (status == slatequant::cpu::MinOffsetStatus::Invalid) {
     PyErr_Format(PyExc_ValueError,
                  "Min-offset activations must stay finite in %s",

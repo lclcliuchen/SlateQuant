@@ -207,3 +207,36 @@ def test_fused_raw_min_offset_rejects_nonfinite_narrowing():
         ValueError, match="^Min-offset activations must stay finite in float16$"
     ):
         layer(values)
+
+
+def test_fused_raw_min_offset_rejects_nonfinite_source():
+    layer = PackedProjection.from_weight(
+        torch.eye(17),
+        bits=4,
+        group_size=16,
+        activation_mode="min-offset",
+    )
+    values = torch.ones((1, 17))
+    values[0, 1] = float("nan")
+    with pytest.raises(
+        ValueError, match="^Activations must be finite in float32$"
+    ):
+        layer(values)
+
+
+def test_fused_raw_min_offset_bank_rejects_nonfinite_source():
+    layers = {
+        name: PackedProjection.from_weight(
+            torch.eye(17),
+            bits=4,
+            group_size=16,
+            activation_mode="min-offset",
+        )
+        for name in ("query", "key")
+    }
+    values = torch.ones((1, 17))
+    values[0, 1] = float("inf")
+    with pytest.raises(
+        ValueError, match="^Activations must be finite in float32$"
+    ):
+        run_projections(layers, values)

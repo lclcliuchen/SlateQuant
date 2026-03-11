@@ -60,11 +60,17 @@ inline uint32x4_t active_four(uint16x4_t lanes) {
   return vcgtq_u32(vmovl_u16(lanes), vdupq_n_u32(0));
 }
 
+template <bool CheckFinite>
 inline void update_range(float32x4_t &lower, float32x4_t &upper,
-                         float32x4_t values, uint32x4_t active) {
+                         float32x4_t values, uint32x4_t active,
+                         uint32x4_t &largest_bits) {
   constexpr auto inf = std::numeric_limits<float>::infinity();
   lower = vminq_f32(lower, vbslq_f32(active, values, vdupq_n_f32(inf)));
   upper = vmaxq_f32(upper, vbslq_f32(active, values, vdupq_n_f32(-inf)));
+  if constexpr (CheckFinite) {
+    largest_bits =
+        vmaxq_u32(largest_bits, vshlq_n_u32(vreinterpretq_u32_f32(values), 1));
+  }
 }
 
 template <bool BFloat, int Bits>
@@ -82,37 +88,56 @@ inline int16x4_t min_offset_four(float32x4_t values, uint32x4_t active,
 }
 #endif
 
-template <bool BFloat>
-inline RowRange narrowed_range(const float *values,
-                               const std::uint8_t *included, int live) {
+struct NarrowedRange {
+  RowRange range;
+  bool finite = true;
+};
+
+template <bool BFloat, bool CheckFinite = false>
+inline NarrowedRange narrowed_range(const float *values,
+                                    const std::uint8_t *included, int live) {
   constexpr auto inf = std::numeric_limits<float>::infinity();
   RowRange range{inf, -inf};
+  bool finite = true;
   int lane = 0;
 #if defined(__aarch64__) && defined(__ARM_NEON)
+  // Track source finiteness alongside the extrema so min-offset validation
+  // does not need a separate pass over the activation rows.
+  constexpr std::uint32_t first_nonfinite = 0xff000000U;
   auto lower = vdupq_n_f32(inf);
   auto upper = vdupq_n_f32(-inf);
+  auto largest_bits = vdupq_n_u32(0);
   for (; lane + 8 <= live; lane += 8) {
     const auto mask = vmovl_u8(vld1_u8(included + lane));
-    update_range(lower, upper, vld1q_f32(values + lane),
-                 active_four(vget_low_u16(mask)));
-    update_range(lower, upper, vld1q_f32(values + lane + 4),
-                 active_four(vget_high_u16(mask)));
+    update_range<CheckFinite>(lower, upper, vld1q_f32(values + lane),
+                              active_four(vget_low_u16(mask)), largest_bits);
+    update_range<CheckFinite>(
+        lower, upper, vld1q_f32(values + lane + 4),
+        active_four(vget_high_u16(mask)), largest_bits);
   }
   range = {vminvq_f32(lower), vmaxvq_f32(upper)};
+  if constexpr (CheckFinite) {
+    finite = vmaxvq_u32(largest_bits) < first_nonfinite;
+  }
 #endif
   for (; lane < live; ++lane) {
+    const auto value = values[lane];
+    if constexpr (CheckFinite) {
+      if (!std::isfinite(value)) {
+        finite = false;
+      }
+    }
     if (included[lane]) {
-      const auto value = values[lane];
       range.lower = std::min(range.lower, value);
       range.upper = std::max(range.upper, value);
     }
   }
   if (range.lower == inf && range.upper == -inf) {
-    return {};
+    return {{}, finite};
   }
   // Narrowing preserves the order of active values. Validate signed zero ties
   // after both extrema have been converted to the requested precision.
-  return {narrow<BFloat>(range.lower), narrow<BFloat>(range.upper)};
+  return {{narrow<BFloat>(range.lower), narrow<BFloat>(range.upper)}, finite};
 }
 
 template <bool BFloat>
@@ -175,7 +200,7 @@ inline void write_min_offset_group(const float *values,
   }
 }
 
-enum class MinOffsetStatus { Success, Invalid, SignedZeroTie };
+enum class MinOffsetStatus { Success, Invalid, InvalidSource, SignedZeroTie };
 
 template <bool BFloat, int Bits>
 MinOffsetStatus quantize_min_offset_rows(const ActivationQuantization &input,
@@ -189,53 +214,74 @@ MinOffsetStatus quantize_min_offset_rows(const ActivationQuantization &input,
     float minimum;
     float scale;
   };
-  constexpr std::size_t max_cached_groups = 1024;
+  // Keep one bounded cache (64 KiB) large enough for common row tiles.
+  constexpr std::size_t max_cached_groups = 8192;
   std::array<GroupMetadata, max_cached_groups> cache;
   const bool use_cache =
       input.rows != 0 && input.groups <= max_cached_groups / input.rows;
   bool ambiguous = false;
-  // Check every group before writing any outputs. Reuse the validated metadata
-  // when it fits in the bounded cache.
-  for (const bool output : {false, true}) {
-    for (std::size_t row = 0; row < input.rows; ++row) {
-      for (std::size_t group = 0; group < input.groups; ++group) {
-        const auto index = row * input.groups + group;
-        const auto offset = group * width;
-        const auto live = int(std::min(width, input.inputs - offset));
-        const auto *values = input.values + row * input.inputs + offset;
-        const auto *mask = included + offset;
-        GroupMetadata group_metadata;
-        if (output && use_cache) {
-          group_metadata = cache[index];
-        } else {
-          const auto range = narrowed_range<BFloat>(values, mask, live);
-          const auto span = range.upper - range.lower;
-          const auto scale = narrow<BFloat>(std::max(span / limit, 1e-6F));
-          group_metadata = {range.lower, scale};
-          if (!output) {
-            if (!std::isfinite(range.lower) || !std::isfinite(range.upper) ||
-                !std::isfinite(scale) ||
-                !std::isfinite(narrow<BFloat>(narrow<BFloat>(span) / scale))) {
-              return MinOffsetStatus::Invalid;
-            }
-            ambiguous |=
-                ambiguous_zero<BFloat>(values, mask, live, range.lower);
-            if (use_cache) {
-              cache[index] = group_metadata;
-            }
-            continue;
-          }
-        }
-        minimums[index] = group_metadata.minimum;
-        input.scales[index] = group_metadata.scale;
-        input.zero_points[index] = -shift;
-        write_min_offset_group<BFloat, Bits>(
-            values, mask, live, input.width, packed, group_metadata.minimum,
-            group_metadata.scale, input.codes + index * code_width);
+  bool invalid = false;
+  bool source_invalid = false;
+  // Validate every group before writing any output, reusing metadata when it
+  // fits in the bounded cache. Source finiteness is collected in this pass.
+  for (std::size_t row = 0; row < input.rows; ++row) {
+    for (std::size_t group = 0; group < input.groups; ++group) {
+      const auto index = row * input.groups + group;
+      const auto offset = group * width;
+      const auto live = int(std::min(width, input.inputs - offset));
+      const auto *values = input.values + row * input.inputs + offset;
+      const auto *mask = included + offset;
+      const auto narrowed = narrowed_range<BFloat, true>(values, mask, live);
+      if (!narrowed.finite) {
+        source_invalid = true;
+        continue;
+      }
+      const auto range = narrowed.range;
+      const auto span = range.upper - range.lower;
+      const auto scale = narrow<BFloat>(std::max(span / limit, 1e-6F));
+      if (!std::isfinite(range.lower) || !std::isfinite(range.upper) ||
+          !std::isfinite(scale) ||
+          !std::isfinite(narrow<BFloat>(narrow<BFloat>(span) / scale))) {
+        invalid = true;
+        continue;
+      }
+      ambiguous |= ambiguous_zero<BFloat>(values, mask, live, range.lower);
+      if (use_cache) {
+        cache[index] = {range.lower, scale};
       }
     }
-    if (ambiguous) {
-      return MinOffsetStatus::SignedZeroTie;
+  }
+  if (source_invalid) {
+    return MinOffsetStatus::InvalidSource;
+  }
+  if (invalid) {
+    return MinOffsetStatus::Invalid;
+  }
+  if (ambiguous) {
+    return MinOffsetStatus::SignedZeroTie;
+  }
+  for (std::size_t row = 0; row < input.rows; ++row) {
+    for (std::size_t group = 0; group < input.groups; ++group) {
+      const auto index = row * input.groups + group;
+      const auto offset = group * width;
+      const auto live = int(std::min(width, input.inputs - offset));
+      const auto *values = input.values + row * input.inputs + offset;
+      const auto *mask = included + offset;
+      GroupMetadata group_metadata;
+      if (use_cache) {
+        group_metadata = cache[index];
+      } else {
+        const auto range = narrowed_range<BFloat>(values, mask, live).range;
+        const auto span = range.upper - range.lower;
+        group_metadata = {
+            range.lower, narrow<BFloat>(std::max(span / limit, 1e-6F))};
+      }
+      minimums[index] = group_metadata.minimum;
+      input.scales[index] = group_metadata.scale;
+      input.zero_points[index] = -shift;
+      write_min_offset_group<BFloat, Bits>(
+          values, mask, live, input.width, packed, group_metadata.minimum,
+          group_metadata.scale, input.codes + index * code_width);
     }
   }
   return MinOffsetStatus::Success;
