@@ -175,18 +175,16 @@ inline void quantize_group(const float *values, int live, int width,
 
   int index = 0;
 #if defined(__aarch64__) && defined(__ARM_NEON)
-  if constexpr (!Affine) {
-    for (; index + 8 <= live; index += 8) {
-      const auto first = quantize_four<false>(vld1q_f32(values + index), scale,
-                                              zero, shift, limit);
-      const auto second = quantize_four<false>(vld1q_f32(values + index + 4),
-                                               scale, zero, shift, limit);
-      const auto lanes = vmovn_s16(vcombine_s16(first, second));
-      if constexpr (Packed) {
-        store_eight_a4(codes + index / 2, lanes);
-      } else {
-        vst1_u8(codes + index, vreinterpret_u8_s8(lanes));
-      }
+  for (; index + 8 <= live; index += 8) {
+    const auto first = quantize_four<Affine>(vld1q_f32(values + index), scale,
+                                             zero, shift, limit);
+    const auto second = quantize_four<Affine>(
+        vld1q_f32(values + index + 4), scale, zero, shift, limit);
+    const auto lanes = vmovn_s16(vcombine_s16(first, second));
+    if constexpr (Packed) {
+      store_eight_a4(codes + index / 2, lanes);
+    } else {
+      vst1_u8(codes + index, vreinterpret_u8_s8(lanes));
     }
   }
   for (; index + 4 <= live; index += 4) {
