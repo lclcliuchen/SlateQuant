@@ -155,15 +155,14 @@ bool raw_residual_columns(const Buffer &mask, Py_ssize_t inputs,
 }
 
 template <bool Affine, bool Packed, int Bits>
-inline void quantize_raw_groups(
+inline bool quantize_raw_groups(
     const slatequant::cpu::ActivationQuantization &grouping,
     const slatequant::cpu::ZeroedColumns *residuals) {
   if (residuals != nullptr) {
-    slatequant::cpu::quantize_rows<Affine, Packed, Bits, true>(grouping,
-                                                               residuals);
-  } else {
-    slatequant::cpu::quantize_rows<Affine, Packed, Bits>(grouping);
+    return slatequant::cpu::quantize_rows<Affine, Packed, Bits, true>(
+        grouping, residuals);
   }
+  return slatequant::cpu::quantize_rows<Affine, Packed, Bits>(grouping);
 }
 
 template <bool PackedWeight, bool Sparse = false>
@@ -483,12 +482,6 @@ PyObject *project_raw_sparse_activation_row(PyObject *, PyObject *arguments) {
                     "zero padding");
     return nullptr;
   }
-  if (!slatequant::cpu::finite_activations(
-          source.data<const float>(),
-          std::size_t(rows) * std::size_t(inputs))) {
-    PyErr_SetString(PyExc_ValueError, "Activations must be finite in float32");
-    return nullptr;
-  }
   slatequant::cpu::ZeroedColumns residuals;
   if (included != Py_None &&
       !raw_residual_columns(inclusion, inputs, width, residuals)) {
@@ -520,8 +513,11 @@ PyObject *project_raw_sparse_activation_row(PyObject *, PyObject *arguments) {
       std::size_t(groups),
       int(width),
   };
-  quantize_raw_groups<Affine, false, ActivationBits>(
-      grouping, residuals.count ? &residuals : nullptr);
+  if (!quantize_raw_groups<Affine, false, ActivationBits>(
+          grouping, residuals.count ? &residuals : nullptr)) {
+    PyErr_SetString(PyExc_ValueError, "Activations must be finite in float32");
+    return nullptr;
+  }
   const slatequant::cpu::RowProjection row{
       codes,
       weight_codes.data<const std::uint8_t>(),
@@ -588,12 +584,6 @@ PyObject *project_raw_activation_row(PyObject *, PyObject *arguments) {
     PyErr_SetString(PyExc_ValueError, "The result buffer overlaps an input");
     return nullptr;
   }
-  if (!slatequant::cpu::finite_activations(
-          source.data<const float>(),
-          std::size_t(rows) * std::size_t(inputs))) {
-    PyErr_SetString(PyExc_ValueError, "Activations must be finite in float32");
-    return nullptr;
-  }
   slatequant::cpu::ZeroedColumns residuals;
   if (included != Py_None &&
       !raw_residual_columns(inclusion, inputs, width, residuals)) {
@@ -628,8 +618,11 @@ PyObject *project_raw_activation_row(PyObject *, PyObject *arguments) {
       std::size_t(groups),
       int(width),
   };
-  quantize_raw_groups<Affine, packed_activation, ActivationBits>(
-      grouping, residuals.count ? &residuals : nullptr);
+  if (!quantize_raw_groups<Affine, packed_activation, ActivationBits>(
+          grouping, residuals.count ? &residuals : nullptr)) {
+    PyErr_SetString(PyExc_ValueError, "Activations must be finite in float32");
+    return nullptr;
+  }
   const slatequant::cpu::RowProjection row{
       codes,
       weight_codes.data<const std::uint8_t>(),
@@ -760,12 +753,6 @@ PyObject *project_raw_activation_bank(PyObject *, PyObject *arguments) {
       }
     }
   }
-  if (!slatequant::cpu::finite_activations(
-          source.data<const float>(),
-          std::size_t(rows) * std::size_t(inputs))) {
-    PyErr_SetString(PyExc_ValueError, "Activations must be finite in float32");
-    return nullptr;
-  }
   slatequant::cpu::ZeroedColumns residuals;
   if (included != Py_None &&
       !raw_residual_columns(inclusion, inputs, width, residuals)) {
@@ -800,8 +787,11 @@ PyObject *project_raw_activation_bank(PyObject *, PyObject *arguments) {
       std::size_t(groups),
       int(width),
   };
-  quantize_raw_groups<Affine, packed_activation, ActivationBits>(
-      grouping, residuals.count ? &residuals : nullptr);
+  if (!quantize_raw_groups<Affine, packed_activation, ActivationBits>(
+          grouping, residuals.count ? &residuals : nullptr)) {
+    PyErr_SetString(PyExc_ValueError, "Activations must be finite in float32");
+    return nullptr;
+  }
   for (Py_ssize_t index = 0; index < count; ++index) {
     const auto outputs_count = layer_outputs[std::size_t(index)];
     const slatequant::cpu::RowProjection row{
@@ -963,12 +953,6 @@ PyObject *project_raw_sparse_activation_bank(PyObject *, PyObject *arguments) {
       }
     }
   }
-  if (!slatequant::cpu::finite_activations(
-          source.data<const float>(),
-          std::size_t(rows) * std::size_t(inputs))) {
-    PyErr_SetString(PyExc_ValueError, "Activations must be finite in float32");
-    return nullptr;
-  }
   slatequant::cpu::ZeroedColumns residuals;
   if (included != Py_None &&
       !raw_residual_columns(inclusion, inputs, width, residuals)) {
@@ -1000,8 +984,11 @@ PyObject *project_raw_sparse_activation_bank(PyObject *, PyObject *arguments) {
       std::size_t(groups),
       int(width),
   };
-  quantize_raw_groups<Affine, false, ActivationBits>(
-      grouping, residuals.count ? &residuals : nullptr);
+  if (!quantize_raw_groups<Affine, false, ActivationBits>(
+          grouping, residuals.count ? &residuals : nullptr)) {
+    PyErr_SetString(PyExc_ValueError, "Activations must be finite in float32");
+    return nullptr;
+  }
   for (Py_ssize_t index = 0; index < count; ++index) {
     const auto outputs_count = layer_outputs[std::size_t(index)];
     const slatequant::cpu::RowProjection row{
@@ -1460,19 +1447,19 @@ PyObject *project_raw_min_offset_bank(PyObject *, PyObject *arguments) {
 }
 
 template <bool Affine, bool ZeroResiduals = false>
-void quantize_rows(const slatequant::cpu::ActivationQuantization &grouping,
+bool quantize_rows(const slatequant::cpu::ActivationQuantization &grouping,
                    int bits, bool packed,
                    const slatequant::cpu::ZeroedColumns *columns = nullptr) {
   if (packed) {
-    slatequant::cpu::quantize_rows<Affine, true, 4, ZeroResiduals>(grouping,
-                                                                   columns);
-  } else if (bits == 4) {
-    slatequant::cpu::quantize_rows<Affine, false, 4, ZeroResiduals>(grouping,
-                                                                    columns);
-  } else {
-    slatequant::cpu::quantize_rows<Affine, false, 8, ZeroResiduals>(grouping,
-                                                                    columns);
+    return slatequant::cpu::quantize_rows<Affine, true, 4, ZeroResiduals>(
+        grouping, columns);
   }
+  if (bits == 4) {
+    return slatequant::cpu::quantize_rows<Affine, false, 4, ZeroResiduals>(
+        grouping, columns);
+  }
+  return slatequant::cpu::quantize_rows<Affine, false, 8, ZeroResiduals>(
+      grouping, columns);
 }
 
 bool activation_geometry(Py_ssize_t rows, Py_ssize_t inputs, Py_ssize_t groups,
@@ -1548,13 +1535,6 @@ PyObject *quantize_activations(PyObject *, PyObject *arguments) {
           {&source, &mask, &result_codes, &result_scales, &result_shifts})) {
     return nullptr;
   }
-  if (!slatequant::cpu::finite_activations(
-          source.data<const float>(),
-          std::size_t(rows) * std::size_t(inputs))) {
-    PyErr_SetString(PyExc_ValueError, "Activations must be finite in float32");
-    return nullptr;
-  }
-
   slatequant::cpu::ZeroedColumns residuals;
   if (included != Py_None) {
     const auto *keep = mask.data<const std::uint8_t>();
@@ -1578,14 +1558,19 @@ PyObject *quantize_activations(PyObject *, PyObject *arguments) {
       std::size_t(rows),           std::size_t(inputs),
       std::size_t(groups),         int(width),
   };
+  bool valid;
   if (residuals.count && affine) {
-    quantize_rows<true, true>(grouping, bits, packed, &residuals);
+    valid = quantize_rows<true, true>(grouping, bits, packed, &residuals);
   } else if (residuals.count) {
-    quantize_rows<false, true>(grouping, bits, packed, &residuals);
+    valid = quantize_rows<false, true>(grouping, bits, packed, &residuals);
   } else if (affine) {
-    quantize_rows<true>(grouping, bits, packed);
+    valid = quantize_rows<true>(grouping, bits, packed);
   } else {
-    quantize_rows<false>(grouping, bits, packed);
+    valid = quantize_rows<false>(grouping, bits, packed);
+  }
+  if (!valid) {
+    PyErr_SetString(PyExc_ValueError, "Activations must be finite in float32");
+    return nullptr;
   }
   Py_RETURN_NONE;
 }

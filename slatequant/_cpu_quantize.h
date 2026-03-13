@@ -28,6 +28,7 @@ struct ActivationQuantization {
 
 inline constexpr std::size_t MaxZeroedColumns = 32;
 inline constexpr int MaxZeroedGroupWidth = 512;
+inline constexpr std::size_t MaxCachedGroupMetadata = 8192;
 
 struct ZeroedColumns {
   std::array<std::size_t, MaxZeroedColumns> positions;
@@ -89,13 +90,21 @@ struct RowRange {
   float upper = 0.0F;
 };
 
-template <bool Affine>
-inline RowRange activation_range(const float *values, int width) {
+struct ActivationRange {
   RowRange range;
+  bool finite = true;
+};
+
+template <bool Affine, bool CheckFinite = false>
+inline ActivationRange activation_range(const float *values, int width) {
+  RowRange range;
+  bool finite = true;
   int index = 0;
 #if defined(__aarch64__) && defined(__ARM_NEON)
+  constexpr std::uint32_t first_nonfinite = 0xff000000U;
   auto lower = vdupq_n_f32(0.0F);
   auto upper = vdupq_n_f32(0.0F);
+  auto largest_bits = vdupq_n_u32(0);
   for (; index + 4 <= width; index += 4) {
     const auto input = vld1q_f32(values + index);
     if constexpr (Affine) {
@@ -104,21 +113,34 @@ inline RowRange activation_range(const float *values, int width) {
     } else {
       upper = vmaxq_f32(upper, vabsq_f32(input));
     }
+    if constexpr (CheckFinite) {
+      largest_bits =
+          vmaxq_u32(largest_bits, vshlq_n_u32(vreinterpretq_u32_f32(input), 1));
+    }
   }
   if constexpr (Affine) {
     range.lower = vminvq_f32(lower);
   }
   range.upper = vmaxvq_f32(upper);
+  if constexpr (CheckFinite) {
+    finite = vmaxvq_u32(largest_bits) < first_nonfinite;
+  }
 #endif
   for (; index < width; ++index) {
+    const auto value = values[index];
+    if constexpr (CheckFinite) {
+      if (!std::isfinite(value)) {
+        finite = false;
+      }
+    }
     if constexpr (Affine) {
-      range.lower = std::min(range.lower, values[index]);
-      range.upper = std::max(range.upper, values[index]);
+      range.lower = std::min(range.lower, value);
+      range.upper = std::max(range.upper, value);
     } else {
-      range.upper = std::max(range.upper, std::fabs(values[index]));
+      range.upper = std::max(range.upper, std::fabs(value));
     }
   }
-  return range;
+  return {range, finite};
 }
 
 #if defined(__aarch64__) && defined(__ARM_NEON)
@@ -152,27 +174,38 @@ inline void store_eight_a4(std::uint8_t *codes, int8x8_t values) {
 }
 #endif
 
-template <bool Affine, bool Packed, int Bits>
-inline void quantize_group(const float *values, int live, int width,
-                           std::uint8_t *codes, float &scale,
-                           std::int32_t *zero_point) {
+struct GroupMetadata {
+  float scale;
+  std::int32_t zero;
+};
+
+template <bool Affine, int Bits>
+inline GroupMetadata quantization_metadata(const RowRange &range) {
   constexpr int shift = 1 << (Bits - 1);
   constexpr int limit = Affine ? 2 * shift - 1 : shift - 1;
   constexpr float smallest = std::numeric_limits<float>::min();
-  const auto range = activation_range<Affine>(values, live);
-  int zero = shift;
-  scale = 1.0F;
+  GroupMetadata metadata{1.0F, shift};
   if constexpr (Affine) {
     if (range.upper != range.lower) {
       const auto span = double(range.upper) - range.lower;
-      scale = float(std::max(span / limit, double(smallest)));
-      zero = round_bounded(-double(range.lower) / scale, limit);
+      metadata.scale = float(std::max(span / limit, double(smallest)));
+      metadata.zero =
+          round_bounded(-double(range.lower) / metadata.scale, limit);
     }
-    *zero_point = zero - shift;
   } else if (range.upper != 0.0F) {
-    scale = std::max(range.upper / limit, smallest);
+    metadata.scale = std::max(range.upper / limit, smallest);
   }
+  return metadata;
+}
 
+template <bool Affine, bool Packed, int Bits>
+inline void write_quantized_group(const float *values, int live, int width,
+                                  std::uint8_t *codes,
+                                  const GroupMetadata &metadata) {
+  constexpr int shift = 1 << (Bits - 1);
+  constexpr int limit = Affine ? 2 * shift - 1 : shift - 1;
+  const auto scale = metadata.scale;
+  const int zero = metadata.zero;
   int index = 0;
 #if defined(__aarch64__) && defined(__ARM_NEON)
   for (; index + 8 <= live; index += 8) {
@@ -224,15 +257,96 @@ inline void quantize_group(const float *values, int live, int width,
   }
 }
 
+template <bool ZeroResiduals>
+inline const float *prepare_group_values(const float *values, int live,
+                                         std::size_t start,
+                                         const ZeroedColumns *columns,
+                                         std::size_t &residual,
+                                         float *scratch) {
+  if constexpr (!ZeroResiduals) {
+    return values;
+  } else {
+    const auto stop = start + std::size_t(live);
+    if (residual < columns->count && columns->positions[residual] < stop) {
+      std::copy_n(values, live, scratch);
+      do {
+        scratch[columns->positions[residual] - start] = 0.0F;
+        ++residual;
+      } while (residual < columns->count &&
+               columns->positions[residual] < stop);
+      return scratch;
+    }
+    return values;
+  }
+}
+
 template <bool Affine, bool Packed, int Bits = Packed ? 4 : 8,
           bool ZeroResiduals = false>
-inline void quantize_rows(const ActivationQuantization &input,
+inline bool quantize_rows(const ActivationQuantization &input,
                           const ZeroedColumns *columns = nullptr) {
   static_assert(Bits == 4 || Bits == 8);
   static_assert(!Packed || Bits == 4);
   const auto width = std::size_t(input.width);
   const auto code_width = Packed ? (width + 1) / 2 : width;
   std::array<float, ZeroResiduals ? MaxZeroedGroupWidth : 0> scratch;
+  const auto group_count = input.rows * input.groups;
+  const bool use_cache = group_count <= MaxCachedGroupMetadata;
+  if (use_cache) {
+    std::array<GroupMetadata, MaxCachedGroupMetadata> cache;
+    // Validate every source value and compute group metadata before any writes.
+    for (std::size_t row = 0; row < input.rows; ++row) {
+      std::size_t residual = 0;
+      for (std::size_t group = 0; group < input.groups; ++group) {
+        const auto index = row * input.groups + group;
+        const auto start = group * width;
+        const auto live = int(std::min(width, input.inputs - start));
+        const auto *values = input.values + row * input.inputs + start;
+        if constexpr (ZeroResiduals) {
+          if (residual < columns->count &&
+              columns->positions[residual] < start + std::size_t(live)) {
+            if (!finite_activations(values, std::size_t(live))) {
+              return false;
+            }
+            const auto *prepared = prepare_group_values<true>(
+                values, live, start, columns, residual, scratch.data());
+            const auto range = activation_range<Affine>(prepared, live);
+            cache[index] = quantization_metadata<Affine, Bits>(range.range);
+            continue;
+          }
+        }
+        const auto range = activation_range<Affine, true>(values, live);
+        if (!range.finite) {
+          return false;
+        }
+        cache[index] = quantization_metadata<Affine, Bits>(range.range);
+      }
+    }
+    constexpr int shift = 1 << (Bits - 1);
+    for (std::size_t row = 0; row < input.rows; ++row) {
+      std::size_t residual = 0;
+      for (std::size_t group = 0; group < input.groups; ++group) {
+        const auto index = row * input.groups + group;
+        const auto start = group * width;
+        const auto live = int(std::min(width, input.inputs - start));
+        const auto *values = input.values + row * input.inputs + start;
+        const auto *prepared = prepare_group_values<ZeroResiduals>(
+            values, live, start, columns, residual, scratch.data());
+        const auto &metadata = cache[index];
+        input.scales[index] = metadata.scale;
+        if constexpr (Affine) {
+          input.zero_points[index] = metadata.zero - shift;
+        }
+        write_quantized_group<Affine, Packed, Bits>(
+            prepared, live, input.width, input.codes + index * code_width,
+            metadata);
+      }
+    }
+    return true;
+  }
+  if (!finite_activations(input.values, input.rows * input.inputs)) {
+    return false;
+  }
+  constexpr int shift = 1 << (Bits - 1);
   for (std::size_t row = 0; row < input.rows; ++row) {
     std::size_t residual = 0;
     for (std::size_t group = 0; group < input.groups; ++group) {
@@ -240,23 +354,21 @@ inline void quantize_rows(const ActivationQuantization &input,
       const auto start = group * width;
       const auto live = int(std::min(width, input.inputs - start));
       const auto *values = input.values + row * input.inputs + start;
-      if constexpr (ZeroResiduals) {
-        const auto stop = start + std::size_t(live);
-        if (residual < columns->count && columns->positions[residual] < stop) {
-          std::copy_n(values, live, scratch.data());
-          do {
-            scratch[columns->positions[residual] - start] = 0.0F;
-            ++residual;
-          } while (residual < columns->count &&
-                   columns->positions[residual] < stop);
-          values = scratch.data();
-        }
+      const auto *prepared = prepare_group_values<ZeroResiduals>(
+          values, live, start, columns, residual, scratch.data());
+      const auto range = activation_range<Affine>(prepared, live);
+      const auto metadata =
+          quantization_metadata<Affine, Bits>(range.range);
+      input.scales[index] = metadata.scale;
+      if constexpr (Affine) {
+        input.zero_points[index] = metadata.zero - shift;
       }
-      quantize_group<Affine, Packed, Bits>(
-          values, live, input.width, input.codes + index * code_width,
-          input.scales[index], Affine ? input.zero_points + index : nullptr);
+      write_quantized_group<Affine, Packed, Bits>(
+          prepared, live, input.width, input.codes + index * code_width,
+          metadata);
     }
   }
+  return true;
 }
 
 }  // namespace slatequant::cpu

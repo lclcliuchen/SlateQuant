@@ -171,6 +171,102 @@ def test_native_quantizer_matches_independent_codes_scales_and_rounding(
     np.testing.assert_array_equal(values, original)
 
 
+@pytest.mark.parametrize("rows", [511, 512, 513])
+def test_native_quantizer_cache_boundary_matches_chunked_rows(rows):
+    inputs, width, groups = 63, 4, 16
+    rng = np.random.default_rng(8123)
+    values = rng.standard_normal((rows, inputs), dtype=np.float32)
+    for bits, storage_bits, affine in (
+        (4, 4, False),
+        (4, 4, True),
+        (8, 8, True),
+    ):
+        actual = _quantization_outputs(values, width, storage_bits, affine)
+        native.quantize_activations(
+            values, *actual, rows, inputs, groups, width, bits, affine, storage_bits
+        )
+        chunks = []
+        for start in range(0, rows, 17):
+            chunk = values[start : start + 17]
+            outputs = _quantization_outputs(chunk, width, storage_bits, affine)
+            native.quantize_activations(
+                chunk,
+                *outputs,
+                chunk.shape[0],
+                inputs,
+                groups,
+                width,
+                bits,
+                affine,
+                storage_bits,
+            )
+            chunks.append(outputs)
+        for index, combined in enumerate(actual):
+            if combined is None:
+                assert all(part[index] is None for part in chunks)
+                continue
+            expected = np.concatenate(
+                [part[index] for part in chunks], axis=0
+            )
+            np.testing.assert_array_equal(
+                combined.view(np.uint8), expected.view(np.uint8)
+            )
+
+
+@pytest.mark.parametrize("rows", [511, 512, 513])
+def test_native_quantizer_cache_boundary_zeroes_residual_columns(rows):
+    inputs, width, groups = 63, 4, 16
+    columns = (0, 15, 62)
+    rng = np.random.default_rng(9317)
+    values = rng.standard_normal((rows, inputs), dtype=np.float32)
+    values[:, columns] = 70000.0
+    original = values.copy()
+    included = np.ones(inputs, dtype=np.bool_)
+    included[list(columns)] = False
+    actual = _quantization_outputs(values, width, 4, True)
+    native.quantize_activations(
+        values, *actual, rows, inputs, groups, width, 4, True, 4, included
+    )
+    zeroed = np.where(included, values, np.float32(0))
+    chunks = []
+    for start in range(0, rows, 17):
+        chunk = zeroed[start : start + 17]
+        outputs = _quantization_outputs(chunk, width, 4, True)
+        native.quantize_activations(
+            chunk,
+            *outputs,
+            chunk.shape[0],
+            inputs,
+            groups,
+            width,
+            4,
+            True,
+            4,
+        )
+        chunks.append(outputs)
+    for index, combined in enumerate(actual):
+        expected = np.concatenate([part[index] for part in chunks], axis=0)
+        np.testing.assert_array_equal(
+            combined.view(np.uint8), expected.view(np.uint8)
+        )
+    np.testing.assert_array_equal(values.view(np.uint32), original.view(np.uint32))
+
+
+@pytest.mark.parametrize("rows", [511, 512, 513])
+def test_native_quantizer_cache_boundary_rejects_nonfinite_atomically(rows):
+    inputs, width, groups = 63, 4, 16
+    values = np.ones((rows, inputs), dtype=np.float32)
+    values[-1, -1] = np.inf
+    buffers = _quantization_outputs(values, width, 4, True)
+    originals = [array.copy() for array in buffers]
+    with pytest.raises(ValueError, match="^Activations must be finite in float32$"):
+        native.quantize_activations(
+            values, *buffers, rows, inputs, groups, width, 4, True, 4
+        )
+    for observed, expected in zip(buffers, originals, strict=True):
+        np.testing.assert_array_equal(observed, expected)
+
+
 @pytest.mark.parametrize("bad_value", [np.inf, -np.inf, np.nan])
 @pytest.mark.parametrize("index", [0, 31, 32, 63, 64, 137])
 def test_native_quantizers_reject_nonfinite_input_before_any_output(bad_value, index):

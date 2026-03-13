@@ -215,7 +215,7 @@ MinOffsetStatus quantize_min_offset_rows(const ActivationQuantization &input,
     float scale;
   };
   // Keep one bounded cache (64 KiB) large enough for common row tiles.
-  constexpr std::size_t max_cached_groups = 8192;
+  constexpr std::size_t max_cached_groups = MaxCachedGroupMetadata;
   std::array<GroupMetadata, max_cached_groups> cache;
   const bool use_cache =
       input.rows != 0 && input.groups <= max_cached_groups / input.rows;
