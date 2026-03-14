@@ -168,9 +168,15 @@ inline void store_eight_a4(std::uint8_t *codes, int8x8_t values) {
   const auto nibbles = vand_u8(vreinterpret_u8_s8(values), vdup_n_u8(15));
   const auto low = vuzp1_u8(nibbles, nibbles);
   const auto high = vuzp2_u8(nibbles, nibbles);
+  const auto packed = vorr_u8(low, vshl_n_u8(high, 4));
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+  const auto word = vget_lane_u32(vreinterpret_u32_u8(packed), 0);
+  std::memcpy(codes, &word, sizeof(word));
+#else
   std::uint8_t bytes[8];
-  vst1_u8(bytes, vorr_u8(low, vshl_n_u8(high, 4)));
+  vst1_u8(bytes, packed);
   std::memcpy(codes, bytes, 4);
+#endif
 }
 #endif
 
