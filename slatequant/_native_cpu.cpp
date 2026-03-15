@@ -126,6 +126,13 @@ struct ScratchBuffers {
   ScratchBuffer<std::int32_t> zero_points;
 };
 
+struct DenseBankBuffers {
+  Buffer weight;
+  Buffer scales;
+  Buffer result;
+  Py_ssize_t outputs = 0;
+};
+
 ScratchBuffers &scratch_buffers() {
   thread_local ScratchBuffers buffers;
   return buffers;
@@ -687,15 +694,11 @@ PyObject *project_raw_activation_bank(PyObject *, PyObject *arguments) {
                                         {inputs}))) {
     return nullptr;
   }
-  std::vector<std::unique_ptr<Buffer>> weight_buffers, scale_buffers,
-      result_buffers;
-  std::vector<Py_ssize_t> layer_outputs;
+  std::unique_ptr<DenseBankBuffers[]> bank;
   try {
-    weight_buffers.reserve(std::size_t(count));
-    scale_buffers.reserve(std::size_t(count));
-    result_buffers.reserve(std::size_t(count));
-    layer_outputs.reserve(std::size_t(count));
+    bank = std::make_unique<DenseBankBuffers[]>(std::size_t(count));
     for (Py_ssize_t index = 0; index < count; ++index) {
+      auto &layer = bank[index];
       PyObject *output_object = outputs.item(index);
       if (!PyLong_Check(output_object)) {
         PyErr_SetString(PyExc_TypeError, "Projection outputs must be integers");
@@ -710,44 +713,38 @@ PyObject *project_raw_activation_bank(PyObject *, PyObject *arguments) {
                         "Projection outputs must be positive");
         return nullptr;
       }
-      auto weight = std::make_unique<Buffer>();
-      auto layer_scales = std::make_unique<Buffer>();
-      auto result = std::make_unique<Buffer>();
-      if (!weight->acquire<std::uint8_t>(
+      if (!layer.weight.acquire<std::uint8_t>(
               weights.item(index), "Weight codes", 'B',
               {outputs_count, groups, weight_width}) ||
-          !layer_scales->acquire<float>(scales.item(index), "Weight scales",
-                                        'f', {outputs_count, groups})) {
+          !layer.scales.acquire<float>(scales.item(index), "Weight scales",
+                                       'f', {outputs_count, groups})) {
         return nullptr;
       }
       const bool result_ready =
           out_float
-              ? result->acquire<float>(results.item(index), "Result", 'f',
-                                       {rows, outputs_count}, true)
-              : result->acquire<double>(results.item(index), "Result", 'd',
-                                        {rows, outputs_count}, true);
+              ? layer.result.acquire<float>(results.item(index), "Result", 'f',
+                                            {rows, outputs_count}, true)
+              : layer.result.acquire<double>(results.item(index), "Result",
+                                             'd', {rows, outputs_count}, true);
       if (!result_ready) {
         return nullptr;
       }
-      layer_outputs.push_back(outputs_count);
-      weight_buffers.push_back(std::move(weight));
-      scale_buffers.push_back(std::move(layer_scales));
-      result_buffers.push_back(std::move(result));
+      layer.outputs = outputs_count;
     }
   } catch (...) {
     PyErr_NoMemory();
     return nullptr;
   }
   for (Py_ssize_t index = 0; index < count; ++index) {
-    const Buffer *result = result_buffers[index].get();
+    const Buffer *result = &bank[index].result;
     if (result->overlaps(source) || result->overlaps(inclusion)) {
       PyErr_SetString(PyExc_ValueError, "The result buffer overlaps an input");
       return nullptr;
     }
     for (Py_ssize_t other = 0; other < count; ++other) {
-      if (result->overlaps(*weight_buffers[other]) ||
-          result->overlaps(*scale_buffers[other]) ||
-          (other != index && result->overlaps(*result_buffers[other]))) {
+      if (result->overlaps(bank[other].weight) ||
+          result->overlaps(bank[other].scales) ||
+          (other != index && result->overlaps(bank[other].result))) {
         PyErr_SetString(PyExc_ValueError, "The result buffer overlaps an input");
         return nullptr;
       }
@@ -793,22 +790,21 @@ PyObject *project_raw_activation_bank(PyObject *, PyObject *arguments) {
     return nullptr;
   }
   for (Py_ssize_t index = 0; index < count; ++index) {
-    const auto outputs_count = layer_outputs[std::size_t(index)];
+    const auto &layer = bank[index];
+    const auto outputs_count = layer.outputs;
     const slatequant::cpu::RowProjection row{
         codes,
-        weight_buffers[std::size_t(index)]->data<const std::uint8_t>(),
+        layer.weight.data<const std::uint8_t>(),
         steps,
-        scale_buffers[std::size_t(index)]->data<const float>(),
+        layer.scales.data<const float>(),
         zero_points,
         nullptr,
-        out_float ? nullptr
-                  : result_buffers[std::size_t(index)]->data<double>(),
+        out_float ? nullptr : layer.result.data<double>(),
         std::size_t(inputs),
         std::size_t(outputs_count),
         std::size_t(groups),
         int(width),
-        out_float ? result_buffers[std::size_t(index)]->data<float>()
-                  : nullptr,
+        out_float ? layer.result.data<float>() : nullptr,
     };
     project_raw_row_batches(
         row, rows, groups, width, outputs_count, bits, ActivationBits);
