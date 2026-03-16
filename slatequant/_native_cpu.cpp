@@ -133,6 +133,15 @@ struct DenseBankBuffers {
   Py_ssize_t outputs = 0;
 };
 
+struct SparseBankBuffers {
+  Buffer weight;
+  Buffer mask;
+  Buffer scales;
+  Buffer result;
+  Py_ssize_t outputs = 0;
+  bool sparse = false;
+};
+
 ScratchBuffers &scratch_buffers() {
   thread_local ScratchBuffers buffers;
   return buffers;
@@ -862,16 +871,11 @@ PyObject *project_raw_sparse_activation_bank(PyObject *, PyObject *arguments) {
                                         {inputs}))) {
     return nullptr;
   }
-  std::vector<std::unique_ptr<Buffer>> weight_buffers, mask_buffers,
-      scale_buffers, result_buffers;
-  std::vector<Py_ssize_t> layer_outputs;
+  std::unique_ptr<SparseBankBuffers[]> bank;
   try {
-    weight_buffers.reserve(std::size_t(count));
-    mask_buffers.reserve(std::size_t(count));
-    scale_buffers.reserve(std::size_t(count));
-    result_buffers.reserve(std::size_t(count));
-    layer_outputs.reserve(std::size_t(count));
+    bank = std::make_unique<SparseBankBuffers[]>(std::size_t(count));
     for (Py_ssize_t index = 0; index < count; ++index) {
+      auto &layer = bank[index];
       PyObject *output_object = outputs.item(index);
       if (!PyLong_Check(output_object)) {
         PyErr_SetString(PyExc_TypeError, "Projection outputs must be integers");
@@ -886,26 +890,22 @@ PyObject *project_raw_sparse_activation_bank(PyObject *, PyObject *arguments) {
                         "Projection outputs must be positive");
         return nullptr;
       }
-      auto weight = std::make_unique<Buffer>();
       const bool sparse_layer = masks.item(index) != Py_None;
-      auto mask = sparse_layer ? std::make_unique<Buffer>() : nullptr;
-      auto layer_scales = std::make_unique<Buffer>();
-      auto result = std::make_unique<Buffer>();
       const auto layer_weight_width =
           sparse_layer ? sparse_weight_width : dense_weight_width;
-      if (!weight->acquire<std::uint8_t>(
+      if (!layer.weight.acquire<std::uint8_t>(
               weights.item(index), "Weight codes", 'B',
               {outputs_count, groups, layer_weight_width}) ||
           (sparse_layer &&
-           !mask->acquire<std::uint8_t>(
+           !layer.mask.acquire<std::uint8_t>(
                masks.item(index), "Sparse masks", 'B',
                {outputs_count, groups, mask_width})) ||
-          !layer_scales->acquire<float>(scales.item(index), "Weight scales",
-                                        'f', {outputs_count, groups})) {
+          !layer.scales.acquire<float>(scales.item(index), "Weight scales",
+                                       'f', {outputs_count, groups})) {
         return nullptr;
       }
       if (sparse_layer && !slatequant::cpu::valid_sparse_masks(
-                              mask->data<const std::uint8_t>(),
+                              layer.mask.data<const std::uint8_t>(),
                               std::size_t(outputs_count) * std::size_t(groups),
                               int(mask_quartets))) {
         PyErr_SetString(PyExc_ValueError,
@@ -915,35 +915,32 @@ PyObject *project_raw_sparse_activation_bank(PyObject *, PyObject *arguments) {
       }
       const bool result_ready =
           out_float
-              ? result->acquire<float>(results.item(index), "Result", 'f',
-                                       {rows, outputs_count}, true)
-              : result->acquire<double>(results.item(index), "Result", 'd',
-                                        {rows, outputs_count}, true);
+              ? layer.result.acquire<float>(results.item(index), "Result", 'f',
+                                            {rows, outputs_count}, true)
+              : layer.result.acquire<double>(results.item(index), "Result",
+                                             'd', {rows, outputs_count}, true);
       if (!result_ready) {
         return nullptr;
       }
-      layer_outputs.push_back(outputs_count);
-      weight_buffers.push_back(std::move(weight));
-      mask_buffers.push_back(std::move(mask));
-      scale_buffers.push_back(std::move(layer_scales));
-      result_buffers.push_back(std::move(result));
+      layer.outputs = outputs_count;
+      layer.sparse = sparse_layer;
     }
   } catch (...) {
     PyErr_NoMemory();
     return nullptr;
   }
   for (Py_ssize_t index = 0; index < count; ++index) {
-    const Buffer *result = result_buffers[index].get();
+    const Buffer *result = &bank[index].result;
     if (result->overlaps(source) || result->overlaps(inclusion)) {
       PyErr_SetString(PyExc_ValueError, "The result buffer overlaps an input");
       return nullptr;
     }
     for (Py_ssize_t other = 0; other < count; ++other) {
-      if (result->overlaps(*weight_buffers[other]) ||
-          (mask_buffers[other] != nullptr &&
-           result->overlaps(*mask_buffers[other])) ||
-          result->overlaps(*scale_buffers[other]) ||
-          (other != index && result->overlaps(*result_buffers[other]))) {
+      const auto &layer = bank[other];
+      if (result->overlaps(layer.weight) ||
+          (layer.sparse && result->overlaps(layer.mask)) ||
+          result->overlaps(layer.scales) ||
+          (other != index && result->overlaps(layer.result))) {
         PyErr_SetString(PyExc_ValueError, "The result buffer overlaps an input");
         return nullptr;
       }
@@ -986,27 +983,25 @@ PyObject *project_raw_sparse_activation_bank(PyObject *, PyObject *arguments) {
     return nullptr;
   }
   for (Py_ssize_t index = 0; index < count; ++index) {
-    const auto outputs_count = layer_outputs[std::size_t(index)];
+    const auto &layer = bank[index];
+    const auto outputs_count = layer.outputs;
     const slatequant::cpu::RowProjection row{
         codes,
-        weight_buffers[std::size_t(index)]->data<const std::uint8_t>(),
+        layer.weight.data<const std::uint8_t>(),
         steps,
-        scale_buffers[std::size_t(index)]->data<const float>(),
+        layer.scales.data<const float>(),
         zero_points,
         nullptr,
-        out_float ? nullptr
-                  : result_buffers[std::size_t(index)]->data<double>(),
+        out_float ? nullptr : layer.result.data<double>(),
         std::size_t(inputs),
         std::size_t(outputs_count),
         std::size_t(groups),
         int(width),
-        out_float ? result_buffers[std::size_t(index)]->data<float>()
-                  : nullptr,
+        out_float ? layer.result.data<float>() : nullptr,
     };
-    const Buffer *mask = mask_buffers[std::size_t(index)].get();
-    if (mask != nullptr) {
+    if (layer.sparse) {
       project_raw_sparse_row_batches(
-          row, mask->data<const std::uint8_t>(), rows, groups, width,
+          row, layer.mask.data<const std::uint8_t>(), rows, groups, width,
           outputs_count, bits);
     } else {
       project_raw_row_batches(
@@ -1185,14 +1180,10 @@ PyObject *project_raw_min_offset_row(PyObject *, PyObject *arguments) {
 
 template <bool BFloat, int Bits>
 PyObject *project_raw_min_offset_bank_typed(
-    const Buffer &source,
-    const std::vector<std::unique_ptr<Buffer>> &weight_buffers,
-    const std::vector<std::unique_ptr<Buffer>> &mask_buffers,
-    const std::vector<std::unique_ptr<Buffer>> &scale_buffers,
-    const std::vector<std::unique_ptr<Buffer>> &result_buffers,
-    const std::vector<Py_ssize_t> &layer_outputs, const Buffer &inclusion,
-    Py_ssize_t inputs, Py_ssize_t groups, Py_ssize_t width, Py_ssize_t rows,
-    int out_float, bool packed_activation) {
+    const Buffer &source, const SparseBankBuffers *layers, Py_ssize_t count,
+    const Buffer &inclusion, Py_ssize_t inputs, Py_ssize_t groups,
+    Py_ssize_t width, Py_ssize_t rows, int out_float,
+    bool packed_activation) {
   const auto activation_width =
       packed_activation ? (width + 1) / 2 : width;
   auto &scratch = scratch_buffers();
@@ -1236,26 +1227,26 @@ PyObject *project_raw_min_offset_bank_typed(
   if (status == slatequant::cpu::MinOffsetStatus::SignedZeroTie) {
     Py_RETURN_FALSE;
   }
-  for (std::size_t index = 0; index < weight_buffers.size(); ++index) {
-    const auto outputs_count = layer_outputs[index];
+  for (Py_ssize_t index = 0; index < count; ++index) {
+    const auto &layer = layers[index];
+    const auto outputs_count = layer.outputs;
     const slatequant::cpu::RowProjection row{
         codes,
-        weight_buffers[index]->data<const std::uint8_t>(),
+        layer.weight.data<const std::uint8_t>(),
         steps,
-        scale_buffers[index]->data<const float>(),
+        layer.scales.data<const float>(),
         zero_points,
         minimums,
-        out_float ? nullptr : result_buffers[index]->data<double>(),
+        out_float ? nullptr : layer.result.data<double>(),
         std::size_t(inputs),
         std::size_t(outputs_count),
         std::size_t(groups),
         int(width),
-        out_float ? result_buffers[index]->data<float>() : nullptr,
+        out_float ? layer.result.data<float>() : nullptr,
     };
-    const Buffer *mask = mask_buffers[index].get();
-    if (mask != nullptr) {
+    if (layer.sparse) {
       project_raw_sparse_row_batches(
-          row, mask->data<const std::uint8_t>(), rows, groups, width,
+          row, layer.mask.data<const std::uint8_t>(), rows, groups, width,
           outputs_count, Bits);
     } else {
       project_raw_row_batches(row, rows, groups, width, outputs_count, Bits,
@@ -1328,17 +1319,12 @@ PyObject *project_raw_min_offset_bank(PyObject *, PyObject *arguments) {
                                        {inputs})) {
     return nullptr;
   }
-  std::vector<std::unique_ptr<Buffer>> weight_buffers, mask_buffers,
-      scale_buffers, result_buffers;
-  std::vector<Py_ssize_t> layer_outputs;
+  std::unique_ptr<SparseBankBuffers[]> bank;
   bool dense_all = true;
   try {
-    weight_buffers.reserve(std::size_t(count));
-    mask_buffers.reserve(std::size_t(count));
-    scale_buffers.reserve(std::size_t(count));
-    result_buffers.reserve(std::size_t(count));
-    layer_outputs.reserve(std::size_t(count));
+    bank = std::make_unique<SparseBankBuffers[]>(std::size_t(count));
     for (Py_ssize_t index = 0; index < count; ++index) {
+      auto &layer = bank[index];
       PyObject *output_object = outputs.item(index);
       if (!PyLong_Check(output_object)) {
         PyErr_SetString(PyExc_TypeError, "Projection outputs must be integers");
@@ -1353,27 +1339,23 @@ PyObject *project_raw_min_offset_bank(PyObject *, PyObject *arguments) {
                         "Projection outputs must be positive");
         return nullptr;
       }
-      auto weight = std::make_unique<Buffer>();
       const bool sparse_layer = masks.item(index) != Py_None;
       dense_all = dense_all && !sparse_layer;
-      auto mask = sparse_layer ? std::make_unique<Buffer>() : nullptr;
-      auto layer_scales = std::make_unique<Buffer>();
-      auto result = std::make_unique<Buffer>();
       const auto layer_weight_width =
           sparse_layer ? sparse_weight_width : dense_weight_width;
-      if (!weight->acquire<std::uint8_t>(
+      if (!layer.weight.acquire<std::uint8_t>(
               weights.item(index), "Weight codes", 'B',
               {outputs_count, groups, layer_weight_width}) ||
           (sparse_layer &&
-           !mask->acquire<std::uint8_t>(
+           !layer.mask.acquire<std::uint8_t>(
                masks.item(index), "Sparse masks", 'B',
                {outputs_count, groups, mask_width})) ||
-          !layer_scales->acquire<float>(scales.item(index), "Weight scales",
-                                        'f', {outputs_count, groups})) {
+          !layer.scales.acquire<float>(scales.item(index), "Weight scales",
+                                       'f', {outputs_count, groups})) {
         return nullptr;
       }
       if (sparse_layer && !slatequant::cpu::valid_sparse_masks(
-                              mask->data<const std::uint8_t>(),
+                              layer.mask.data<const std::uint8_t>(),
                               std::size_t(outputs_count) * std::size_t(groups),
                               int(mask_quartets))) {
         PyErr_SetString(PyExc_ValueError,
@@ -1383,35 +1365,32 @@ PyObject *project_raw_min_offset_bank(PyObject *, PyObject *arguments) {
       }
       const bool result_ready =
           out_float
-              ? result->acquire<float>(results.item(index), "Result", 'f',
-                                       {rows, outputs_count}, true)
-              : result->acquire<double>(results.item(index), "Result", 'd',
-                                        {rows, outputs_count}, true);
+              ? layer.result.acquire<float>(results.item(index), "Result", 'f',
+                                            {rows, outputs_count}, true)
+              : layer.result.acquire<double>(results.item(index), "Result",
+                                             'd', {rows, outputs_count}, true);
       if (!result_ready) {
         return nullptr;
       }
-      layer_outputs.push_back(outputs_count);
-      weight_buffers.push_back(std::move(weight));
-      mask_buffers.push_back(std::move(mask));
-      scale_buffers.push_back(std::move(layer_scales));
-      result_buffers.push_back(std::move(result));
+      layer.outputs = outputs_count;
+      layer.sparse = sparse_layer;
     }
   } catch (...) {
     PyErr_NoMemory();
     return nullptr;
   }
   for (Py_ssize_t index = 0; index < count; ++index) {
-    const Buffer *result = result_buffers[index].get();
+    const Buffer *result = &bank[index].result;
     if (result->overlaps(source) || result->overlaps(inclusion)) {
       PyErr_SetString(PyExc_ValueError, "The result buffer overlaps an input");
       return nullptr;
     }
     for (Py_ssize_t other = 0; other < count; ++other) {
-      if (result->overlaps(*weight_buffers[other]) ||
-          (mask_buffers[other] != nullptr &&
-           result->overlaps(*mask_buffers[other])) ||
-          result->overlaps(*scale_buffers[other]) ||
-          (other != index && result->overlaps(*result_buffers[other]))) {
+      const auto &layer = bank[other];
+      if (result->overlaps(layer.weight) ||
+          (layer.sparse && result->overlaps(layer.mask)) ||
+          result->overlaps(layer.scales) ||
+          (other != index && result->overlaps(layer.result))) {
         PyErr_SetString(PyExc_ValueError, "The result buffer overlaps an input");
         return nullptr;
       }
@@ -1421,25 +1400,21 @@ PyObject *project_raw_min_offset_bank(PyObject *, PyObject *arguments) {
   if (bfloat) {
     if (bits == 4) {
       return project_raw_min_offset_bank_typed<true, 4>(
-          source, weight_buffers, mask_buffers, scale_buffers, result_buffers,
-          layer_outputs, inclusion, inputs, groups, width, rows, out_float,
-          packed_activation);
+          source, bank.get(), count, inclusion, inputs, groups, width, rows,
+          out_float, packed_activation);
     }
     return project_raw_min_offset_bank_typed<true, 8>(
-        source, weight_buffers, mask_buffers, scale_buffers, result_buffers,
-        layer_outputs, inclusion, inputs, groups, width, rows, out_float,
-        packed_activation);
+        source, bank.get(), count, inclusion, inputs, groups, width, rows,
+        out_float, packed_activation);
   }
   if (bits == 4) {
     return project_raw_min_offset_bank_typed<false, 4>(
-        source, weight_buffers, mask_buffers, scale_buffers, result_buffers,
-        layer_outputs, inclusion, inputs, groups, width, rows, out_float,
-        packed_activation);
+        source, bank.get(), count, inclusion, inputs, groups, width, rows,
+        out_float, packed_activation);
   }
   return project_raw_min_offset_bank_typed<false, 8>(
-      source, weight_buffers, mask_buffers, scale_buffers, result_buffers,
-      layer_outputs, inclusion, inputs, groups, width, rows, out_float,
-      packed_activation);
+      source, bank.get(), count, inclusion, inputs, groups, width, rows,
+      out_float, packed_activation);
 }
 
 template <bool Affine, bool ZeroResiduals = false>
