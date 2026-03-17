@@ -869,6 +869,7 @@ class PackedProjection(nn.Module):
         self.__dict__.pop("_integer_weight_cache", None)
         self.__dict__.pop("_native_buffer_cache", None)
         self.__dict__.pop("_prepared_layout_cache", None)
+        self.__dict__.pop("_all_included_cache", None)
         with self._register_load_state_dict_pre_hook(self._check_packed_state):
             super()._load_from_state_dict(
                 state_dict,
@@ -1266,6 +1267,7 @@ class PackedProjection(nn.Module):
         self.__dict__.pop("_integer_weight_cache", None)
         self.__dict__.pop("_native_buffer_cache", None)
         self.__dict__.pop("_prepared_layout_cache", None)
+        self.__dict__.pop("_all_included_cache", None)
         return super()._apply(fn, *args, **kwargs)
 
     @torch.no_grad()
@@ -1495,6 +1497,23 @@ class PackedProjection(nn.Module):
     def _quantization_inputs(self, rows):
         columns = self._buffers["residual_columns"]
         if self.shape.activation_mode == "min-offset":
+            if not columns.numel():
+                cached = self.__dict__.get("_all_included_cache")
+                if (
+                    cached is not None
+                    and cached[0] == self.shape.inputs
+                    and cached[1] == rows.device
+                ):
+                    return rows, cached[2]
+                included = torch.ones(
+                    self.shape.inputs, dtype=torch.bool, device=rows.device
+                )
+                self.__dict__["_all_included_cache"] = (
+                    self.shape.inputs,
+                    rows.device,
+                    included,
+                )
+                return rows, included
             included = torch.ones(
                 self.shape.inputs, dtype=torch.bool, device=rows.device
             )
