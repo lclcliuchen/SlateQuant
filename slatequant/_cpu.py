@@ -435,6 +435,13 @@ def native_rows(projections, groups, activation_bits, *, float_output=False):
     return outputs
 
 
+def _included_buffer(layer, included):
+    cached = layer.__dict__.get("_all_included_cache")
+    if cached is not None and cached[2] is included and cached[3] is not None:
+        return cached[3]
+    return _read_buffer(included)
+
+
 def native_raw_rows(layer, rows, *, float_output=False, included=None):
     """Quantize and project raw activation rows in one native call."""
     shape = layer.shape
@@ -448,7 +455,7 @@ def native_raw_rows(layer, rows, *, float_output=False, included=None):
             weights = _layer_read_buffer(layer, "codes")
             weight_scales = _layer_read_buffer(layer, "scales")
             masks = _layer_read_buffer(layer, "masks") if sparse else None
-            inclusion = _read_buffer(included)
+            inclusion = _included_buffer(layer, included)
         except _DLPACK_EXPORT_ERRORS:
             return None
         result = np.empty(
@@ -497,7 +504,9 @@ def native_raw_rows(layer, rows, *, float_output=False, included=None):
         weights = _layer_read_buffer(layer, "codes")
         weight_scales = _layer_read_buffer(layer, "scales")
         masks = _layer_read_buffer(layer, "masks") if sparse else None
-        inclusion = _read_buffer(included) if included is not None else None
+        inclusion = (
+            _included_buffer(layer, included) if included is not None else None
+        )
     except _DLPACK_EXPORT_ERRORS:
         return None
     result = np.empty(
@@ -579,7 +588,11 @@ def native_raw_rows_bank(layers, rows, *, float_output=False, included=None):
             if any_sparse or mode == "min-offset"
             else None
         )
-        inclusion = _read_buffer(included) if included is not None else None
+        inclusion = (
+            _included_buffer(layers[0], included)
+            if included is not None
+            else None
+        )
     except _DLPACK_EXPORT_ERRORS:
         return None
     outputs = [layer.shape.outputs for layer in layers]

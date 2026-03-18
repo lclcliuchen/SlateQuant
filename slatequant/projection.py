@@ -1508,10 +1508,15 @@ class PackedProjection(nn.Module):
                 included = torch.ones(
                     self.shape.inputs, dtype=torch.bool, device=rows.device
                 )
+                try:
+                    array = _cpu._read_buffer(included)
+                except _cpu._DLPACK_EXPORT_ERRORS:
+                    array = None
                 self.__dict__["_all_included_cache"] = (
                     self.shape.inputs,
                     rows.device,
                     included,
+                    array,
                 )
                 return rows, included
             included = torch.ones(
