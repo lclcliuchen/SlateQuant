@@ -60,28 +60,40 @@ inline uint32x4_t active_four(uint16x4_t lanes) {
   return vcgtq_u32(vmovl_u16(lanes), vdupq_n_u32(0));
 }
 
-template <bool CheckFinite>
+template <bool CheckFinite, bool AllIncluded>
 inline void update_range(float32x4_t &lower, float32x4_t &upper,
                          float32x4_t values, uint32x4_t active,
                          uint32x4_t &largest_bits) {
   constexpr auto inf = std::numeric_limits<float>::infinity();
-  lower = vminq_f32(lower, vbslq_f32(active, values, vdupq_n_f32(inf)));
-  upper = vmaxq_f32(upper, vbslq_f32(active, values, vdupq_n_f32(-inf)));
+  if constexpr (AllIncluded) {
+    lower = vminq_f32(lower, values);
+    upper = vmaxq_f32(upper, values);
+  } else {
+    lower = vminq_f32(lower, vbslq_f32(active, values, vdupq_n_f32(inf)));
+    upper = vmaxq_f32(upper, vbslq_f32(active, values, vdupq_n_f32(-inf)));
+  }
   if constexpr (CheckFinite) {
     largest_bits =
         vmaxq_u32(largest_bits, vshlq_n_u32(vreinterpretq_u32_f32(values), 1));
   }
 }
 
-template <bool BFloat, int Bits>
+template <bool BFloat, int Bits, bool AllIncluded>
 inline int16x4_t min_offset_four(float32x4_t values, uint32x4_t active,
                                  float32x4_t minimum, float32x4_t scale) {
   constexpr int shift = 1 << (Bits - 1);
   constexpr int limit = 2 * shift - 1;
   const auto zero = vdupq_n_f32(0.0F);
-  const auto source = narrow_four<BFloat>(vbslq_f32(active, values, zero));
-  const auto differences =
-      narrow_four<BFloat>(vbslq_f32(active, vsubq_f32(source, minimum), zero));
+  auto source_values = values;
+  if constexpr (!AllIncluded) {
+    source_values = vbslq_f32(active, values, zero);
+  }
+  const auto source = narrow_four<BFloat>(source_values);
+  auto difference_values = vsubq_f32(source, minimum);
+  if constexpr (!AllIncluded) {
+    difference_values = vbslq_f32(active, difference_values, zero);
+  }
+  const auto differences = narrow_four<BFloat>(difference_values);
   const auto quotients = narrow_four<BFloat>(vdivq_f32(differences, scale));
   const auto clipped = vminq_f32(quotients, vdupq_n_f32(float(limit)));
   return vmovn_s32(vsubq_s32(vcvtnq_s32_f32(clipped), vdupq_n_s32(shift)));
@@ -93,7 +105,7 @@ struct NarrowedRange {
   bool finite = true;
 };
 
-template <bool BFloat, bool CheckFinite = false>
+template <bool BFloat, bool CheckFinite = false, bool AllIncluded = false>
 inline NarrowedRange narrowed_range(const float *values,
                                     const std::uint8_t *included, int live) {
   constexpr auto inf = std::numeric_limits<float>::infinity();
@@ -107,13 +119,24 @@ inline NarrowedRange narrowed_range(const float *values,
   auto lower = vdupq_n_f32(inf);
   auto upper = vdupq_n_f32(-inf);
   auto largest_bits = vdupq_n_u32(0);
+  const auto unused_active = vdupq_n_u32(0);
   for (; lane + 8 <= live; lane += 8) {
-    const auto mask = vmovl_u8(vld1_u8(included + lane));
-    update_range<CheckFinite>(lower, upper, vld1q_f32(values + lane),
-                              active_four(vget_low_u16(mask)), largest_bits);
-    update_range<CheckFinite>(
-        lower, upper, vld1q_f32(values + lane + 4),
-        active_four(vget_high_u16(mask)), largest_bits);
+    if constexpr (AllIncluded) {
+      update_range<CheckFinite, true>(lower, upper, vld1q_f32(values + lane),
+                                      unused_active, largest_bits);
+      update_range<CheckFinite, true>(
+          lower, upper, vld1q_f32(values + lane + 4), unused_active,
+          largest_bits);
+    } else {
+      const auto mask = vmovl_u8(vld1_u8(included + lane));
+      update_range<CheckFinite, false>(lower, upper,
+                                       vld1q_f32(values + lane),
+                                       active_four(vget_low_u16(mask)),
+                                       largest_bits);
+      update_range<CheckFinite, false>(
+          lower, upper, vld1q_f32(values + lane + 4),
+          active_four(vget_high_u16(mask)), largest_bits);
+    }
   }
   range = {vminvq_f32(lower), vmaxvq_f32(upper)};
   if constexpr (CheckFinite) {
@@ -127,7 +150,11 @@ inline NarrowedRange narrowed_range(const float *values,
         finite = false;
       }
     }
-    if (included[lane]) {
+    bool active = AllIncluded;
+    if constexpr (!AllIncluded) {
+      active = included[lane] != 0;
+    }
+    if (active) {
       range.lower = std::min(range.lower, value);
       range.upper = std::max(range.upper, value);
     }
@@ -140,7 +167,7 @@ inline NarrowedRange narrowed_range(const float *values,
   return {{narrow<BFloat>(range.lower), narrow<BFloat>(range.upper)}, finite};
 }
 
-template <bool BFloat>
+template <bool BFloat, bool AllIncluded = false>
 inline bool ambiguous_zero(const float *values, const std::uint8_t *included,
                            int live, float minimum) {
   if (minimum != 0.0F) {
@@ -148,7 +175,11 @@ inline bool ambiguous_zero(const float *values, const std::uint8_t *included,
   }
   const bool negative = std::signbit(minimum);
   for (int lane = 0; lane < live; ++lane) {
-    if (included[lane] && negative != std::signbit(values[lane]) &&
+    bool active = AllIncluded;
+    if constexpr (!AllIncluded) {
+      active = included[lane] != 0;
+    }
+    if (active && negative != std::signbit(values[lane]) &&
         narrow<BFloat>(values[lane]) == 0.0F) {
       return true;
     }
@@ -156,7 +187,7 @@ inline bool ambiguous_zero(const float *values, const std::uint8_t *included,
   return false;
 }
 
-template <bool BFloat, int Bits>
+template <bool BFloat, int Bits, bool AllIncluded = false>
 inline void write_min_offset_group(const float *values,
                                    const std::uint8_t *included, int live,
                                    int width, bool packed, float minimum,
@@ -167,13 +198,24 @@ inline void write_min_offset_group(const float *values,
 #if defined(__aarch64__) && defined(__ARM_NEON)
   const auto lower = vdupq_n_f32(minimum);
   const auto step = vdupq_n_f32(scale);
+  const auto unused_active = vdupq_n_u32(0);
   for (; lane + 8 <= live; lane += 8) {
-    const auto mask = vmovl_u8(vld1_u8(included + lane));
-    const auto first = min_offset_four<BFloat, Bits>(
-        vld1q_f32(values + lane), active_four(vget_low_u16(mask)), lower, step);
-    const auto second = min_offset_four<BFloat, Bits>(
-        vld1q_f32(values + lane + 4), active_four(vget_high_u16(mask)), lower,
-        step);
+    int16x4_t first;
+    int16x4_t second;
+    if constexpr (AllIncluded) {
+      first = min_offset_four<BFloat, Bits, true>(
+          vld1q_f32(values + lane), unused_active, lower, step);
+      second = min_offset_four<BFloat, Bits, true>(
+          vld1q_f32(values + lane + 4), unused_active, lower, step);
+    } else {
+      const auto mask = vmovl_u8(vld1_u8(included + lane));
+      first = min_offset_four<BFloat, Bits, false>(
+          vld1q_f32(values + lane), active_four(vget_low_u16(mask)), lower,
+          step);
+      second = min_offset_four<BFloat, Bits, false>(
+          vld1q_f32(values + lane + 4), active_four(vget_high_u16(mask)),
+          lower, step);
+    }
     const auto bytes = vmovn_s16(vcombine_s16(first, second));
     if (packed) {
       store_eight_a4(codes + lane / 2, bytes);
@@ -184,7 +226,11 @@ inline void write_min_offset_group(const float *values,
 #endif
   for (; lane < width; ++lane) {
     int code = -shift;
-    if (lane < live && included[lane]) {
+    bool active = lane < live;
+    if constexpr (!AllIncluded) {
+      active = active && included[lane] != 0;
+    }
+    if (active) {
       const auto value = narrow<BFloat>(values[lane]);
       const auto difference = narrow<BFloat>(value - minimum);
       const auto quotient = narrow<BFloat>(difference / scale);
@@ -202,10 +248,10 @@ inline void write_min_offset_group(const float *values,
 
 enum class MinOffsetStatus { Success, Invalid, InvalidSource, SignedZeroTie };
 
-template <bool BFloat, int Bits>
-MinOffsetStatus quantize_min_offset_rows(const ActivationQuantization &input,
-                                         const std::uint8_t *included,
-                                         float *minimums, bool packed) {
+template <bool BFloat, int Bits, bool AllIncluded>
+MinOffsetStatus quantize_min_offset_rows_impl(
+    const ActivationQuantization &input, const std::uint8_t *included,
+    float *minimums, bool packed) {
   constexpr int shift = 1 << (Bits - 1);
   constexpr int limit = 2 * shift - 1;
   const auto width = std::size_t(input.width);
@@ -231,7 +277,8 @@ MinOffsetStatus quantize_min_offset_rows(const ActivationQuantization &input,
       const auto live = int(std::min(width, input.inputs - offset));
       const auto *values = input.values + row * input.inputs + offset;
       const auto *mask = included + offset;
-      const auto narrowed = narrowed_range<BFloat, true>(values, mask, live);
+      const auto narrowed =
+          narrowed_range<BFloat, true, AllIncluded>(values, mask, live);
       if (!narrowed.finite) {
         source_invalid = true;
         continue;
@@ -245,7 +292,8 @@ MinOffsetStatus quantize_min_offset_rows(const ActivationQuantization &input,
         invalid = true;
         continue;
       }
-      ambiguous |= ambiguous_zero<BFloat>(values, mask, live, range.lower);
+      ambiguous |= ambiguous_zero<BFloat, AllIncluded>(
+          values, mask, live, range.lower);
       if (use_cache) {
         cache[index] = {range.lower, scale};
       }
@@ -271,7 +319,9 @@ MinOffsetStatus quantize_min_offset_rows(const ActivationQuantization &input,
       if (use_cache) {
         group_metadata = cache[index];
       } else {
-        const auto range = narrowed_range<BFloat>(values, mask, live).range;
+        const auto range =
+            narrowed_range<BFloat, false, AllIncluded>(values, mask, live)
+                .range;
         const auto span = range.upper - range.lower;
         group_metadata = {
             range.lower, narrow<BFloat>(std::max(span / limit, 1e-6F))};
@@ -279,12 +329,31 @@ MinOffsetStatus quantize_min_offset_rows(const ActivationQuantization &input,
       minimums[index] = group_metadata.minimum;
       input.scales[index] = group_metadata.scale;
       input.zero_points[index] = -shift;
-      write_min_offset_group<BFloat, Bits>(
+      write_min_offset_group<BFloat, Bits, AllIncluded>(
           values, mask, live, input.width, packed, group_metadata.minimum,
           group_metadata.scale, input.codes + index * code_width);
     }
   }
   return MinOffsetStatus::Success;
+}
+
+template <bool BFloat, int Bits>
+MinOffsetStatus quantize_min_offset_rows(const ActivationQuantization &input,
+                                         const std::uint8_t *included,
+                                         float *minimums, bool packed) {
+  bool all_included = true;
+  for (std::size_t index = 0; index < input.inputs; ++index) {
+    if (!included[index]) {
+      all_included = false;
+      break;
+    }
+  }
+  if (all_included) {
+    return quantize_min_offset_rows_impl<BFloat, Bits, true>(
+        input, included, minimums, packed);
+  }
+  return quantize_min_offset_rows_impl<BFloat, Bits, false>(
+      input, included, minimums, packed);
 }
 
 }  // namespace slatequant::cpu
