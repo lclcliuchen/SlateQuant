@@ -604,10 +604,13 @@ def _native_cpu_products(
             prepared_source = (
                 native_groups if native_groups is not None else prepared_groups
             )
-            groups = tuple(
-                None if group is None else group[start:stop]
-                for group in prepared_source
-            )
+            if start == 0 and stop == row_count:
+                groups = prepared_source
+            else:
+                groups = tuple(
+                    None if group is None else group[start:stop]
+                    for group in prepared_source
+                )
             activation_bits = geometry.activation_bits
         outputs.append(
             native_rows(projections, groups, activation_bits, float_output=native_float)
