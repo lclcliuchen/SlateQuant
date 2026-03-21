@@ -872,7 +872,7 @@ class PackedProjection(nn.Module):
         self.__dict__.pop("_integer_weight_cache", None)
         self.__dict__.pop("_native_buffer_cache", None)
         self.__dict__.pop("_prepared_layout_cache", None)
-        self.__dict__.pop("_all_included_cache", None)
+        self.__dict__.pop("_included_cache", None)
         with self._register_load_state_dict_pre_hook(self._check_packed_state):
             super()._load_from_state_dict(
                 state_dict,
@@ -1270,7 +1270,7 @@ class PackedProjection(nn.Module):
         self.__dict__.pop("_integer_weight_cache", None)
         self.__dict__.pop("_native_buffer_cache", None)
         self.__dict__.pop("_prepared_layout_cache", None)
-        self.__dict__.pop("_all_included_cache", None)
+        self.__dict__.pop("_included_cache", None)
         return super()._apply(fn, *args, **kwargs)
 
     @torch.no_grad()
@@ -1500,32 +1500,43 @@ class PackedProjection(nn.Module):
     def _quantization_inputs(self, rows):
         columns = self._buffers["residual_columns"]
         if self.shape.activation_mode == "min-offset":
+            cached = self.__dict__.get("_included_cache")
             if not columns.numel():
-                cached = self.__dict__.get("_all_included_cache")
+                columns_key = ()
                 if (
                     cached is not None
                     and cached[0] == self.shape.inputs
                     and cached[1] == rows.device
+                    and cached[2] == columns_key
                 ):
-                    return rows, cached[2]
+                    return rows, cached[3]
                 included = torch.ones(
                     self.shape.inputs, dtype=torch.bool, device=rows.device
                 )
-                try:
-                    array = _cpu._read_buffer(included)
-                except _cpu._DLPACK_EXPORT_ERRORS:
-                    array = None
-                self.__dict__["_all_included_cache"] = (
-                    self.shape.inputs,
-                    rows.device,
-                    included,
-                    array,
+            else:
+                columns_key = tuple(columns.tolist())
+                if (
+                    cached is not None
+                    and cached[0] == self.shape.inputs
+                    and cached[1] == rows.device
+                    and cached[2] == columns_key
+                ):
+                    return rows, cached[3]
+                included = torch.ones(
+                    self.shape.inputs, dtype=torch.bool, device=rows.device
                 )
-                return rows, included
-            included = torch.ones(
-                self.shape.inputs, dtype=torch.bool, device=rows.device
+                included.index_fill_(0, columns, False)
+            try:
+                array = _cpu._read_buffer(included)
+            except _cpu._DLPACK_EXPORT_ERRORS:
+                array = None
+            self.__dict__["_included_cache"] = (
+                self.shape.inputs,
+                rows.device,
+                columns_key,
+                included,
+                array,
             )
-            included.index_fill_(0, columns, False)
             return rows, included
         if columns.numel():
             rows = rows.clone()
@@ -1550,10 +1561,11 @@ class PackedProjection(nn.Module):
     def _prepared_layout(self, device):
         geometry = self.shape
         columns_buffer = self._buffers["residual_columns"]
+        cached = self.__dict__.get("_prepared_layout_cache")
         if not columns_buffer.numel():
-            cached = self.__dict__.get("_prepared_layout_cache")
-            if cached is not None and cached[0] == device:
-                return cached[1]
+            columns = ()
+            if cached is not None and cached[0] == device and cached[1] == columns:
+                return cached[2]
             layout = _ActivationLayout(
                 device,
                 geometry.inputs,
@@ -1561,18 +1573,20 @@ class PackedProjection(nn.Module):
                 geometry.activation_bits,
                 geometry.activation_mode,
                 geometry.activation_dtype,
-                (),
+                columns,
             )
-            self.__dict__["_prepared_layout_cache"] = (device, layout)
+            self.__dict__["_prepared_layout_cache"] = (device, columns, layout)
             return layout
         columns = tuple(columns_buffer.tolist())
+        if cached is not None and cached[0] == device and cached[1] == columns:
+            return cached[2]
         if columns and (
             columns[0] < 0
             or columns[-1] >= geometry.inputs
             or any(left >= right for left, right in zip(columns, columns[1:]))
         ):
             raise ValueError("Residual columns must be sorted unique input indices")
-        return _ActivationLayout(
+        layout = _ActivationLayout(
             device,
             geometry.inputs,
             geometry.group_size,
@@ -1581,6 +1595,8 @@ class PackedProjection(nn.Module):
             geometry.activation_dtype,
             columns,
         )
+        self.__dict__["_prepared_layout_cache"] = (device, columns, layout)
+        return layout
 
     @torch.no_grad()
     def prepare_activations(self, activations, *, cuda_quantize=False):

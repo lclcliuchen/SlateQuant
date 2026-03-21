@@ -436,9 +436,9 @@ def native_rows(projections, groups, activation_bits, *, float_output=False):
 
 
 def _included_buffer(layer, included):
-    cached = layer.__dict__.get("_all_included_cache")
-    if cached is not None and cached[2] is included and cached[3] is not None:
-        return cached[3]
+    cached = layer.__dict__.get("_included_cache")
+    if cached is not None and cached[3] is included and cached[4] is not None:
+        return cached[4]
     return _read_buffer(included)
 
 
