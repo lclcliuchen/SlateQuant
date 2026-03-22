@@ -280,9 +280,11 @@ def _grouped_activation_codes(rows, geometry, included=None):
     return codes.contiguous(), scales.squeeze(-1).contiguous(), zeros, offsets
 
 
-def _packed_activation_groups(rows, geometry, included, *, cuda_quantize=False):
+def _packed_activation_groups(
+    rows, geometry, included, *, cuda_quantize=False, native_arrays=False
+):
     if cuda_quantize and rows.device.type == "cuda":
-        return _cuda_quantize_activations(
+        groups = _cuda_quantize_activations(
             rows,
             geometry.stored_width,
             geometry.groups,
@@ -291,6 +293,23 @@ def _packed_activation_groups(rows, geometry, included, *, cuda_quantize=False):
             included=included,
             activation_dtype=geometry.activation_dtype,
         )
+        return (groups, None) if native_arrays else groups
+    if native_arrays:
+        arrays = native_activation_groups(
+            rows, geometry, included, arrays=True
+        )
+        if arrays is not None:
+            groups = tuple(
+                None if array is None else torch.from_numpy(array)
+                for array in arrays
+            )
+            return groups, arrays
+        codes, scales, zeros, offsets = _grouped_activation_codes(
+            rows, geometry, included
+        )
+        if geometry.activation_bits == 4:
+            codes = pack_codes(codes, 4)
+        return (codes, scales, zeros, offsets), None
     native_groups = native_activation_groups(rows, geometry, included)
     if native_groups is not None:
         return native_groups
@@ -1609,6 +1628,7 @@ class PackedProjection(nn.Module):
         if device.type == "cuda":
             _require_finite_float(source_rows, "Activations")
         groups = None
+        native_arrays = None
         if (
             type(self) is PackedProjection
             and source_rows.shape[0] >= 8
@@ -1618,24 +1638,40 @@ class PackedProjection(nn.Module):
                 source_rows, self.shape, self.residual_columns
             )
             if included is not None:
-                groups = native_activation_groups(source_rows, self.shape, included)
+                native_arrays = native_activation_groups(
+                    source_rows, self.shape, included, arrays=True
+                )
+                if native_arrays is not None:
+                    groups = tuple(
+                        None if array is None else torch.from_numpy(array)
+                        for array in native_arrays
+                    )
         if groups is None:
             rows, included = self._quantization_inputs(source_rows)
             groups = _packed_activation_groups(
-                rows, self.shape, included, cuda_quantize=cuda_quantize
+                rows,
+                self.shape,
+                included,
+                cuda_quantize=cuda_quantize,
+                native_arrays=device.type == "cpu",
             )
+            if device.type == "cpu":
+                groups, native_arrays = groups
         residual = None
         if layout.residual_columns:
             residual = source_rows.index_select(1, self.residual_columns)
         native_groups = None
         if device.type == "cpu":
-            try:
-                native_groups = tuple(
-                    None if group is None else _cpu._read_buffer(group)
-                    for group in groups
-                )
-            except _cpu._DLPACK_EXPORT_ERRORS:
-                native_groups = None
+            if native_arrays is not None:
+                native_groups = native_arrays
+            else:
+                try:
+                    native_groups = tuple(
+                        None if group is None else _cpu._read_buffer(group)
+                        for group in groups
+                    )
+                except _cpu._DLPACK_EXPORT_ERRORS:
+                    native_groups = None
         return PreparedActivations._create(
             layout, input_shape, groups, residual, native_groups
         )
