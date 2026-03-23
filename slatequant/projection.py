@@ -5,6 +5,7 @@ from dataclasses import asdict, dataclass, replace
 from functools import cached_property
 from numbers import Integral, Real
 
+import numpy as np
 import torch
 from torch import nn
 from torch.nn import functional as F
@@ -1011,6 +1012,66 @@ class PackedProjection(nn.Module):
         limit = _PACKED_VALIDATION_TILE_ELEMENTS
         groups_per_tile = max(1, limit // geometry.packed_width)
         tail = geometry.inputs - (geometry.groups - 1) * geometry.group_size
+        array = None
+        if codes.device.type == "cpu" and codes.is_contiguous():
+            try:
+                array = _cpu._read_buffer(codes)
+            except _cpu._DLPACK_EXPORT_ERRORS:
+                array = None
+        if array is not None:
+            for start in range(0, geometry.groups, groups_per_tile):
+                stop = min(start + groups_per_tile, geometry.groups)
+                rows_per_tile = max(
+                    1, limit // (geometry.packed_width * (stop - start))
+                )
+                for row in range(0, geometry.outputs, rows_per_tile):
+                    chunk = array[row : row + rows_per_tile, start:stop]
+                    if packed4:
+                        if np.any((chunk & 15) == 8) or np.any(
+                            (chunk & 240) == 128
+                        ):
+                            raise ValueError("Packed weights contain a reserved code")
+                        if geometry.stored_width % 2 and np.any(chunk[..., -1] >> 4):
+                            raise ValueError("Packed weight padding must be zero")
+                        if stop == geometry.groups and (
+                            np.any(chunk[:, -1, (tail + 1) // 2 :])
+                            or (
+                                tail % 2
+                                and np.any(chunk[:, -1, tail // 2] >> 4)
+                            )
+                        ):
+                            raise ValueError("Packed weight padding must be zero")
+                    else:
+                        if np.any(chunk == 128):
+                            raise ValueError("Packed weights contain a reserved code")
+                        if stop == geometry.groups and np.any(
+                            chunk[:, -1, tail:]
+                        ):
+                            raise ValueError("Packed weight padding must be zero")
+            try:
+                columns = _cpu._read_buffer(residual_columns)
+            except _cpu._DLPACK_EXPORT_ERRORS:
+                columns = None
+            if columns is not None:
+                for column in range(0, len(columns), limit):
+                    selected = columns[column : column + limit]
+                    groups = selected // geometry.group_size
+                    positions = selected % geometry.group_size
+                    byte_positions = positions // 2 if packed4 else positions
+                    shifts = (positions % 2) * 4 if packed4 else None
+                    rows_per_tile = max(1, limit // len(selected))
+                    for row in range(0, geometry.outputs, rows_per_tile):
+                        residual = array[
+                            row : row + rows_per_tile, groups, byte_positions
+                        ]
+                        if packed4:
+                            residual = (residual >> shifts) & 15
+                        if np.any(residual):
+                            raise ValueError(
+                                "Residual inputs must be zero in the packed weight"
+                            )
+                return
+
         for start in range(0, geometry.groups, groups_per_tile):
             stop = min(start + groups_per_tile, geometry.groups)
             rows_per_tile = max(1, limit // (geometry.packed_width * (stop - start)))
