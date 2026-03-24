@@ -1,5 +1,6 @@
 """Packed integer codes and lane masks for grouped weights."""
 
+import numpy as np
 import torch
 from torch.nn import functional as F
 
@@ -12,14 +13,16 @@ _MASK_PAIRS = {
     0b1100: (2, 3),
 }
 _LANES = tuple(_MASK_PAIRS.get(mask, (0, 0)) for mask in range(16))
+_MASK_LANES = [
+    _LANES[byte & 15] + tuple(lane + 4 for lane in _LANES[byte >> 4])
+    for byte in range(256)
+]
 _CPU_PACKED_MASK_LANES = torch.tensor(
-    [
-        _LANES[byte & 15] + tuple(lane + 4 for lane in _LANES[byte >> 4])
-        for byte in range(256)
-    ],
+    _MASK_LANES,
     dtype=torch.int64,
     device="cpu",
 )
+_CPU_PACKED_MASK_LANES_NUMPY = np.array(_MASK_LANES, dtype=np.int64)
 _GRAM_BATCH_ELEMENTS = 1 << 18
 
 

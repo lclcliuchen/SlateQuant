@@ -27,6 +27,7 @@ from ._cuda import MAX_FUSED_RESIDUALS
 from ._cuda import grouped_projection as _cuda_grouped_projection
 from ._cuda import quantize_activations as _cuda_quantize_activations
 from ._packing import (
+    _CPU_PACKED_MASK_LANES_NUMPY,
     activation_gram,
     pack_codes,
     prune_two_of_four,
@@ -1110,6 +1111,53 @@ class PackedProjection(nn.Module):
                         "Residual inputs must be zero in the packed weight"
                     )
 
+    def _validate_sparse_codes_numpy(
+        self, codes, masks, residual_columns
+    ):
+        geometry = self.shape
+        bits = geometry.bits
+        blocks = geometry.blocks
+        reserved_code = -(1 << (bits - 1))
+        if bits == 8:
+            signed = codes.view(np.int8)
+        else:
+            view = codes.view(np.int8)
+            signed = np.empty(
+                view.shape[:-1] + (view.shape[-1] * 2,), dtype=np.int8
+            )
+            signed[..., 0::2] = (view << 4) >> 4
+            signed[..., 1::2] = view >> 4
+        mask_bytes = (blocks + 1) // 2
+        offsets = 8 * np.arange(mask_bytes, dtype=np.int64)
+        for group in range(geometry.groups):
+            start = group * geometry.group_size
+            stop = min(start + geometry.group_size, geometry.inputs)
+            group_signed = signed[:, group, :]
+            if np.any(group_signed == reserved_code):
+                raise ValueError("Packed weights contain a reserved code")
+            if blocks % 2 and np.any(masks[:, group, mask_bytes - 1] >> 4):
+                raise ValueError("Sparse mask padding must be zero")
+            lanes = _CPU_PACKED_MASK_LANES_NUMPY[masks[:, group, :]]
+            positions = (
+                (lanes + offsets[None, :, None])
+                .reshape(masks.shape[0], -1)[:, : 2 * blocks]
+            )
+            if np.any(positions[:, ::2] == positions[:, 1::2]):
+                raise ValueError("Every sparse block mask must select two lanes")
+            width = stop - start
+            if np.any((group_signed != 0) & (positions >= width)):
+                raise ValueError("Packed weight padding must be zero")
+            selected = residual_columns[
+                (residual_columns >= start) & (residual_columns < stop)
+            ]
+            if len(selected):
+                residual = np.zeros(4 * blocks, dtype=bool)
+                residual[selected - start] = True
+                if np.any((group_signed != 0) & residual[positions]):
+                    raise ValueError(
+                        "Residual inputs must be zero in the packed weight"
+                    )
+
     def _validate(
         self, codes, scales, residual_columns, residual_weight, bias, *, masks=None
     ):
@@ -1136,6 +1184,24 @@ class PackedProjection(nn.Module):
         if masks is None:
             self._validate_dense_codes(codes, residual_columns)
             return
+
+        if (
+            codes.device.type == "cpu"
+            and masks.device.type == "cpu"
+            and codes.is_contiguous()
+            and masks.is_contiguous()
+        ):
+            try:
+                code_array = _cpu._read_buffer(codes)
+                mask_array = _cpu._read_buffer(masks)
+                column_array = _cpu._read_buffer(residual_columns)
+            except _cpu._DLPACK_EXPORT_ERRORS:
+                code_array = None
+            if code_array is not None:
+                self._validate_sparse_codes_numpy(
+                    code_array, mask_array, column_array
+                )
+                return
 
         reserved_code = -(1 << (geometry.bits - 1))
         for group in range(geometry.groups):
