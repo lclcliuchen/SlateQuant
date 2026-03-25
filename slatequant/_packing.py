@@ -23,6 +23,17 @@ _CPU_PACKED_MASK_LANES = torch.tensor(
     device="cpu",
 )
 _CPU_PACKED_MASK_LANES_NUMPY = np.array(_MASK_LANES, dtype=np.int64)
+_VALID_MASK_NIBBLE_NUMPY = np.array(
+    [first != second for first, second in _LANES], dtype=bool
+)
+_VALID_MASK_BYTE_NUMPY = np.array(
+    [
+        _VALID_MASK_NIBBLE_NUMPY[byte & 15]
+        and _VALID_MASK_NIBBLE_NUMPY[byte >> 4]
+        for byte in range(256)
+    ],
+    dtype=bool,
+)
 _GRAM_BATCH_ELEMENTS = 1 << 18
 
 

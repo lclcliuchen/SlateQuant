@@ -28,6 +28,8 @@ from ._cuda import grouped_projection as _cuda_grouped_projection
 from ._cuda import quantize_activations as _cuda_quantize_activations
 from ._packing import (
     _CPU_PACKED_MASK_LANES_NUMPY,
+    _VALID_MASK_BYTE_NUMPY,
+    _VALID_MASK_NIBBLE_NUMPY,
     activation_gram,
     pack_codes,
     prune_two_of_four,
@@ -1127,33 +1129,56 @@ class PackedProjection(nn.Module):
             )
             signed[..., 0::2] = (view << 4) >> 4
             signed[..., 1::2] = view >> 4
+        reserved = (signed == reserved_code).any(axis=(0, 2))
         mask_bytes = (blocks + 1) // 2
+        full_mask_bytes = mask_bytes - (blocks % 2)
         offsets = 8 * np.arange(mask_bytes, dtype=np.int64)
+        residual = None
+        has_residual = [False] * geometry.groups
+        if len(residual_columns):
+            residual = np.zeros((geometry.groups, 4 * blocks), dtype=bool)
+            groups = residual_columns // geometry.group_size
+            positions_in_group = residual_columns - groups * geometry.group_size
+            residual[groups, positions_in_group] = True
+            for group in groups:
+                has_residual[int(group)] = True
         for group in range(geometry.groups):
             start = group * geometry.group_size
             stop = min(start + geometry.group_size, geometry.inputs)
-            group_signed = signed[:, group, :]
-            if np.any(group_signed == reserved_code):
+            width = stop - start
+            if reserved[group]:
                 raise ValueError("Packed weights contain a reserved code")
-            if blocks % 2 and np.any(masks[:, group, mask_bytes - 1] >> 4):
+            group_masks = masks[:, group, :]
+            if blocks % 2 and np.any(group_masks[:, -1] >> 4):
                 raise ValueError("Sparse mask padding must be zero")
-            lanes = _CPU_PACKED_MASK_LANES_NUMPY[masks[:, group, :]]
+            if full_mask_bytes and np.any(
+                ~_VALID_MASK_BYTE_NUMPY[group_masks[:, :full_mask_bytes]]
+            ):
+                raise ValueError("Every sparse block mask must select two lanes")
+            if blocks % 2 and np.any(
+                ~_VALID_MASK_NIBBLE_NUMPY[group_masks[:, -1] & 15]
+            ):
+                raise ValueError("Every sparse block mask must select two lanes")
+            need_positions = width < 4 * blocks or has_residual[group]
+            if not need_positions:
+                continue
+            lanes = _CPU_PACKED_MASK_LANES_NUMPY[group_masks]
             positions = (
                 (lanes + offsets[None, :, None])
                 .reshape(masks.shape[0], -1)[:, : 2 * blocks]
             )
-            if np.any(positions[:, ::2] == positions[:, 1::2]):
-                raise ValueError("Every sparse block mask must select two lanes")
-            width = stop - start
-            if np.any((group_signed != 0) & (positions >= width)):
-                raise ValueError("Packed weight padding must be zero")
-            selected = residual_columns[
-                (residual_columns >= start) & (residual_columns < stop)
-            ]
-            if len(selected):
-                residual = np.zeros(4 * blocks, dtype=bool)
-                residual[selected - start] = True
-                if np.any((group_signed != 0) & residual[positions]):
+            if width < 4 * blocks:
+                group_signed = signed[:, group, :]
+                if np.any(
+                    (group_signed != 0) & (positions >= width)
+                ):
+                    raise ValueError("Packed weight padding must be zero")
+            if has_residual[group]:
+                group_signed = signed[:, group, :]
+                if np.any(
+                    (group_signed != 0)
+                    & residual[group][positions]
+                ):
                     raise ValueError(
                         "Residual inputs must be zero in the packed weight"
                     )
