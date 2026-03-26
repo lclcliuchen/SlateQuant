@@ -10,6 +10,31 @@ def min_offset_codes(values, included, bits, precision):
     dtype = MIN_OFFSET_DTYPES[precision]
     limit = (1 << bits) - 1
     shift = 1 << (bits - 1)
+    if included is None or bool(included.all()):
+        source = values.to(dtype)
+        lower = source.amin(dim=-1, keepdim=True)
+        upper = source.amax(dim=-1, keepdim=True)
+        minimum = lower.float()
+        maximum = upper.float()
+        # The extrema calculation widens to FP32 before rounding the step back.
+        width = maximum - minimum
+        width.div_(limit)
+        width.clamp_min_(1e-6)
+        scales = width.to(dtype).float()
+        difference = source.float()
+        difference.sub_(minimum)
+        difference = difference.to(dtype)
+        quotient = difference.float()
+        quotient.div_(scales)
+        quotient = quotient.to(dtype).float()
+        # Narrowed finite values can still overflow the step or quotient.
+        if not (torch.isfinite(scales).all() & torch.isfinite(quotient).all()):
+            raise ValueError(
+                f"Min-offset activations must stay finite in {precision}"
+            )
+        codes = quotient.round_().clamp_(0, limit).add_(-shift).to(torch.int8)
+        zeros = torch.full_like(scales, -shift, dtype=torch.int32)
+        return codes, scales, zeros, minimum
     excluded = ~included
     source = values.masked_fill(excluded, 0).to(dtype)
     empty = ~included.any(dim=-1, keepdim=True)

@@ -269,7 +269,52 @@ def _rescale_products(
     return scaled
 
 
+def _grouped_min_offset_codes(rows, geometry):
+    width = geometry.stored_width
+    full_width = geometry.inputs - (geometry.inputs % width)
+    tail = geometry.inputs - full_width
+    bits = geometry.activation_bits
+    shift = 1 << (bits - 1)
+    _require_finite_float(rows, "Activations")
+    full_groups = full_width // width
+    full_rows = rows[:, :full_width].reshape(rows.shape[0], full_groups, width)
+    full_codes, full_scales, full_zeros, full_minimums = min_offset_codes(
+        full_rows, None, bits, geometry.activation_dtype
+    )
+    if not tail:
+        return (
+            full_codes.contiguous(),
+            full_scales.squeeze(-1).contiguous(),
+            full_zeros.squeeze(-1).contiguous(),
+            full_minimums.squeeze(-1).contiguous(),
+        )
+    tail_rows = rows[:, full_width:]
+    tail_codes, tail_scales, tail_zeros, tail_minimums = min_offset_codes(
+        tail_rows, None, bits, geometry.activation_dtype
+    )
+    padding = torch.full(
+        (rows.shape[0], width - tail), -shift, dtype=torch.int8
+    )
+    tail_group = torch.cat((tail_codes, padding), dim=1).unsqueeze(1)
+    codes = torch.cat((full_codes, tail_group), dim=1)
+    scales = torch.cat((full_scales, tail_scales.unsqueeze(1)), dim=1)
+    zeros = torch.cat((full_zeros, tail_zeros.unsqueeze(1)), dim=1)
+    minimums = torch.cat(
+        (full_minimums, tail_minimums.unsqueeze(1)), dim=1
+    )
+    return (
+        codes.contiguous(),
+        scales.squeeze(-1).contiguous(),
+        zeros.squeeze(-1).contiguous(),
+        minimums.squeeze(-1).contiguous(),
+    )
+
+
 def _grouped_activation_codes(rows, geometry, included=None):
+    if geometry.activation_mode == "min-offset" and (
+        included is None or bool(included.all())
+    ):
+        return _grouped_min_offset_codes(rows, geometry)
     width = geometry.stored_width
     padding = geometry.groups * width - geometry.inputs
     grouped = F.pad(rows, (0, padding)) if padding else rows
