@@ -116,11 +116,12 @@ def prune_two_of_four(values, blocks, *, gram=None):
     tiles = F.pad(values, (0, blocks * 4 - values.shape[-1])).reshape(
         values.shape[0], blocks, 4
     )
-    selected = (
-        tiles.abs()
-        .argsort(dim=-1, descending=True, stable=True)[..., :2]
-        .sort(dim=-1)
-        .values
+    magnitude = tiles.abs()
+    first = magnitude.argmax(dim=-1)
+    magnitude.scatter_(-1, first.unsqueeze(-1), -1.0)
+    second = magnitude.argmax(dim=-1)
+    selected = torch.stack(
+        (first.minimum(second), first.maximum(second)), dim=-1
     )
     if gram is not None:
         real_blocks = gram.shape[0]
