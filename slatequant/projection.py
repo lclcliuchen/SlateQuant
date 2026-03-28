@@ -727,7 +727,6 @@ def _cpu_group_products(
 
     batch_raw = (
         prepared_groups is None
-        and (len(projections) > 1 or row_count == 1)
         and geometry.groups > 1
         and row_count * geometry.groups * geometry.stored_width
         <= _CPU_ACTIVATION_TILE_ELEMENTS
