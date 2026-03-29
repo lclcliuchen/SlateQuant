@@ -194,7 +194,18 @@ def _float_tensor(tensor, name, *, device=_CPU):
 def _require_finite_float(tensor, name):
     finite = native_float32_isfinite(tensor)
     if finite is None:
-        finite = torch.isfinite(tensor).all()
+        if (
+            type(tensor) is torch.Tensor
+            and tensor.device.type == "cpu"
+            and tensor.dtype == torch.float32
+            and tensor.is_contiguous()
+        ):
+            try:
+                finite = bool(np.isfinite(_cpu._read_buffer(tensor)).all())
+            except _cpu._DLPACK_EXPORT_ERRORS:
+                finite = None
+        if finite is None:
+            finite = torch.isfinite(tensor).all()
     if not finite:
         raise ValueError(f"{name} must be finite in float32")
 
