@@ -1,5 +1,6 @@
 """Dynamic minimum-offset activation quantization."""
 
+import numpy as np
 import torch
 
 MIN_OFFSET_DTYPES = {"float16": torch.float16, "bfloat16": torch.bfloat16}
@@ -28,7 +29,19 @@ def min_offset_codes(values, included, bits, precision):
         quotient.div_(scales)
         quotient = quotient.to(dtype).float()
         # Narrowed finite values can still overflow the step or quotient.
-        if not (torch.isfinite(scales).all() & torch.isfinite(quotient).all()):
+        if (
+            scales.device.type == "cpu"
+            and quotient.device.type == "cpu"
+        ):
+            finite = np.isfinite(scales.detach().numpy()).all() and np.isfinite(
+                quotient.detach().numpy()
+            ).all()
+        else:
+            finite = (
+                torch.isfinite(scales).all()
+                & torch.isfinite(quotient).all()
+            )
+        if not finite:
             raise ValueError(
                 f"Min-offset activations must stay finite in {precision}"
             )
