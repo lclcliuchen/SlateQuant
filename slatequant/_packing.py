@@ -57,6 +57,15 @@ def signed_codes(codes, bits):
 def pack_codes(signed, bits):
     if bits == 8:
         return signed.contiguous().view(torch.uint8)
+    if (
+        signed.device.type == "cpu"
+        and signed.is_contiguous()
+        and signed.dtype in (torch.int8, torch.uint8)
+        and signed.shape[-1] % 2 == 0
+    ):
+        array = signed.detach().numpy().view(np.uint8)
+        packed = (array[..., ::2] & 15) | (array[..., 1::2] << 4)
+        return torch.from_numpy(packed)
     if signed.dtype == torch.int8:
         unsigned = signed.view(torch.uint8)
     elif signed.dtype == torch.uint8:
