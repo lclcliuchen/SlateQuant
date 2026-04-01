@@ -4,6 +4,8 @@ import numpy as np
 import torch
 from torch.nn import functional as F
 
+from . import _cpu
+
 _MASK_PAIRS = {
     0b0011: (0, 1),
     0b0101: (0, 2),
@@ -44,6 +46,24 @@ def _nibbles(codes):
 def signed_codes(codes, bits):
     if bits == 8:
         return codes.contiguous().view(torch.int8)
+    if (
+        codes.device.type == "cpu"
+        and codes.is_contiguous()
+        and codes.dtype in (torch.uint8, torch.int8)
+        and _cpu._numpy_buffers_available()
+    ):
+        try:
+            signed = codes.detach().numpy().view(np.int8)
+        except (RuntimeError, TypeError):
+            signed = None
+        if signed is not None:
+            decoded = np.empty(
+                signed.shape[:-1] + (signed.shape[-1] * 2,), dtype=np.int8
+            )
+            # Bring the low nibble's sign to bit seven before the arithmetic shift.
+            decoded[..., 0::2] = (signed << 4) >> 4
+            decoded[..., 1::2] = signed >> 4
+            return torch.from_numpy(decoded)
     signed = codes.view(torch.int8)
     # Bring the low nibble's sign to bit seven before the arithmetic shift.
     decoded = torch.empty(
@@ -62,10 +82,15 @@ def pack_codes(signed, bits):
         and signed.is_contiguous()
         and signed.dtype in (torch.int8, torch.uint8)
         and signed.shape[-1] % 2 == 0
+        and _cpu._numpy_buffers_available()
     ):
-        array = signed.detach().numpy().view(np.uint8)
-        packed = (array[..., ::2] & 15) | (array[..., 1::2] << 4)
-        return torch.from_numpy(packed)
+        try:
+            array = signed.detach().numpy().view(np.uint8)
+        except (RuntimeError, TypeError):
+            array = None
+        if array is not None:
+            packed = (array[..., ::2] & 15) | (array[..., 1::2] << 4)
+            return torch.from_numpy(packed)
     if signed.dtype == torch.int8:
         unsigned = signed.view(torch.uint8)
     elif signed.dtype == torch.uint8:
