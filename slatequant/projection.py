@@ -303,16 +303,20 @@ def _grouped_min_offset_codes(rows, geometry):
     tail_codes, tail_scales, tail_zeros, tail_minimums = min_offset_codes(
         tail_rows, None, bits, geometry.activation_dtype
     )
-    padding = torch.full(
-        (rows.shape[0], width - tail), -shift, dtype=torch.int8
-    )
-    tail_group = torch.cat((tail_codes, padding), dim=1).unsqueeze(1)
-    codes = torch.cat((full_codes, tail_group), dim=1)
-    scales = torch.cat((full_scales, tail_scales.unsqueeze(1)), dim=1)
-    zeros = torch.cat((full_zeros, tail_zeros.unsqueeze(1)), dim=1)
-    minimums = torch.cat(
-        (full_minimums, tail_minimums.unsqueeze(1)), dim=1
-    )
+    rows_count = rows.shape[0]
+    groups = full_groups + 1
+    codes = full_codes.new_full((rows_count, groups, width), -shift)
+    codes[:, :full_groups] = full_codes
+    codes[:, -1, :tail] = tail_codes
+    scales = full_scales.new_empty((rows_count, groups, 1))
+    scales[:, :full_groups] = full_scales
+    scales[:, -1] = tail_scales
+    zeros = full_zeros.new_empty((rows_count, groups, 1))
+    zeros[:, :full_groups] = full_zeros
+    zeros[:, -1] = tail_zeros
+    minimums = full_minimums.new_empty((rows_count, groups, 1))
+    minimums[:, :full_groups] = full_minimums
+    minimums[:, -1] = tail_minimums
     return (
         codes.contiguous(),
         scales.squeeze(-1).contiguous(),
