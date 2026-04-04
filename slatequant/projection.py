@@ -217,6 +217,37 @@ def _finite_float(tensor, name, *, device=_CPU):
 
 
 def _row_quantize(values, limit, clip=1.0):
+    if (
+        values.device.type == "cpu"
+        and values.dtype == torch.float32
+        and values.is_contiguous()
+        and not values.requires_grad
+        and values.shape[-1]
+        and _cpu._numpy_buffers_available()
+    ):
+        try:
+            array = values.detach().numpy()
+        except (RuntimeError, TypeError):
+            array = None
+        if array is not None:
+            with np.errstate(invalid="ignore", divide="ignore"):
+                peak = np.max(np.abs(array), axis=-1, keepdims=True)
+                threshold = (
+                    peak if clip == 1.0 else peak * np.float32(clip)
+                )
+                # Keep zero rows canonical and avoid a zero scale for subnormal inputs.
+                minimum = np.float32(torch.finfo(torch.float32).tiny)
+                scales = np.where(
+                    peak == 0,
+                    np.float32(1.0),
+                    np.maximum(threshold / np.float32(limit), minimum),
+                ).astype(np.float32, copy=False)
+                codes = (
+                    np.rint(array / scales)
+                    .clip(-limit, limit)
+                    .astype(np.int8)
+                )
+            return torch.from_numpy(codes), torch.from_numpy(scales)
     peak = values.abs().amax(dim=-1, keepdim=True)
     threshold = peak if clip == 1.0 else peak * clip
     # Keep zero rows canonical and avoid a zero scale for subnormal inputs.
