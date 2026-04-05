@@ -6,7 +6,7 @@ import torch
 MIN_OFFSET_DTYPES = {"float16": torch.float16, "bfloat16": torch.bfloat16}
 
 
-def min_offset_codes(values, included, bits, precision):
+def min_offset_codes(values, included, bits, precision, *, return_zeros=True):
     """Quantize eligible lanes with low-precision metadata and real offsets."""
     dtype = MIN_OFFSET_DTYPES[precision]
     limit = (1 << bits) - 1
@@ -46,7 +46,11 @@ def min_offset_codes(values, included, bits, precision):
                 f"Min-offset activations must stay finite in {precision}"
             )
         codes = quotient.round_().clamp_(0, limit).add_(-shift).to(torch.int8)
-        zeros = torch.full_like(scales, -shift, dtype=torch.int32)
+        zeros = (
+            torch.full_like(scales, -shift, dtype=torch.int32)
+            if return_zeros
+            else None
+        )
         return codes, scales, zeros, minimum
     excluded = ~included
     source = values.masked_fill(excluded, 0).to(dtype)
@@ -67,5 +71,9 @@ def min_offset_codes(values, included, bits, precision):
     if not finite:
         raise ValueError(f"Min-offset activations must stay finite in {precision}")
     codes = (quotient.round().clamp(0, limit) - shift).to(torch.int8)
-    zeros = torch.full_like(scales, -shift, dtype=torch.int32)
+    zeros = (
+        torch.full_like(scales, -shift, dtype=torch.int32)
+        if return_zeros
+        else None
+    )
     return codes, scales, zeros, minimum

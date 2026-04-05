@@ -323,38 +323,48 @@ def _grouped_min_offset_codes(rows, geometry):
     _require_finite_float(rows, "Activations")
     full_groups = full_width // width
     full_rows = rows[:, :full_width].reshape(rows.shape[0], full_groups, width)
-    full_codes, full_scales, full_zeros, full_minimums = min_offset_codes(
-        full_rows, None, bits, geometry.activation_dtype
+    full_codes, full_scales, _, full_minimums = min_offset_codes(
+        full_rows,
+        None,
+        bits,
+        geometry.activation_dtype,
+        return_zeros=False,
     )
+    rows_count = rows.shape[0]
     if not tail:
         return (
             full_codes.contiguous(),
             full_scales.squeeze(-1).contiguous(),
-            full_zeros.squeeze(-1).contiguous(),
+            full_codes.new_full(
+                (rows_count, full_groups),
+                -shift,
+                dtype=torch.int32,
+            ),
             full_minimums.squeeze(-1).contiguous(),
         )
     tail_rows = rows[:, full_width:]
-    tail_codes, tail_scales, tail_zeros, tail_minimums = min_offset_codes(
-        tail_rows, None, bits, geometry.activation_dtype
+    tail_codes, tail_scales, _, tail_minimums = min_offset_codes(
+        tail_rows,
+        None,
+        bits,
+        geometry.activation_dtype,
+        return_zeros=False,
     )
-    rows_count = rows.shape[0]
     groups = full_groups + 1
-    codes = full_codes.new_full((rows_count, groups, width), -shift)
+    codes = full_codes.new_empty((rows_count, groups, width))
     codes[:, :full_groups] = full_codes
     codes[:, -1, :tail] = tail_codes
+    codes[:, -1, tail:] = -shift
     scales = full_scales.new_empty((rows_count, groups, 1))
     scales[:, :full_groups] = full_scales
     scales[:, -1] = tail_scales
-    zeros = full_zeros.new_empty((rows_count, groups, 1))
-    zeros[:, :full_groups] = full_zeros
-    zeros[:, -1] = tail_zeros
     minimums = full_minimums.new_empty((rows_count, groups, 1))
     minimums[:, :full_groups] = full_minimums
     minimums[:, -1] = tail_minimums
     return (
         codes.contiguous(),
         scales.squeeze(-1).contiguous(),
-        zeros.squeeze(-1).contiguous(),
+        codes.new_full((rows_count, groups), -shift, dtype=torch.int32),
         minimums.squeeze(-1).contiguous(),
     )
 
