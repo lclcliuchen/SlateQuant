@@ -170,6 +170,41 @@ def sparse_positions(masks, blocks, *, validate=False):
     """Read retained input indices from packed two-of-four masks."""
     if masks.device.type == "cpu":
         mask_bytes = (blocks + 1) // 2
+        if (
+            masks.dtype == torch.uint8
+            and _cpu._numpy_buffers_available()
+        ):
+            try:
+                array = masks.detach().numpy()
+            except (RuntimeError, TypeError):
+                array = None
+            if array is not None:
+                if validate and (
+                    np.any(array[..., mask_bytes:])
+                    or (
+                        blocks % 2
+                        and np.any(array[..., mask_bytes - 1] >> 4)
+                    )
+                ):
+                    raise ValueError("Sparse mask padding must be zero")
+                lanes = _CPU_PACKED_MASK_LANES_NUMPY[
+                    array[..., :mask_bytes].astype(np.int64)
+                ]
+                offsets = 8 * np.arange(mask_bytes, dtype=np.int64)
+                positions = (
+                    (lanes + offsets[:, None])
+                    .reshape(array.shape[:-1] + (-1,))[..., : 2 * blocks]
+                )
+                if (
+                    validate
+                    and np.any(
+                        positions[..., ::2] == positions[..., 1::2]
+                    )
+                ):
+                    raise ValueError(
+                        "Every sparse block mask must select two lanes"
+                    )
+                return torch.from_numpy(positions)
         if validate and (
             masks[..., mask_bytes:].any()
             or (blocks % 2 and (masks[..., mask_bytes - 1] >> 4).any())
