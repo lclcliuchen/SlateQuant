@@ -53,8 +53,8 @@ def signed_codes(codes, bits):
         and _cpu._numpy_buffers_available()
     ):
         try:
-            signed = codes.detach().numpy().view(np.int8)
-        except (RuntimeError, TypeError):
+            signed = _cpu._read_buffer(codes).view(np.int8)
+        except _cpu._DLPACK_EXPORT_ERRORS:
             signed = None
         if signed is not None:
             decoded = np.empty(
@@ -85,8 +85,8 @@ def pack_codes(signed, bits):
         and _cpu._numpy_buffers_available()
     ):
         try:
-            array = signed.detach().numpy().view(np.uint8)
-        except (RuntimeError, TypeError):
+            array = _cpu._read_buffer(signed).view(np.uint8)
+        except _cpu._DLPACK_EXPORT_ERRORS:
             array = None
         if array is not None:
             packed = (array[..., ::2] & 15) | (array[..., 1::2] << 4)
@@ -175,8 +175,8 @@ def sparse_positions(masks, blocks, *, validate=False):
             and _cpu._numpy_buffers_available()
         ):
             try:
-                array = masks.detach().numpy()
-            except (RuntimeError, TypeError):
+                array = _cpu._read_buffer(masks)
+            except _cpu._DLPACK_EXPORT_ERRORS:
                 array = None
             if array is not None:
                 if validate and (

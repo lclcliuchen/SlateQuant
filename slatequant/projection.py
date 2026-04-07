@@ -210,6 +210,40 @@ def _require_finite_float(tensor, name):
         raise ValueError(f"{name} must be finite in float32")
 
 
+def _tensor_all_finite(tensor):
+    if (
+        type(tensor) is torch.Tensor
+        and tensor.device.type == "cpu"
+        and tensor.dtype == torch.float32
+        and tensor.is_contiguous()
+        and _cpu._numpy_buffers_available()
+    ):
+        try:
+            array = _cpu._read_buffer(tensor)
+        except _cpu._DLPACK_EXPORT_ERRORS:
+            pass
+        else:
+            return bool(np.isfinite(array).all())
+    return torch.isfinite(tensor).all()
+
+
+def _tensor_positive_finite(tensor):
+    if (
+        type(tensor) is torch.Tensor
+        and tensor.device.type == "cpu"
+        and tensor.dtype == torch.float32
+        and tensor.is_contiguous()
+        and _cpu._numpy_buffers_available()
+    ):
+        try:
+            array = _cpu._read_buffer(tensor)
+        except _cpu._DLPACK_EXPORT_ERRORS:
+            pass
+        else:
+            return bool(np.isfinite(array).all() and (array > 0).all())
+    return torch.isfinite(tensor).all() and (tensor > 0).all()
+
+
 def _finite_float(tensor, name, *, device=_CPU):
     tensor = _float_tensor(tensor, name, device=device)
     _require_finite_float(tensor, name)
@@ -226,8 +260,8 @@ def _row_quantize(values, limit, clip=1.0):
         and _cpu._numpy_buffers_available()
     ):
         try:
-            array = values.detach().numpy()
-        except (RuntimeError, TypeError):
+            array = _cpu._read_buffer(values)
+        except _cpu._DLPACK_EXPORT_ERRORS:
             array = None
         if array is not None:
             with np.errstate(invalid="ignore", divide="ignore"):
@@ -1299,14 +1333,14 @@ class PackedProjection(nn.Module):
             masks=masks,
             device=_CPU,
         )
-        if not torch.isfinite(scales).all() or (scales <= 0).any():
+        if not _tensor_positive_finite(scales):
             raise ValueError("Weight scales must be finite and positive")
         self._validate_residual_columns(residual_columns)
-        if not torch.isfinite(residual_weight).all():
+        if not _tensor_all_finite(residual_weight):
             raise ValueError(
                 "Residual weight must have one finite column per residual input"
             )
-        if bias is not None and not torch.isfinite(bias).all():
+        if bias is not None and not _tensor_all_finite(bias):
             raise ValueError("Bias must contain one finite float32 value per output")
 
         if masks is None:
