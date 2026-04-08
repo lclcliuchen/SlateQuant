@@ -36,6 +36,10 @@ _VALID_MASK_BYTE_NUMPY = np.array(
     ],
     dtype=bool,
 )
+_VALID_DENSE_BYTE_NUMPY = np.array(
+    [byte & 15 != 8 and byte >> 4 != 8 for byte in range(256)],
+    dtype=bool,
+)
 _GRAM_BATCH_ELEMENTS = 1 << 18
 
 

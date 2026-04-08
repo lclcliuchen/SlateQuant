@@ -28,6 +28,7 @@ from ._cuda import grouped_projection as _cuda_grouped_projection
 from ._cuda import quantize_activations as _cuda_quantize_activations
 from ._packing import (
     _CPU_PACKED_MASK_LANES_NUMPY,
+    _VALID_DENSE_BYTE_NUMPY,
     _VALID_MASK_BYTE_NUMPY,
     _VALID_MASK_NIBBLE_NUMPY,
     activation_gram,
@@ -1167,9 +1168,7 @@ class PackedProjection(nn.Module):
                 for row in range(0, geometry.outputs, rows_per_tile):
                     chunk = array[row : row + rows_per_tile, start:stop]
                     if packed4:
-                        if np.any((chunk & 15) == 8) or np.any(
-                            (chunk & 240) == 128
-                        ):
+                        if np.any(~_VALID_DENSE_BYTE_NUMPY[chunk]):
                             raise ValueError("Packed weights contain a reserved code")
                         if geometry.stored_width % 2 and np.any(chunk[..., -1] >> 4):
                             raise ValueError("Packed weight padding must be zero")
