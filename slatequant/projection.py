@@ -523,6 +523,10 @@ def _cpu_activation_windows(geometry, rows, included, groups_per_window):
 
 
 def _cpu_joined_dense_weights(projections, width, group=slice(None)):
+    if type(group) is int:
+        return torch.cat(
+            [layer._integer_weights(group, width) for layer in projections]
+        )
     packed = [layer.codes[:, group] for layer in projections]
     bits = [layer.shape.bits for layer in projections]
     if all(precision == bits[0] for precision in bits):

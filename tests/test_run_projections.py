@@ -178,6 +178,52 @@ def test_joint_dense_uses_one_integer_product_per_group(
         )
 
 
+def test_joint_dense_reuses_decoded_weight_groups(monkeypatch):
+    monkeypatch.setattr(_cpu, "_NATIVE_ROW_LIMIT", 1)
+    rng = torch.Generator().manual_seed(27451)
+    options = {
+        "group_size": 16,
+        "activation_mode": "min-offset",
+        "activation_bits": 4,
+        "activation_dtype": "float16",
+    }
+    layers = {
+        name: PackedProjection.from_weight(
+            torch.randn(count, 35, generator=rng),
+            bits=4,
+            **options,
+        )
+        for name, count in (("query", 17), ("key", 9))
+    }
+    values = torch.randn(3, 35, generator=rng)
+    expected = {name: layer(values) for name, layer in layers.items()}
+    for layer in layers.values():
+        layer.__dict__.pop("_integer_weight_cache", None)
+    codes = {
+        layer.codes.untyped_storage().data_ptr(): layer.shape.groups
+        for layer in layers.values()
+    }
+    original_decode = runtime.signed_codes
+    decoded = []
+
+    def count_decode(tensor, bits):
+        if tensor.untyped_storage().data_ptr() in codes:
+            decoded.append((tensor.shape, bits))
+        return original_decode(tensor, bits)
+
+    monkeypatch.setattr(runtime, "signed_codes", count_decode)
+    first = run_projections(layers, values)
+    assert len(decoded) == sum(codes.values())
+    decoded.clear()
+    second = run_projections(layers, values)
+    assert not decoded
+    for name in layers:
+        for actual in (first, second):
+            torch.testing.assert_close(
+                actual[name], expected[name], atol=0, rtol=0
+            )
+
+
 @pytest.mark.parametrize(
     ("rows", "group_size", "weight_budget", "dot_budget", "sparsity", "expected_joint"),
     [
