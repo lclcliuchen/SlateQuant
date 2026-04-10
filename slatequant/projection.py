@@ -527,6 +527,11 @@ def _cpu_joined_dense_weights(projections, width, group=slice(None)):
         return torch.cat(
             [layer._integer_weights(group, width) for layer in projections]
         )
+    if group == slice(None):
+        return torch.cat(
+            [layer._all_integer_weights(width) for layer in projections],
+            dim=1,
+        )
     packed = [layer.codes[:, group] for layer in projections]
     bits = [layer.shape.bits for layer in projections]
     if all(precision == bits[0] for precision in bits):
@@ -565,7 +570,7 @@ def _cpu_single_row_products(projections, groups, *, packed):
         )
     else:
         tiles = (
-            (signed_codes(layer.codes, layer.shape.bits)[..., :width], layer.scales)
+            (layer._all_integer_weights(width), layer.scales)
             for layer in projections
         )
 
@@ -573,9 +578,9 @@ def _cpu_single_row_products(projections, groups, *, packed):
     for weights, weight_scales in tiles:
         weights = weights.to(torch.int32)
         if tail < width:
-            weights[:, -1, tail:].zero_()
-        dot = torch.bmm(weights.transpose(0, 1), activations).squeeze(2)
-        sums = weights.sum(dim=-1, dtype=torch.int64).T if zeros is not None else None
+            weights[-1, :, tail:].zero_()
+        dot = torch.bmm(weights, activations).squeeze(2)
+        sums = weights.sum(dim=-1, dtype=torch.int64) if zeros is not None else None
         scaled = _rescale_products(
             dot,
             activation_steps,
@@ -584,7 +589,7 @@ def _cpu_single_row_products(projections, groups, *, packed):
             sums,
             activation_minimums,
         )
-        output = torch.zeros(weights.shape[0], dtype=torch.float64, device=_CPU)
+        output = torch.zeros(weights.shape[1], dtype=torch.float64, device=_CPU)
         # Use the same FP64 group accumulation order as the streaming path.
         for group in scaled.unbind(0):
             output.add_(group)
@@ -1560,7 +1565,24 @@ class PackedProjection(nn.Module):
         packed._source_projection_kind = kind
         return packed
 
+    def _all_integer_weights(self, width):
+        key = ("all", width)
+        cache = self.__dict__.setdefault("_integer_weight_cache", {})
+        cached = cache.get(key)
+        if cached is not None:
+            return cached
+        signed = signed_codes(self.codes, self.shape.bits)
+        result = signed[..., :width].permute(1, 0, 2).contiguous()
+        cache[key] = result
+        return result
+
     def _integer_weights(self, group, width, columns=slice(None)):
+        if (
+            self.masks is None
+            and columns == slice(None)
+            and width == self.shape.stored_width
+        ):
+            return self._all_integer_weights(width)[group]
         key = (group, width, columns.start, columns.stop, columns.step)
         cache = self.__dict__.setdefault("_integer_weight_cache", {})
         cached = cache.get(key)

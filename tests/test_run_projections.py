@@ -106,6 +106,49 @@ def test_cpu_run_projections_shares_raw_quantization_and_prepared_a4_decode(
         torch.testing.assert_close(reused[name], raw[name], atol=0, rtol=0)
 
 
+def test_single_row_reuses_decoded_full_weights(monkeypatch):
+    monkeypatch.setattr(_cpu, "_NATIVE_ROWS", {})
+    rng = torch.Generator().manual_seed(39413)
+    options = {
+        "group_size": 16,
+        "activation_mode": "min-offset",
+        "activation_bits": 4,
+        "activation_dtype": "float16",
+    }
+    layers = {
+        name: PackedProjection.from_weight(
+            torch.randn(count, 35, generator=rng), bits=4, **options
+        )
+        for name, count in (("query", 17), ("key", 9))
+    }
+    values = torch.randn(1, 35, generator=rng)
+    expected = {name: layer(values) for name, layer in layers.items()}
+    for layer in layers.values():
+        layer.__dict__.pop("_integer_weight_cache", None)
+    codes = {
+        layer.codes.untyped_storage().data_ptr() for layer in layers.values()
+    }
+    original_decode = runtime.signed_codes
+    decoded = []
+
+    def count_decode(tensor, bits):
+        if tensor.untyped_storage().data_ptr() in codes:
+            decoded.append(tensor.shape)
+        return original_decode(tensor, bits)
+
+    monkeypatch.setattr(runtime, "signed_codes", count_decode)
+    first = run_projections(layers, values)
+    assert len(decoded) == len(layers)
+    decoded.clear()
+    second = run_projections(layers, values)
+    assert not decoded
+    for name in layers:
+        for actual in (first, second):
+            torch.testing.assert_close(
+                actual[name], expected[name], atol=0, rtol=0
+            )
+
+
 @pytest.mark.parametrize(
     ("mode", "weight_bits", "activation_bits", "dtype"),
     [
@@ -213,7 +256,7 @@ def test_joint_dense_reuses_decoded_weight_groups(monkeypatch):
 
     monkeypatch.setattr(runtime, "signed_codes", count_decode)
     first = run_projections(layers, values)
-    assert len(decoded) == sum(codes.values())
+    assert len(decoded) == len(layers) * 2
     decoded.clear()
     second = run_projections(layers, values)
     assert not decoded
