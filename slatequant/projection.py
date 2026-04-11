@@ -251,7 +251,7 @@ def _finite_float(tensor, name, *, device=_CPU):
     return tensor
 
 
-def _row_quantize(values, limit, clip=1.0):
+def _row_quantize(values, limit, clip=1.0, *, check_finite=False):
     if (
         values.device.type == "cpu"
         and values.dtype == torch.float32
@@ -267,6 +267,8 @@ def _row_quantize(values, limit, clip=1.0):
         if array is not None:
             with np.errstate(invalid="ignore", divide="ignore"):
                 peak = np.max(np.abs(array), axis=-1, keepdims=True)
+                if check_finite and not np.isfinite(peak).all():
+                    raise ValueError("Activations must be finite in float32")
                 threshold = (
                     peak if clip == 1.0 else peak * np.float32(clip)
                 )
@@ -283,6 +285,8 @@ def _row_quantize(values, limit, clip=1.0):
                     .astype(np.int8)
                 )
             return torch.from_numpy(codes), torch.from_numpy(scales)
+    if check_finite and not torch.isfinite(values).all():
+        raise ValueError("Activations must be finite in float32")
     peak = values.abs().amax(dim=-1, keepdim=True)
     threshold = peak if clip == 1.0 else peak * clip
     # Keep zero rows canonical and avoid a zero scale for subnormal inputs.
@@ -319,6 +323,12 @@ def _quantize_activations(values, mode, bits=8):
 
 
 def _activation_parameters(values, geometry, included):
+    if geometry.activation_mode == "symmetric" and included is None:
+        shift = 1 << (geometry.activation_bits - 1)
+        codes, scales = _row_quantize(
+            values, shift - 1, check_finite=True
+        )
+        return codes, scales, None, None
     _require_finite_float(values, "Activations")
     if geometry.activation_mode == "min-offset":
         return min_offset_codes(
