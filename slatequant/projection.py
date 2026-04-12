@@ -306,16 +306,16 @@ def _quantize_activations(values, mode, bits=8):
     lower = values.amin(dim=-1, keepdim=True).clamp_max_(0).double()
     upper = values.amax(dim=-1, keepdim=True).clamp_min_(0).double()
     # Widen before subtracting opposite-sign endpoints of the float32 range.
-    width = upper - lower
-    minimum_scale = torch.finfo(torch.float32).tiny
-    scales = torch.where(
-        width == 0, 1.0, (width / limit).clamp_min_(minimum_scale)
-    ).float()
+    upper.sub_(lower)
+    width = upper
+    zero = width == 0
+    width.div_(limit).clamp_min_(torch.finfo(torch.float32).tiny)
+    scales = width.float()
+    scales.masked_fill_(zero, 1.0)
     step = scales.double()
-    unsigned_zero = torch.where(
-        width == 0, float(shift), (-lower / step).round_().clamp_(0, limit)
-    )
-    offset = unsigned_zero - shift
+    lower.div_(step).neg_().round_().clamp_(0, limit)
+    lower.masked_fill_(zero, float(shift))
+    offset = lower - shift
     codes = values.to(torch.float64, copy=True)
     codes.div_(step).round_()
     codes.add_(offset).clamp_(-shift, limit - shift)
