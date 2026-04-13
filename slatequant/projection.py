@@ -368,15 +368,15 @@ def _grouped_min_offset_codes(rows, geometry):
     _require_finite_float(rows, "Activations")
     full_groups = full_width // width
     full_rows = rows[:, :full_width].reshape(rows.shape[0], full_groups, width)
-    full_codes, full_scales, _, full_minimums = min_offset_codes(
-        full_rows,
-        None,
-        bits,
-        geometry.activation_dtype,
-        return_zeros=False,
-    )
     rows_count = rows.shape[0]
     if not tail:
+        full_codes, full_scales, _, full_minimums = min_offset_codes(
+            full_rows,
+            None,
+            bits,
+            geometry.activation_dtype,
+            return_zeros=False,
+        )
         return (
             full_codes.contiguous(),
             full_scales.squeeze(-1).contiguous(),
@@ -388,24 +388,24 @@ def _grouped_min_offset_codes(rows, geometry):
             full_minimums.squeeze(-1).contiguous(),
         )
     tail_rows = rows[:, full_width:]
-    tail_codes, tail_scales, _, tail_minimums = min_offset_codes(
-        tail_rows,
+    padding = width - tail
+    tail_padded = torch.cat(
+        (
+            tail_rows,
+            tail_rows[:, -1:].expand(rows_count, padding),
+        ),
+        dim=1,
+    )
+    grouped = torch.cat((full_rows, tail_padded.unsqueeze(1)), dim=1)
+    codes, scales, _, minimums = min_offset_codes(
+        grouped,
         None,
         bits,
         geometry.activation_dtype,
         return_zeros=False,
     )
-    groups = full_groups + 1
-    codes = full_codes.new_empty((rows_count, groups, width))
-    codes[:, :full_groups] = full_codes
-    codes[:, -1, :tail] = tail_codes
     codes[:, -1, tail:] = -shift
-    scales = full_scales.new_empty((rows_count, groups, 1))
-    scales[:, :full_groups] = full_scales
-    scales[:, -1] = tail_scales
-    minimums = full_minimums.new_empty((rows_count, groups, 1))
-    minimums[:, :full_groups] = full_minimums
-    minimums[:, -1] = tail_minimums
+    groups = full_groups + 1
     return (
         codes.contiguous(),
         scales.squeeze(-1).contiguous(),
