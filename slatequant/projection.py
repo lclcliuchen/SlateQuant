@@ -612,11 +612,17 @@ def _cpu_single_row_products(projections, groups, *, packed):
 
 def _cpu_joint_dense_products(projections, groups, row_count, widths):
     output = torch.zeros((row_count, sum(widths)), dtype=torch.float64, device=_CPU)
+    geometry = projections[0].shape
+    width = geometry.stored_width
+    joined_weights = _cpu_joined_dense_weights(projections, width)
+    joined_scales = torch.cat([layer.scales.T for layer in projections], dim=1)
     for group, (codes, scales, zeros, offsets) in enumerate(groups):
-        weights = _cpu_joined_dense_weights(projections, codes.shape[1], group)
+        weights = joined_weights[group]
+        if codes.shape[1] < width:
+            weights = weights[:, : codes.shape[1]].contiguous()
         dot = integer_mm(codes, weights)
         sums = weights.sum(dim=-1, dtype=torch.int64) if zeros is not None else None
-        weight_scales = torch.cat([layer.scales[:, group] for layer in projections])
+        weight_scales = joined_scales[group]
         output.add_(_rescale_products(dot, scales, weight_scales, zeros, sums, offsets))
     return output.split(widths, dim=1)
 

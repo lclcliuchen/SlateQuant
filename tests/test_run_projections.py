@@ -256,7 +256,7 @@ def test_joint_dense_reuses_decoded_weight_groups(monkeypatch):
 
     monkeypatch.setattr(runtime, "signed_codes", count_decode)
     first = run_projections(layers, values)
-    assert len(decoded) == len(layers) * 2
+    assert len(decoded) == len(layers)
     decoded.clear()
     second = run_projections(layers, values)
     assert not decoded
