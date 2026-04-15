@@ -267,6 +267,43 @@ def test_joint_dense_reuses_decoded_weight_groups(monkeypatch):
             )
 
 
+def test_joined_dense_cache_reuses_tensors_and_tracks_buffer_changes():
+    rng = torch.Generator().manual_seed(61921)
+    options = {
+        "group_size": 16,
+        "activation_mode": "min-offset",
+        "activation_bits": 4,
+        "activation_dtype": "float16",
+    }
+    layers = tuple(
+        PackedProjection.from_weight(
+            torch.randn(count, 35, generator=rng), bits=4, **options
+        )
+        for count in (17, 9)
+    )
+    width = layers[0].shape.stored_width
+    first = runtime._cpu_joined_dense_full(layers, width)
+    second = runtime._cpu_joined_dense_full(layers, width)
+    assert all(left is right for left, right in zip(first, second, strict=True))
+    assert first[0].shape == (layers[0].shape.groups, 26, width)
+    assert first[1].shape == (26, layers[0].shape.groups)
+    assert first[2].shape == (layers[0].shape.groups, 26)
+    layers[1]._apply(lambda tensor: tensor.clone())
+    third = runtime._cpu_joined_dense_full(layers, width)
+    assert third[0] is not first[0]
+    assert torch.equal(third[0], first[0])
+    assert torch.equal(third[1], first[1])
+    assert torch.equal(third[2], first[2])
+    layers[1].scales.mul_(2.0)
+    fourth = runtime._cpu_joined_dense_full(layers, width)
+    assert fourth[1] is not third[1]
+    assert fourth[2] is not third[2]
+    assert torch.equal(fourth[1], torch.cat([layer.scales for layer in layers]))
+    assert torch.equal(
+        fourth[2], torch.cat([layer.scales.T for layer in layers], dim=1)
+    )
+
+
 @pytest.mark.parametrize(
     ("rows", "group_size", "weight_budget", "dot_budget", "sparsity", "expected_joint"),
     [

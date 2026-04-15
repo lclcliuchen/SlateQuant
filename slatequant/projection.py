@@ -532,16 +532,104 @@ def _cpu_activation_windows(geometry, rows, included, groups_per_window):
         )
 
 
+_JOINED_DENSE_CACHE = "_joined_dense_weight_cache"
+
+
+def _buffer_version(tensor):
+    if tensor is None:
+        return None
+    try:
+        return tensor._version
+    except RuntimeError:
+        # Inference tensors do not track a version counter.
+        return None
+
+
+def _joined_dense_sources(projections):
+    sources = []
+    for layer in projections:
+        codes = layer._buffers["codes"]
+        masks = layer._buffers["masks"]
+        scales = layer._buffers["scales"]
+        sources.append(
+            (
+                layer,
+                codes,
+                _buffer_version(codes),
+                masks,
+                _buffer_version(masks),
+                scales,
+                _buffer_version(scales),
+            )
+        )
+    return tuple(sources)
+
+
+def _same_joined_dense_sources(sources, projections):
+    if len(sources) != len(projections):
+        return False
+    for source, layer in zip(sources, projections, strict=True):
+        if source[0] is not layer:
+            return False
+        codes = layer._buffers["codes"]
+        masks = layer._buffers["masks"]
+        scales = layer._buffers["scales"]
+        if (
+            source[1] is not codes
+            or source[2] != _buffer_version(codes)
+            or source[3] is not masks
+            or source[4] != _buffer_version(masks)
+            or source[5] is not scales
+            or source[6] != _buffer_version(scales)
+        ):
+            return False
+    return True
+
+
+def _joined_dense_cache_slot(projections, width):
+    if (
+        len(projections) < 2
+        or not all(type(layer) is PackedProjection for layer in projections)
+    ):
+        return None, None
+    owner = projections[0]
+    cached = owner.__dict__.get(_JOINED_DENSE_CACHE)
+    if (
+        cached is not None
+        and cached[0] == width
+        and _same_joined_dense_sources(cached[1], projections)
+    ):
+        return owner, cached[2]
+    return owner, None
+
+
+def _cpu_joined_dense_full(projections, width):
+    owner, cached = _joined_dense_cache_slot(projections, width)
+    if cached is not None:
+        return cached
+    joined = torch.cat(
+        [layer._all_integer_weights(width) for layer in projections],
+        dim=1,
+    )
+    scales = torch.cat([layer.scales for layer in projections])
+    grouped = torch.cat([layer.scales.T for layer in projections], dim=1)
+    result = (joined, scales, grouped)
+    if owner is not None:
+        owner.__dict__[_JOINED_DENSE_CACHE] = (
+            width,
+            _joined_dense_sources(projections),
+            result,
+        )
+    return result
+
+
 def _cpu_joined_dense_weights(projections, width, group=slice(None)):
     if type(group) is int:
         return torch.cat(
             [layer._integer_weights(group, width) for layer in projections]
         )
     if group == slice(None):
-        return torch.cat(
-            [layer._all_integer_weights(width) for layer in projections],
-            dim=1,
-        )
+        return _cpu_joined_dense_full(projections, width)[0]
     packed = [layer.codes[:, group] for layer in projections]
     bits = [layer.shape.bits for layer in projections]
     if all(precision == bits[0] for precision in bits):
@@ -572,12 +660,8 @@ def _cpu_single_row_products(projections, groups, *, packed):
         <= _CPU_SINGLE_ROW_WEIGHT_ELEMENTS
     )
     if joined:
-        tiles = (
-            (
-                _cpu_joined_dense_weights(projections, width),
-                torch.cat([layer.scales for layer in projections]),
-            ),
-        )
+        joined_weights, joined_scales, _ = _cpu_joined_dense_full(projections, width)
+        tiles = ((joined_weights, joined_scales),)
     else:
         tiles = (
             (layer._all_integer_weights(width), layer.scales)
@@ -614,8 +698,7 @@ def _cpu_joint_dense_products(projections, groups, row_count, widths):
     output = torch.zeros((row_count, sum(widths)), dtype=torch.float64, device=_CPU)
     geometry = projections[0].shape
     width = geometry.stored_width
-    joined_weights = _cpu_joined_dense_weights(projections, width)
-    joined_scales = torch.cat([layer.scales.T for layer in projections], dim=1)
+    joined_weights, _, joined_scales = _cpu_joined_dense_full(projections, width)
     for group, (codes, scales, zeros, offsets) in enumerate(groups):
         weights = joined_weights[group]
         if codes.shape[1] < width:
@@ -1056,6 +1139,7 @@ class PackedProjection(nn.Module):
     ):
         # Run after user pre-hooks, but before PyTorch copies any packed buffer.
         self.__dict__.pop("_integer_weight_cache", None)
+        self.__dict__.pop(_JOINED_DENSE_CACHE, None)
         self.__dict__.pop("_native_buffer_cache", None)
         self.__dict__.pop("_prepared_layout_cache", None)
         self.__dict__.pop("_included_cache", None)
@@ -1617,6 +1701,7 @@ class PackedProjection(nn.Module):
 
     def _apply(self, fn, *args, **kwargs):
         self.__dict__.pop("_integer_weight_cache", None)
+        self.__dict__.pop(_JOINED_DENSE_CACHE, None)
         self.__dict__.pop("_native_buffer_cache", None)
         self.__dict__.pop("_prepared_layout_cache", None)
         self.__dict__.pop("_included_cache", None)
