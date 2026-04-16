@@ -173,3 +173,27 @@ def test_single_row_int8_opt_in_is_independent_of_the_existing_batch_gate(monkey
     assert not _cpu.use_int8_mm(cases[1, 32], 31)
     assert not _cpu.use_int8_mm(cases[1, 31], 32)
     assert not _cpu.use_int8_mm(cases[2, 32], 32)
+
+
+def test_single_row_reuses_widened_joined_weights(monkeypatch):
+    monkeypatch.setattr(_cpu, "_NATIVE_ROWS", {})
+    rng = torch.Generator().manual_seed(6137)
+    layers = {
+        name: PackedProjection.from_weight(
+            torch.randn(count, 35, generator=rng),
+            bits=4,
+            group_size=16,
+        )
+        for name, count in (("query", 17), ("key", 9))
+    }
+    values = torch.randn(1, 35, generator=rng)
+    first = run_projections(layers, values)
+    cached = layers["query"].__dict__.get(projection._SINGLE_ROW_CACHE)
+    assert cached is not None
+    assert cached[1].dtype is torch.int32
+    assert torch.equal(run_projections(layers, values)["query"], first["query"])
+    assert layers["query"].__dict__[projection._SINGLE_ROW_CACHE] is cached
+    layers["key"]._apply(lambda tensor: tensor.clone())
+    second = run_projections(layers, values)
+    assert layers["query"].__dict__[projection._SINGLE_ROW_CACHE] is not cached
+    torch.testing.assert_close(second["query"], first["query"], atol=0, rtol=0)

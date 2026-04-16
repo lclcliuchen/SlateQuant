@@ -533,6 +533,7 @@ def _cpu_activation_windows(geometry, rows, included, groups_per_window):
 
 
 _JOINED_DENSE_CACHE = "_joined_dense_weight_cache"
+_SINGLE_ROW_CACHE = "_single_row_weight_cache"
 
 
 def _buffer_version(tensor):
@@ -620,6 +621,7 @@ def _cpu_joined_dense_full(projections, width):
             _joined_dense_sources(projections),
             result,
         )
+        owner.__dict__.pop(_SINGLE_ROW_CACHE, None)
     return result
 
 
@@ -661,7 +663,16 @@ def _cpu_single_row_products(projections, groups, *, packed):
     )
     if joined:
         joined_weights, joined_scales, _ = _cpu_joined_dense_full(projections, width)
-        tiles = ((joined_weights, joined_scales),)
+        owner = projections[0]
+        cached = owner.__dict__.get(_SINGLE_ROW_CACHE)
+        if cached is not None and cached[0] is joined_weights:
+            tiles = ((cached[1], joined_scales),)
+        else:
+            weights = joined_weights.to(torch.int32)
+            if tail < width:
+                weights[-1, :, tail:].zero_()
+            owner.__dict__[_SINGLE_ROW_CACHE] = (joined_weights, weights)
+            tiles = ((weights, joined_scales),)
     else:
         tiles = (
             (layer._all_integer_weights(width), layer.scales)
@@ -670,9 +681,10 @@ def _cpu_single_row_products(projections, groups, *, packed):
 
     outputs = []
     for weights, weight_scales in tiles:
-        weights = weights.to(torch.int32)
-        if tail < width:
-            weights[-1, :, tail:].zero_()
+        if not joined:
+            weights = weights.to(torch.int32)
+            if tail < width:
+                weights[-1, :, tail:].zero_()
         dot = torch.bmm(weights, activations).squeeze(2)
         sums = weights.sum(dim=-1, dtype=torch.int64) if zeros is not None else None
         scaled = _rescale_products(
@@ -1140,6 +1152,7 @@ class PackedProjection(nn.Module):
         # Run after user pre-hooks, but before PyTorch copies any packed buffer.
         self.__dict__.pop("_integer_weight_cache", None)
         self.__dict__.pop(_JOINED_DENSE_CACHE, None)
+        self.__dict__.pop(_SINGLE_ROW_CACHE, None)
         self.__dict__.pop("_native_buffer_cache", None)
         self.__dict__.pop("_prepared_layout_cache", None)
         self.__dict__.pop("_included_cache", None)
@@ -1702,6 +1715,7 @@ class PackedProjection(nn.Module):
     def _apply(self, fn, *args, **kwargs):
         self.__dict__.pop("_integer_weight_cache", None)
         self.__dict__.pop(_JOINED_DENSE_CACHE, None)
+        self.__dict__.pop(_SINGLE_ROW_CACHE, None)
         self.__dict__.pop("_native_buffer_cache", None)
         self.__dict__.pop("_prepared_layout_cache", None)
         self.__dict__.pop("_included_cache", None)
