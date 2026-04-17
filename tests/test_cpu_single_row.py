@@ -183,6 +183,8 @@ def test_single_row_reuses_widened_joined_weights(monkeypatch):
             torch.randn(count, 35, generator=rng),
             bits=4,
             group_size=16,
+            activation_mode="affine",
+            activation_bits=4,
         )
         for name, count in (("query", 17), ("key", 9))
     }
@@ -191,6 +193,7 @@ def test_single_row_reuses_widened_joined_weights(monkeypatch):
     cached = layers["query"].__dict__.get(projection._SINGLE_ROW_CACHE)
     assert cached is not None
     assert cached[1].dtype is torch.int32
+    assert torch.equal(cached[2], cached[1].sum(dim=-1, dtype=torch.int64))
     assert torch.equal(run_projections(layers, values)["query"], first["query"])
     assert layers["query"].__dict__[projection._SINGLE_ROW_CACHE] is cached
     layers["key"]._apply(lambda tensor: tensor.clone())

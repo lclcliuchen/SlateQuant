@@ -304,6 +304,32 @@ def test_joined_dense_cache_reuses_tensors_and_tracks_buffer_changes():
     )
 
 
+def test_joint_dense_reuses_weight_sums(monkeypatch):
+    monkeypatch.setattr(_cpu, "_NATIVE_ROW_LIMIT", 1)
+    rng = torch.Generator().manual_seed(5189)
+    options = {
+        "group_size": 16,
+        "activation_mode": "affine",
+        "activation_bits": 4,
+    }
+    layers = {
+        name: PackedProjection.from_weight(
+            torch.randn(count, 35, generator=rng), bits=4, **options
+        )
+        for name, count in (("query", 17), ("key", 9))
+    }
+    values = torch.randn(3, 35, generator=rng)
+    first = run_projections(layers, values)
+    cache = layers["query"].__dict__.get(runtime._JOINT_SUM_CACHE)
+    assert cache is not None
+    assert set(cache[1]) == {(0, 16), (1, 16), (2, 3)}
+    assert all(sums.shape == (26,) for sums in cache[1].values())
+    second = run_projections(layers, values)
+    assert layers["query"].__dict__[runtime._JOINT_SUM_CACHE] is cache
+    for name in layers:
+        assert torch.equal(second[name], first[name])
+
+
 @pytest.mark.parametrize(
     ("rows", "group_size", "weight_budget", "dot_budget", "sparsity", "expected_joint"),
     [
