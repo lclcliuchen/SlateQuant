@@ -1165,6 +1165,7 @@ class PackedProjection(nn.Module):
     ):
         # Run after user pre-hooks, but before PyTorch copies any packed buffer.
         self.__dict__.pop("_integer_weight_cache", None)
+        self.__dict__.pop("_weight_sum_cache", None)
         self.__dict__.pop(_JOINED_DENSE_CACHE, None)
         self.__dict__.pop(_SINGLE_ROW_CACHE, None)
         self.__dict__.pop(_JOINT_SUM_CACHE, None)
@@ -1727,8 +1728,20 @@ class PackedProjection(nn.Module):
         cache[key] = result
         return result
 
+    def _dense_weight_sums(self, group, width, columns, weights):
+        if type(self) is not PackedProjection:
+            return weights.sum(dim=-1, dtype=torch.int64)
+        key = (group, width, columns.start, columns.stop, columns.step)
+        cache = self.__dict__.setdefault("_weight_sum_cache", {})
+        cached = cache.get(key)
+        if cached is None:
+            cached = weights.sum(dim=-1, dtype=torch.int64)
+            cache[key] = cached
+        return cached
+
     def _apply(self, fn, *args, **kwargs):
         self.__dict__.pop("_integer_weight_cache", None)
+        self.__dict__.pop("_weight_sum_cache", None)
         self.__dict__.pop(_JOINED_DENSE_CACHE, None)
         self.__dict__.pop(_SINGLE_ROW_CACHE, None)
         self.__dict__.pop(_JOINT_SUM_CACHE, None)
@@ -1792,7 +1805,9 @@ class PackedProjection(nn.Module):
             else integer_mm(activations, weights)
         )
         sums = (
-            weights.sum(dim=-1, dtype=torch.int64) if zero_points is not None else None
+            self._dense_weight_sums(group, activations.shape[1], slice(None), weights)
+            if zero_points is not None
+            else None
         )
         output.add_(
             _rescale_products(
@@ -1853,7 +1868,7 @@ class PackedProjection(nn.Module):
                 else _widen_integer_tile_weights(weights, activations)
             ).contiguous()
             sums = (
-                weights.sum(dim=-1, dtype=torch.int64)
+                self._dense_weight_sums(group, width, columns, weights)
                 if zero_points is not None
                 else None
             )

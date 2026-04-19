@@ -330,6 +330,33 @@ def test_joint_dense_reuses_weight_sums(monkeypatch):
         assert torch.equal(second[name], first[name])
 
 
+def test_dense_group_reuses_weight_sums(monkeypatch):
+    monkeypatch.setattr(_cpu, "_NATIVE_ROWS", {})
+    rng = torch.Generator().manual_seed(2219)
+    layer = PackedProjection.from_weight(
+        torch.randn(17, 35, generator=rng),
+        bits=4,
+        group_size=16,
+        activation_mode="affine",
+        activation_bits=4,
+    )
+    values = torch.randn(3, 35, generator=rng)
+    first = layer(values)
+    cache = layer.__dict__.get("_weight_sum_cache")
+    assert cache is not None
+    assert set(cache) == {
+        (0, 16, None, None, None),
+        (1, 16, None, None, None),
+        (2, 3, None, None, None),
+    }
+    second = layer(values)
+    assert layer.__dict__["_weight_sum_cache"] is cache
+    torch.testing.assert_close(second, first, atol=0, rtol=0)
+    layer._apply(lambda tensor: tensor.clone())
+    assert "_weight_sum_cache" not in layer.__dict__
+    torch.testing.assert_close(layer(values), first, atol=0, rtol=0)
+
+
 @pytest.mark.parametrize(
     ("rows", "group_size", "weight_budget", "dot_budget", "sparsity", "expected_joint"),
     [
