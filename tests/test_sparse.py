@@ -8,6 +8,7 @@ from torch import nn
 
 from slatequant import (
     PackedProjection,
+    _cpu,
     calibrate_projection,
     evaluate_projection,
     load_bundle,
@@ -304,3 +305,25 @@ def test_sparse_cli_packs_runs_and_reports_pruning_error(tmp_path, capsys):
     report = json.loads(capsys.readouterr().out)
     assert report["error"]["mean_squared_error"] == 254.0**2
     assert report["storage"]["packed_payload_bytes"] == 6
+
+
+def test_sparse_group_cache_reuses_weights_and_tracks_updates(monkeypatch):
+    monkeypatch.setattr(_cpu, "_NATIVE_ROWS", {})
+    monkeypatch.setattr(_cpu, "_NATIVE_SPARSE_ROWS", {})
+    rng = torch.Generator().manual_seed(3923)
+    layer = PackedProjection.from_weight(
+        torch.randn(17, 35, generator=rng),
+        bits=4,
+        group_size=16,
+        sparsity="2:4",
+    )
+    values = torch.randn(3, 35, generator=rng)
+    first = layer(values)
+    cache = layer.__dict__.get("_sparse_group_cache")
+    assert cache is not None
+    second = layer(values)
+    assert layer.__dict__["_sparse_group_cache"] is cache
+    torch.testing.assert_close(second, first, atol=0, rtol=0)
+    layer._apply(lambda tensor: tensor.clone())
+    assert "_sparse_group_cache" not in layer.__dict__
+    torch.testing.assert_close(layer(values), first, atol=0, rtol=0)

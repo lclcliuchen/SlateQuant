@@ -1166,6 +1166,7 @@ class PackedProjection(nn.Module):
         # Run after user pre-hooks, but before PyTorch copies any packed buffer.
         self.__dict__.pop("_integer_weight_cache", None)
         self.__dict__.pop("_weight_sum_cache", None)
+        self.__dict__.pop("_sparse_group_cache", None)
         self.__dict__.pop(_JOINED_DENSE_CACHE, None)
         self.__dict__.pop(_SINGLE_ROW_CACHE, None)
         self.__dict__.pop(_JOINT_SUM_CACHE, None)
@@ -1739,9 +1740,32 @@ class PackedProjection(nn.Module):
             cache[key] = cached
         return cached
 
+    def _sparse_group_weights(self, group, columns, has_zeros):
+        def build():
+            weights = signed_codes(
+                self.codes[columns, group], self.shape.bits
+            ).to(torch.int32)
+            sums = (
+                weights.sum(dim=-1, dtype=torch.int64) if has_zeros else None
+            )
+            positions = sparse_positions(
+                self.masks[columns, group], self.shape.blocks
+            ).flatten()
+            return weights, sums, positions
+
+        if type(self) is not PackedProjection:
+            return build()
+        key = (group, columns.start, columns.stop, columns.step, has_zeros)
+        cache = self.__dict__.setdefault("_sparse_group_cache", {})
+        cached = cache.get(key)
+        if cached is None:
+            cached = cache[key] = build()
+        return cached
+
     def _apply(self, fn, *args, **kwargs):
         self.__dict__.pop("_integer_weight_cache", None)
         self.__dict__.pop("_weight_sum_cache", None)
+        self.__dict__.pop("_sparse_group_cache", None)
         self.__dict__.pop(_JOINED_DENSE_CACHE, None)
         self.__dict__.pop(_SINGLE_ROW_CACHE, None)
         self.__dict__.pop(_JOINT_SUM_CACHE, None)
@@ -1900,18 +1924,12 @@ class PackedProjection(nn.Module):
         column_batch = _SPARSE_TILE_ELEMENTS // (row_batch * codes_per_group)
         for column in range(0, geometry.outputs, column_batch):
             columns = slice(column, column + column_batch)
-            weights = signed_codes(self.codes[columns, group], geometry.bits).to(
-                torch.int32
+            weights, sums, positions = self._sparse_group_weights(
+                group, columns, zero_points is not None
             )
-            sums = (
-                weights.sum(dim=-1, dtype=torch.int64)
-                if zero_points is not None
-                else None
-            )
-            positions = sparse_positions(self.masks[columns, group], geometry.blocks)
             for row in range(0, activations.shape[0], row_batch):
                 batch = slice(row, row + row_batch)
-                gathered = activations[batch].index_select(1, positions.flatten())
+                gathered = activations[batch].index_select(1, positions)
                 gathered = gathered.reshape(-1, weights.shape[0], codes_per_group).to(
                     torch.int32
                 )
