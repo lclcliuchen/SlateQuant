@@ -317,3 +317,30 @@ def test_profile_counts_must_cover_their_claimed_windows():
         replace(item, origin=ProfileOrigin("a" * 64, 4, ((0, 2),)))
     with pytest.raises(ValueError, match="counts"):
         replace(item, origin=ProfileOrigin("a" * 64, 3, ((2, 3),)))
+
+
+def test_layer_digest_reuses_cached_value_and_tracks_weight_changes(monkeypatch):
+    import slatequant.profiles as profiles
+
+    layer = nn.Linear(4, 3)
+    original = profiles._digest_tile
+    calls = []
+
+    def count(digest, tile):
+        calls.append(tile.shape)
+        return original(digest, tile)
+
+    monkeypatch.setattr(profiles, "_digest_tile", count)
+    first = profiles._layer_digest(layer)
+    assert calls
+    calls.clear()
+    assert profiles._layer_digest(layer) == first
+    assert not calls
+    with torch.no_grad():
+        layer.weight.add_(1)
+    changed = profiles._layer_digest(layer)
+    assert calls and changed != first
+    calls.clear()
+    layer.weight = nn.Parameter(layer.weight.detach().clone())
+    replaced = profiles._layer_digest(layer)
+    assert calls and replaced == changed

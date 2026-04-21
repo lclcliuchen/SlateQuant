@@ -44,11 +44,53 @@ def _validate_binding(binding):
     _positive_integer(binding.outputs, "Profile output width")
 
 
+def _tensor_digest_state(tensor):
+    if tensor is None:
+        return None
+    try:
+        version = tensor._version
+    except RuntimeError:
+        return None
+    return (
+        tensor,
+        version,
+        tensor.data_ptr(),
+        tensor.dtype,
+        tuple(tensor.shape),
+        tensor.stride(),
+    )
+
+
+def _same_digest_state(state, tensor):
+    if state is None:
+        return tensor is None
+    if tensor is None:
+        return False
+    try:
+        version = tensor._version
+    except RuntimeError:
+        return False
+    return (
+        state[0] is tensor
+        and state[1] == version
+        and state[2] == tensor.data_ptr()
+        and state[3] == tensor.dtype
+        and state[4] == tuple(tensor.shape)
+        and state[5] == tensor.stride()
+    )
+
+
 def _layer_digest(layer):
+    weight, bias = layer.weight, layer.bias
+    cached = layer.__dict__.get("_input_profile_digest")
+    if cached is not None and _same_digest_state(
+        cached[0], weight
+    ) and _same_digest_state(cached[1], bias):
+        return cached[2]
     # Domain, shape, bias presence and registered aliases are checked separately
     # through the binding. Hash parameters in their native logical order.
     digest = sha256()
-    for tensor in (layer.weight, layer.bias):
+    for tensor in (weight, bias):
         if tensor is None:
             continue
         rows = tensor.numel() // tensor.shape[-1]
@@ -56,7 +98,16 @@ def _layer_digest(layer):
             if not torch.isfinite(tile).all():
                 raise ValueError("Profile reference weights must be finite")
             _digest_tile(digest, tile)
-    return digest.hexdigest()
+    result = digest.hexdigest()
+    weight_state = _tensor_digest_state(weight)
+    bias_state = _tensor_digest_state(bias)
+    if weight_state is not None and (bias is None or bias_state is not None):
+        layer.__dict__["_input_profile_digest"] = (
+            weight_state,
+            bias_state,
+            result,
+        )
+    return result
 
 
 @dataclass(frozen=True)
