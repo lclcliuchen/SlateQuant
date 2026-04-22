@@ -343,11 +343,21 @@ def _activation_parameters(values, geometry, included):
 
 
 def _rescale_products(
-    dot, activation_scales, weight_scales, zero_points, weight_sums, minimums=None
+    dot,
+    activation_scales,
+    weight_scales,
+    zero_points,
+    weight_sums,
+    minimums=None,
+    *,
+    zero_shift=None,
 ):
     if zero_points is not None:
         dot = dot.to(torch.int64, copy=True)
         dot.sub_(zero_points.to(torch.int64) * weight_sums)
+    elif zero_shift is not None and weight_sums is not None:
+        dot = dot.to(torch.int64, copy=True)
+        dot.add_(weight_sums, alpha=zero_shift)
     # Rescale in float64, including when two operand scales are very different.
     scaled = dot.double()
     scaled.mul_(activation_scales)
@@ -634,7 +644,14 @@ def _cpu_single_row_products(projections, groups, *, packed):
         codes = signed_codes(codes, 4)
     activations = codes[0, :, :width].to(torch.int32).unsqueeze(2)
     activation_steps = scales.T
-    zero_points = zeros.T if zeros is not None else None
+    zero_shift = (
+        1 << (geometry.activation_bits - 1)
+        if geometry.activation_mode == "min-offset" and zeros is not None
+        else None
+    )
+    zero_points = (
+        None if zero_shift is not None else (zeros.T if zeros is not None else None)
+    )
     activation_minimums = minimums.T if minimums is not None else None
 
     joined = (
@@ -691,6 +708,7 @@ def _cpu_single_row_products(projections, groups, *, packed):
             zero_points,
             sums,
             activation_minimums,
+            zero_shift=zero_shift,
         )
         output = torch.zeros(weights.shape[1], dtype=torch.float64, device=_CPU)
         # Use the same FP64 group accumulation order as the streaming path.
@@ -707,6 +725,11 @@ def _cpu_joint_dense_products(projections, groups, row_count, widths):
     output = torch.zeros((row_count, sum(widths)), dtype=torch.float64, device=_CPU)
     geometry = projections[0].shape
     width = geometry.stored_width
+    zero_shift = (
+        1 << (geometry.activation_bits - 1)
+        if geometry.activation_mode == "min-offset"
+        else None
+    )
     joined_weights, _, joined_scales = _cpu_joined_dense_full(projections, width)
     owner = projections[0]
     cached_sums = owner.__dict__.get(_JOINT_SUM_CACHE)
@@ -732,7 +755,17 @@ def _cpu_joint_dense_products(projections, groups, row_count, widths):
         else:
             sums = None
         weight_scales = joined_scales[group]
-        output.add_(_rescale_products(dot, scales, weight_scales, zeros, sums, offsets))
+        output.add_(
+            _rescale_products(
+                dot,
+                scales,
+                weight_scales,
+                None if zero_shift is not None else zeros,
+                sums,
+                offsets,
+                zero_shift=zero_shift,
+            )
+        )
     return output.split(widths, dim=1)
 
 
@@ -1833,14 +1866,20 @@ class PackedProjection(nn.Module):
             if zero_points is not None
             else None
         )
+        zero_shift = (
+            1 << (self.shape.activation_bits - 1)
+            if self.shape.activation_mode == "min-offset"
+            else None
+        )
         output.add_(
             _rescale_products(
                 dot,
                 activation_scales,
                 self.scales[:, group],
-                zero_points,
+                None if zero_shift is not None else zero_points,
                 sums,
                 minimums,
+                zero_shift=zero_shift,
             )
         )
 
@@ -1883,6 +1922,11 @@ class PackedProjection(nn.Module):
         row_batch,
     ):
         width = activations.shape[1]
+        zero_shift = (
+            1 << (self.shape.activation_bits - 1)
+            if self.shape.activation_mode == "min-offset"
+            else None
+        )
         for column in range(0, self.shape.outputs, column_batch):
             columns = slice(column, column + column_batch)
             weights = self._integer_weights(group, width, columns)
@@ -1900,7 +1944,11 @@ class PackedProjection(nn.Module):
             for row in range(0, activations.shape[0], row_batch):
                 batch = slice(row, row + row_batch)
                 dot = integer_mm(activations[batch], weights)
-                zeros = zero_points[batch] if zero_points is not None else None
+                zeros = (
+                    zero_points[batch]
+                    if zero_points is not None and zero_shift is None
+                    else None
+                )
                 offsets = minimums[batch] if minimums is not None else None
                 output[batch, columns].add_(
                     _rescale_products(
@@ -1910,6 +1958,7 @@ class PackedProjection(nn.Module):
                         zeros,
                         sums,
                         offsets,
+                        zero_shift=zero_shift,
                     )
                 )
 
@@ -1922,6 +1971,11 @@ class PackedProjection(nn.Module):
             activations.shape[0], 32, _SPARSE_TILE_ELEMENTS // codes_per_group
         )
         column_batch = _SPARSE_TILE_ELEMENTS // (row_batch * codes_per_group)
+        zero_shift = (
+            1 << (geometry.activation_bits - 1)
+            if geometry.activation_mode == "min-offset"
+            else None
+        )
         for column in range(0, geometry.outputs, column_batch):
             columns = slice(column, column + column_batch)
             weights, sums, positions = self._sparse_group_weights(
@@ -1934,7 +1988,11 @@ class PackedProjection(nn.Module):
                     torch.int32
                 )
                 dot = (gathered * weights).sum(dim=-1, dtype=torch.int32)
-                zeros = zero_points[batch] if zero_points is not None else None
+                zeros = (
+                    zero_points[batch]
+                    if zero_points is not None and zero_shift is None
+                    else None
+                )
                 offsets = minimums[batch] if minimums is not None else None
                 output[batch, columns].add_(
                     _rescale_products(
@@ -1944,6 +2002,7 @@ class PackedProjection(nn.Module):
                         zeros,
                         sums,
                         offsets,
+                        zero_shift=zero_shift,
                     )
                 )
 
