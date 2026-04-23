@@ -2201,7 +2201,7 @@ class PackedProjection(nn.Module):
         if device.type == "cpu":
             if native_arrays is not None:
                 native_groups = native_arrays
-            else:
+            elif _cpu._NATIVE_ROWS or _cpu._NATIVE_SPARSE_ROWS:
                 try:
                     native_groups = tuple(
                         None if group is None else _cpu._read_buffer(group)
