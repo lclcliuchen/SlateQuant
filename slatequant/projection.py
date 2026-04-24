@@ -1,5 +1,6 @@
 """Group quantization and packed CPU and CUDA projections."""
 
+import weakref
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, replace
 from functools import cached_property
@@ -1205,6 +1206,7 @@ class PackedProjection(nn.Module):
         self.__dict__.pop(_JOINT_SUM_CACHE, None)
         self.__dict__.pop("_native_buffer_cache", None)
         self.__dict__.pop("_prepared_layout_cache", None)
+        self.__dict__.pop("_prepared_cache", None)
         self.__dict__.pop("_included_cache", None)
         with self._register_load_state_dict_pre_hook(self._check_packed_state):
             super()._load_from_state_dict(
@@ -1804,6 +1806,7 @@ class PackedProjection(nn.Module):
         self.__dict__.pop(_JOINT_SUM_CACHE, None)
         self.__dict__.pop("_native_buffer_cache", None)
         self.__dict__.pop("_prepared_layout_cache", None)
+        self.__dict__.pop("_prepared_cache", None)
         self.__dict__.pop("_included_cache", None)
         return super()._apply(fn, *args, **kwargs)
 
@@ -2161,6 +2164,59 @@ class PackedProjection(nn.Module):
             raise TypeError("cuda_quantize must be a boolean")
         device = self._execution_device(validate_cpu=True)
         layout = self._prepared_layout(device)
+        cache_enabled = (
+            type(activations) is torch.Tensor
+            and device.type == "cpu"
+            and not cuda_quantize
+        )
+        version = None
+        cache_context = None
+        if cache_enabled:
+            try:
+                version = activations._version
+            except RuntimeError:
+                cache_enabled = False
+        if cache_enabled:
+            cache_context = (
+                _cpu._NATIVE_QUANTIZE,
+                _cpu._NATIVE_MIN_OFFSET,
+                _cpu._NATIVE_A4_BYTES,
+                _cpu._NATIVE_MAX_ZEROED_COLUMNS,
+                _cpu._NATIVE_MAX_ZEROED_GROUP_WIDTH,
+                tuple(sorted(_cpu._NATIVE_ROWS.items())),
+                tuple(sorted(_cpu._NATIVE_SPARSE_ROWS.items())),
+            )
+            cached = self.__dict__.get("_prepared_cache")
+            if cached is not None:
+                (
+                    tensor_ref,
+                    cached_version,
+                    data_ptr,
+                    shape,
+                    stride,
+                    dtype,
+                    tensor_device,
+                    cached_layout,
+                    cached_context,
+                    input_shape,
+                    groups,
+                    residual,
+                    native_groups,
+                ) = cached
+                if (
+                    tensor_ref() is activations
+                    and cached_version == version
+                    and data_ptr == activations.data_ptr()
+                    and shape == activations.shape
+                    and stride == activations.stride()
+                    and dtype is activations.dtype
+                    and tensor_device == activations.device
+                    and cached_layout == layout
+                    and cached_context == cache_context
+                ):
+                    return PreparedActivations._create(
+                        layout, input_shape, groups, residual, native_groups
+                    )
         source_rows, input_shape = self._activation_rows(activations, device)
         if device.type == "cuda":
             _require_finite_float(source_rows, "Activations")
@@ -2209,9 +2265,26 @@ class PackedProjection(nn.Module):
                     )
                 except _cpu._DLPACK_EXPORT_ERRORS:
                     native_groups = None
-        return PreparedActivations._create(
+        prepared = PreparedActivations._create(
             layout, input_shape, groups, residual, native_groups
         )
+        if cache_enabled:
+            self.__dict__["_prepared_cache"] = (
+                weakref.ref(activations),
+                version,
+                activations.data_ptr(),
+                activations.shape,
+                activations.stride(),
+                activations.dtype,
+                activations.device,
+                layout,
+                cache_context,
+                input_shape,
+                groups,
+                residual,
+                native_groups,
+            )
+        return prepared
 
     @torch.no_grad()
     def forward(
