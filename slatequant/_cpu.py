@@ -190,6 +190,11 @@ def sparse_tile_weights(weights, activations):
     return weights
 
 
+_WIDE_WEIGHT_CACHE = {}
+_WIDE_WEIGHT_CACHE_LIMIT = 8
+_WIDE_WEIGHT_CACHE_ELEMENTS = 1 << 18
+
+
 def integer_mm(activations, weights):
     """Return INT32 dot products of signed activation and weight rows."""
     if weights.dtype == torch.int8 and use_int8_mm(activations, weights.shape[0]):
@@ -197,6 +202,33 @@ def integer_mm(activations, weights):
             return _INT8_MM(activations.contiguous(), weights.contiguous().T)
         except NotImplementedError:
             pass
+    if (
+        weights.dtype == torch.int8
+        and 4096 <= weights.numel() <= _WIDE_WEIGHT_CACHE_ELEMENTS
+    ):
+        try:
+            version = weights._version
+        except RuntimeError:
+            version = None
+        if version is not None:
+            key = (
+                weights.data_ptr(),
+                weights.shape,
+                weights.stride(),
+                weights.device,
+                version,
+            )
+            cached = _WIDE_WEIGHT_CACHE.get(key)
+            if cached is None:
+                wide = weights.to(torch.int32)
+                if len(_WIDE_WEIGHT_CACHE) >= _WIDE_WEIGHT_CACHE_LIMIT:
+                    _WIDE_WEIGHT_CACHE.pop(
+                        next(iter(_WIDE_WEIGHT_CACHE)), None
+                    )
+                _WIDE_WEIGHT_CACHE[key] = (weights, wide)
+            else:
+                wide = cached[1]
+            return activations.to(torch.int32) @ wide.T
     return activations.to(torch.int32) @ weights.to(torch.int32).T
 
 
