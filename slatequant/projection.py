@@ -52,6 +52,9 @@ _SPARSE_TILE_ELEMENTS = 1 << 18
 _SPARSE_INT8_OUTPUT_TILE = 512
 _SPARSE_INT8_ROW_TILE = 128
 _PACKED_VALIDATION_TILE_ELEMENTS = 1 << 18
+_DECODED_ACTIVATION_CACHE = {}
+_DECODED_ACTIVATION_CACHE_LIMIT = 8
+_DECODED_ACTIVATION_CACHE_ELEMENTS = 1 << 18
 _PACKED_STATE_METADATA = "slatequant_packed_projection"
 _PACKED_STATE_BUFFERS = (
     "codes",
@@ -501,7 +504,35 @@ def _cpu_activation_groups(geometry, rows, included, prepared_groups, *, batch_r
         width = span.stop - span.start
         activation = codes[:, group]
         if decode_a4:
-            activation = signed_codes(activation, 4)
+            try:
+                version = activation._version
+            except RuntimeError:
+                version = None
+            if (
+                version is not None
+                and activation.numel() <= _DECODED_ACTIVATION_CACHE_ELEMENTS
+            ):
+                key = (
+                    activation.data_ptr(),
+                    activation.shape,
+                    activation.stride(),
+                    activation.dtype,
+                    activation.device,
+                    version,
+                )
+                cached = _DECODED_ACTIVATION_CACHE.get(key)
+                if cached is None:
+                    decoded = signed_codes(activation, 4)
+                    if len(_DECODED_ACTIVATION_CACHE) >= _DECODED_ACTIVATION_CACHE_LIMIT:
+                        _DECODED_ACTIVATION_CACHE.pop(
+                            next(iter(_DECODED_ACTIVATION_CACHE)), None
+                        )
+                    _DECODED_ACTIVATION_CACHE[key] = (activation, decoded)
+                    activation = decoded
+                else:
+                    activation = cached[1]
+            else:
+                activation = signed_codes(activation, 4)
         yield (
             activation[:, :width],
             scales[:, group, None],
