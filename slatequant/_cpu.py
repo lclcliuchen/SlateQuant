@@ -286,6 +286,63 @@ def _layer_read_buffer(layer, name):
     return array
 
 
+def _layer_native_payload(layer):
+    """Resolve one native row kernel and its exported weights together."""
+    buffers = layer._buffers
+    codes = buffers["codes"]
+    masks = buffers["masks"]
+    scales = buffers["scales"]
+    cached = layer.__dict__.get("_native_payload_cache")
+    if cached is not None:
+        (
+            cached_codes,
+            cached_masks,
+            cached_scales,
+            codes_ptr,
+            masks_ptr,
+            scales_ptr,
+            operators,
+            operator,
+            payload,
+        ) = cached
+        current_operators = _NATIVE_ROWS if masks is None else _NATIVE_SPARSE_ROWS
+        if (
+            codes is cached_codes
+            and masks is cached_masks
+            and scales is cached_scales
+            and codes_ptr == codes.data_ptr()
+            and (masks is None or masks_ptr == masks.data_ptr())
+            and scales_ptr == scales.data_ptr()
+            and operators is current_operators
+            and operators.get(layer.shape.bits) is operator
+        ):
+            return payload
+    try:
+        codes_array = _layer_read_buffer(layer, "codes")
+        masks_array = (
+            _layer_read_buffer(layer, "masks") if masks is not None else None
+        )
+        scales_array = _layer_read_buffer(layer, "scales")
+    except _DLPACK_EXPORT_ERRORS:
+        return None
+    operators = _NATIVE_ROWS if masks is None else _NATIVE_SPARSE_ROWS
+    operator = operators.get(layer.shape.bits)
+    prefix = (codes_array,) if masks is None else (codes_array, masks_array)
+    payload = (operator, prefix, scales_array)
+    layer.__dict__["_native_payload_cache"] = (
+        codes,
+        masks,
+        scales,
+        codes.data_ptr(),
+        None if masks is None else masks.data_ptr(),
+        scales.data_ptr(),
+        operators,
+        operator,
+        payload,
+    )
+    return payload
+
+
 def native_float32_isfinite(tensor):
     """Check contiguous CPU float32 values without allocating a mask."""
     if _NATIVE_FINITE_FLOAT32 is None or type(tensor) is not torch.Tensor:
@@ -438,19 +495,17 @@ def native_rows(projections, groups, activation_bits, *, float_output=False):
     outputs = []
     for layer in projections:
         shape = layer.shape
-        try:
-            payload = (activations, _layer_read_buffer(layer, "codes"))
-            if layer._buffers["masks"] is not None:
-                payload += (_layer_read_buffer(layer, "masks"),)
-            weight_scales = _layer_read_buffer(layer, "scales")
-        except _DLPACK_EXPORT_ERRORS:
+        payload = _layer_native_payload(layer)
+        if payload is None:
             return None
+        operator, prefix, weight_scales = payload
         result = np.empty(
             (row_count, shape.outputs),
             dtype=np.float32 if float_output else np.float64,
         )
-        _row_operator(layer)(
-            *payload,
+        operator(
+            activations,
+            *prefix,
             activation_scales,
             weight_scales,
             zero_points,
