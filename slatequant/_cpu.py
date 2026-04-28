@@ -193,6 +193,8 @@ def sparse_tile_weights(weights, activations):
 _WIDE_WEIGHT_CACHE = {}
 _WIDE_WEIGHT_CACHE_LIMIT = 8
 _WIDE_WEIGHT_CACHE_ELEMENTS = 1 << 18
+_FLOAT_INT8_DOT_WIDTH = 1024
+# Every int8 product and its partial sum at this width stay exact in float32.
 
 
 def integer_mm(activations, weights):
@@ -202,6 +204,11 @@ def integer_mm(activations, weights):
             return _INT8_MM(activations.contiguous(), weights.contiguous().T)
         except NotImplementedError:
             pass
+    use_float = (
+        activations.dtype == torch.int8
+        and weights.dtype == torch.int8
+        and weights.shape[-1] <= _FLOAT_INT8_DOT_WIDTH
+    )
     if (
         weights.dtype == torch.int8
         and 4096 <= weights.numel() <= _WIDE_WEIGHT_CACHE_ELEMENTS
@@ -221,14 +228,24 @@ def integer_mm(activations, weights):
             cached = _WIDE_WEIGHT_CACHE.get(key)
             if cached is None:
                 wide = weights.to(torch.int32)
+                float_wide = weights.to(torch.float32) if use_float else None
                 if len(_WIDE_WEIGHT_CACHE) >= _WIDE_WEIGHT_CACHE_LIMIT:
                     _WIDE_WEIGHT_CACHE.pop(
                         next(iter(_WIDE_WEIGHT_CACHE)), None
                     )
-                _WIDE_WEIGHT_CACHE[key] = (weights, wide)
+                _WIDE_WEIGHT_CACHE[key] = (weights, wide, float_wide)
             else:
                 wide = cached[1]
+                float_wide = cached[2]
+            if use_float:
+                return (
+                    activations.to(torch.float32) @ float_wide.T
+                ).to(torch.int32)
             return activations.to(torch.int32) @ wide.T
+    if use_float:
+        return (
+            activations.to(torch.float32) @ weights.to(torch.float32).T
+        ).to(torch.int32)
     return activations.to(torch.int32) @ weights.to(torch.int32).T
 
 
