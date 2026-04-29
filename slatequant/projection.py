@@ -56,6 +56,8 @@ _DECODED_ACTIVATION_CACHE = {}
 _DECODED_ACTIVATION_CACHE_LIMIT = 8
 _DECODED_ACTIVATION_CACHE_ELEMENTS = 1 << 18
 _PACKED_STATE_METADATA = "slatequant_packed_projection"
+_ORIGINAL_BMM = torch.bmm
+# Exact float32 BMM is used only when torch.bmm has not been overridden.
 _PACKED_STATE_BUFFERS = (
     "codes",
     "scales",
@@ -674,7 +676,10 @@ def _cpu_single_row_products(projections, groups, *, packed):
     codes, scales, zeros, minimums = groups
     if packed and geometry.activation_bits == 4:
         codes = signed_codes(codes, 4)
+    use_float = width <= _cpu._FLOAT_INT8_DOT_WIDTH
+    float_bmm = use_float and torch.bmm is _ORIGINAL_BMM
     activations = codes[0, :, :width].to(torch.int32).unsqueeze(2)
+    float_activations = activations.to(torch.float32) if float_bmm else None
     activation_steps = scales.T
     zero_shift = (
         1 << (geometry.activation_bits - 1)
@@ -697,8 +702,9 @@ def _cpu_single_row_products(projections, groups, *, packed):
         owner = projections[0]
         cached = owner.__dict__.get(_SINGLE_ROW_CACHE)
         if cached is not None and cached[0] is joined_weights:
-            tiles = ((cached[1], joined_scales),)
+            weights = cached[1]
             joined_sums = cached[2]
+            float_weights = cached[3]
         else:
             weights = joined_weights.to(torch.int32)
             if tail < width:
@@ -708,25 +714,36 @@ def _cpu_single_row_products(projections, groups, *, packed):
                 if zeros is not None
                 else None
             )
+            float_weights = weights.to(torch.float32) if use_float else None
             owner.__dict__[_SINGLE_ROW_CACHE] = (
                 joined_weights,
                 weights,
                 joined_sums,
+                float_weights,
             )
-            tiles = ((weights, joined_scales),)
+        tiles = ((weights, joined_scales, float_weights),)
     else:
         tiles = (
-            (layer._all_integer_weights(width), layer.scales)
+            (layer._all_integer_weights(width), layer.scales, None)
             for layer in projections
         )
 
     outputs = []
-    for weights, weight_scales in tiles:
+    for weights, weight_scales, float_weights in tiles:
         if not joined:
             weights = weights.to(torch.int32)
             if tail < width:
                 weights[-1, :, tail:].zero_()
-        dot = torch.bmm(weights, activations).squeeze(2)
+            if float_bmm:
+                float_weights = weights.to(torch.float32)
+        if float_bmm:
+            dot = (
+                torch.bmm(float_weights, float_activations)
+                .to(torch.int32)
+                .squeeze(2)
+            )
+        else:
+            dot = torch.bmm(weights, activations).squeeze(2)
         if zeros is None:
             sums = None
         elif joined:
