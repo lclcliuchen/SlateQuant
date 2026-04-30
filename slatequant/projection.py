@@ -678,8 +678,14 @@ def _cpu_single_row_products(projections, groups, *, packed):
         codes = signed_codes(codes, 4)
     use_float = width <= _cpu._FLOAT_INT8_DOT_WIDTH
     float_bmm = use_float and torch.bmm is _ORIGINAL_BMM
-    activations = codes[0, :, :width].to(torch.int32).unsqueeze(2)
-    float_activations = activations.to(torch.float32) if float_bmm else None
+    if float_bmm:
+        activations = None
+        float_activations = (
+            codes[0, :, :width].to(torch.float32).unsqueeze(2)
+        )
+    else:
+        activations = codes[0, :, :width].to(torch.int32).unsqueeze(2)
+        float_activations = None
     activation_steps = scales.T
     zero_shift = (
         1 << (geometry.activation_bits - 1)
@@ -2233,8 +2239,8 @@ class PackedProjection(nn.Module):
                 _cpu._NATIVE_A4_BYTES,
                 _cpu._NATIVE_MAX_ZEROED_COLUMNS,
                 _cpu._NATIVE_MAX_ZEROED_GROUP_WIDTH,
-                tuple(sorted(_cpu._NATIVE_ROWS.items())),
-                tuple(sorted(_cpu._NATIVE_SPARSE_ROWS.items())),
+                tuple(_cpu._NATIVE_ROWS.items()),
+                tuple(_cpu._NATIVE_SPARSE_ROWS.items()),
             )
             cached = self.__dict__.get("_prepared_cache")
             if cached is not None:
