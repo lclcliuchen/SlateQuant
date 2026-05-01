@@ -1262,6 +1262,7 @@ class PackedProjection(nn.Module):
         self.__dict__.pop("_native_payload_cache", None)
         self.__dict__.pop("_prepared_layout_cache", None)
         self.__dict__.pop("_prepared_cache", None)
+        self.__dict__.pop("_validated_layout_cache", None)
         self.__dict__.pop("_included_cache", None)
         with self._register_load_state_dict_pre_hook(self._check_packed_state):
             super()._load_from_state_dict(
@@ -1863,6 +1864,7 @@ class PackedProjection(nn.Module):
         self.__dict__.pop("_native_payload_cache", None)
         self.__dict__.pop("_prepared_layout_cache", None)
         self.__dict__.pop("_prepared_cache", None)
+        self.__dict__.pop("_validated_layout_cache", None)
         self.__dict__.pop("_included_cache", None)
         return super()._apply(fn, *args, **kwargs)
 
@@ -2085,7 +2087,7 @@ class PackedProjection(nn.Module):
         device = buffers["codes"].device
         if device.type not in {"cpu", "cuda"}:
             raise ValueError("PackedProjection supports CPU and NVIDIA CUDA devices")
-        if device.type == "cuda" or validate_cpu:
+        if device.type == "cuda":
             self._validate_layout(
                 buffers["codes"],
                 buffers["scales"],
@@ -2095,6 +2097,40 @@ class PackedProjection(nn.Module):
                 masks=buffers["masks"],
                 device=device,
             )
+        elif validate_cpu:
+            tensors = (
+                buffers["codes"],
+                buffers["scales"],
+                buffers["residual_columns"],
+                buffers["residual_weight"],
+                buffers["bias"],
+                buffers["masks"],
+            )
+            state = tuple(
+                None
+                if tensor is None
+                else (
+                    id(tensor),
+                    tensor.shape,
+                    tensor.dtype,
+                    tensor.device,
+                    tensor.layout,
+                    tensor.is_nested,
+                )
+                for tensor in tensors
+            )
+            cached = self.__dict__.get("_validated_layout_cache")
+            if cached is None or cached[0] != state:
+                self._validate_layout(
+                    buffers["codes"],
+                    buffers["scales"],
+                    buffers["residual_columns"],
+                    buffers["residual_weight"],
+                    buffers["bias"],
+                    masks=buffers["masks"],
+                    device=device,
+                )
+                self.__dict__["_validated_layout_cache"] = (state, tensors)
         return device
 
     def _activation_rows(self, activations, device):
