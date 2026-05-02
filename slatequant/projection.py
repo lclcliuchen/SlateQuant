@@ -55,6 +55,8 @@ _PACKED_VALIDATION_TILE_ELEMENTS = 1 << 18
 _DECODED_ACTIVATION_CACHE = {}
 _DECODED_ACTIVATION_CACHE_LIMIT = 8
 _DECODED_ACTIVATION_CACHE_ELEMENTS = 1 << 18
+_SINGLE_ROW_ACTIVATION_CACHE = {}
+_SINGLE_ROW_ACTIVATION_CACHE_LIMIT = 8
 _PACKED_STATE_METADATA = "slatequant_packed_projection"
 _ORIGINAL_BMM = torch.bmm
 # Exact float32 BMM is used only when torch.bmm has not been overridden.
@@ -674,18 +676,67 @@ def _cpu_single_row_products(projections, groups, *, packed):
     width = geometry.stored_width
     tail = geometry.inputs - (geometry.groups - 1) * width
     codes, scales, zeros, minimums = groups
-    if packed and geometry.activation_bits == 4:
-        codes = signed_codes(codes, 4)
     use_float = width <= _cpu._FLOAT_INT8_DOT_WIDTH
     float_bmm = use_float and torch.bmm is _ORIGINAL_BMM
-    if float_bmm:
-        activations = None
-        float_activations = (
-            codes[0, :, :width].to(torch.float32).unsqueeze(2)
-        )
+    cache_key = None
+    cached = None
+    if packed:
+        try:
+            version = codes._version
+        except (AttributeError, RuntimeError):
+            version = None
+        if version is not None:
+            cache_key = (
+                codes.data_ptr(),
+                codes.shape,
+                codes.stride(),
+                codes.dtype,
+                codes.device,
+                version,
+                geometry.activation_bits,
+                width,
+            )
+            cached = _SINGLE_ROW_ACTIVATION_CACHE.get(cache_key)
+    if cached is not None:
+        activations = cached[1] if not float_bmm else None
+        float_activations = cached[2] if float_bmm else None
     else:
-        activations = codes[0, :, :width].to(torch.int32).unsqueeze(2)
-        float_activations = None
+        original_codes = codes
+        if packed and geometry.activation_bits == 4:
+            codes = signed_codes(codes, 4)
+        if packed:
+            int_activations = codes[0, :, :width].to(torch.int32).unsqueeze(2)
+            float_activations = (
+                codes[0, :, :width].to(torch.float32).unsqueeze(2)
+                if use_float
+                else None
+            )
+            if cache_key is not None:
+                if (
+                    len(_SINGLE_ROW_ACTIVATION_CACHE)
+                    >= _SINGLE_ROW_ACTIVATION_CACHE_LIMIT
+                ):
+                    _SINGLE_ROW_ACTIVATION_CACHE.pop(
+                        next(iter(_SINGLE_ROW_ACTIVATION_CACHE)), None
+                    )
+                _SINGLE_ROW_ACTIVATION_CACHE[cache_key] = (
+                    original_codes,
+                    int_activations,
+                    float_activations,
+                )
+            if float_bmm:
+                activations = None
+            else:
+                activations = int_activations
+        else:
+            float_activations = None
+            if float_bmm:
+                activations = None
+                float_activations = (
+                    codes[0, :, :width].to(torch.float32).unsqueeze(2)
+                )
+            else:
+                activations = codes[0, :, :width].to(torch.int32).unsqueeze(2)
     activation_steps = scales.T
     zero_shift = (
         1 << (geometry.activation_bits - 1)
